@@ -9,3 +9,12 @@ data/
 *.json.bz2
 *.log
 .env
+
+# desktop: artifacts of build_exe.ps1, rebuilt on demand (18 MB binary)
+desktop/build/
+desktop/dist/
+
+# desktop: the bundled seed file is source data, not a downloaded dump
+!desktop/stratum_desktop/data/
+!desktop/stratum_desktop/data/**
+

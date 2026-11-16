@@ -1,0 +1,79 @@
+<#
+.SYNOPSIS
+    Build the standalone Stratum Hunter executable.
+
+.DESCRIPTION
+    Produces dist\StratumHunter.exe: one file, no console window, with the seed
+    data bundled.  Requires PyInstaller in the same Python that has httpx:
+
+        python -m pip install pyinstaller
+
+.EXAMPLE
+    .\build_exe.ps1
+    .\dist\StratumHunter.exe --selftest --selftest-report .\selftest.txt
+#>
+param(
+    [string]$Python = "",
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Push-Location $root
+try {
+    if (-not $Python) {
+        $Python = if ($env:PYTHON) { $env:PYTHON } else { "python" }
+    }
+
+    if (-not $SkipTests) {
+        Write-Host "Running tests..." -ForegroundColor Cyan
+        & $Python -m pytest -q
+        if ($LASTEXITCODE -ne 0) {
+            throw "Tests failed; build aborted."
+        }
+    }
+
+    Write-Host "Building EXE..." -ForegroundColor Cyan
+    $data = Join-Path $root "stratum_desktop\data"
+    & $Python -m PyInstaller `
+        --noconfirm `
+        --clean `
+        --onefile `
+        --windowed `
+        --name StratumHunter `
+        --add-data "$data;stratum_desktop/data" `
+        --distpath dist `
+        --workpath build `
+        --specpath build `
+        run_desktop.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller failed."
+    }
+
+    $exe = Join-Path $root "dist\StratumHunter.exe"
+    if (-not (Test-Path $exe)) {
+        throw "Expected $exe was not produced."
+    }
+    Write-Host "Built: $exe" -ForegroundColor Green
+
+    Write-Host "Running packaged self-test..." -ForegroundColor Cyan
+    $report = Join-Path $env:TEMP "stratum_selftest_exe.txt"
+    if (Test-Path $report) {
+        Remove-Item $report
+    }
+    # Start-Process -Wait is used because a GUI-subsystem EXE returns control to
+    # the console immediately when invoked with &.
+    $process = Start-Process -FilePath $exe `
+        -ArgumentList "--selftest", "--selftest-report", $report `
+        -Wait -PassThru
+    if (Test-Path $report) {
+        Get-Content $report
+    }
+    if ($process.ExitCode -ne 0) {
+        throw "Packaged self-test failed with code $($process.ExitCode)."
+    }
+    Write-Host "Self-test passed." -ForegroundColor Green
+}
+finally {
+    Pop-Location
+}

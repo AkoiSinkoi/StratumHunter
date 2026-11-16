@@ -1,0 +1,4 @@
+# Runtime dependency only: the app is otherwise standard library (tkinter,
+# sqlite3, gzip).  PyInstaller, pytest and mypy are development tools and are
+# installed separately; see README.md.
+httpx>=0.28,<1

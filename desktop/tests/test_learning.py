@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from stratum_desktop.galaxy import Body
+from stratum_desktop.learning import (
+    ObservationStore,
+    SystemObservation,
+    build_training_rows,
+    load_seed,
+    observation_training_rows,
+    seed_training_rows,
+)
+
+
+def body(body_id: int, system_id: int, **overrides: object) -> Body:
+    values: dict[str, object] = {
+        "id64": body_id,
+        "system_id64": system_id,
+        "name": f"Body {body_id}",
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.2,
+        "temperature": 181.0,
+        "pressure": 0.03,
+    }
+    values.update(overrides)
+    return Body(**values)  # type: ignore[arg-type]
+
+
+def observation(system_id: int, found: int, bodies: list[Body], probabilities: list[float] | None = None) -> SystemObservation:
+    return SystemObservation(
+        system_id64=system_id,
+        system_name=f"S{system_id}",
+        found=found,
+        bodies=bodies,
+        probabilities=probabilities or [],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Counts -> labels
+# --------------------------------------------------------------------------- #
+
+
+def test_zero_find_marks_every_listed_body_negative() -> None:
+    bodies = [body(1, 10), body(2, 10)]
+    rows, used = observation_training_rows([observation(10, 0, bodies)])
+
+    assert used == 1
+    assert len(rows) == 2
+    assert {row.label for row in rows} == {0}
+    assert {row.group for row in rows} == {10}
+
+
+def test_find_count_turns_the_top_ranked_bodies_positive() -> None:
+    from stratum_desktop.model import extract_features
+
+    bodies = [body(1, 10), body(2, 10), body(3, 10)]
+    rows, used = observation_training_rows(
+        [observation(10, 1, bodies, [0.2, 0.9, 0.4])]
+    )
+
+    assert used == 1
+    assert len(rows) == 1
+    assert rows[0].label == 1
+    assert rows[0].features == extract_features(bodies[1])
+
+
+def test_the_number_of_positives_matches_the_reported_count() -> None:
+    bodies = [body(1, 10), body(2, 10), body(3, 10)]
+    rows, _ = observation_training_rows(
+        [observation(10, 2, bodies, [0.2, 0.9, 0.4])]
+    )
+
+    assert len(rows) == 2
+    assert all(row.label == 1 for row in rows)
+
+
+def test_a_count_larger_than_the_list_saturates() -> None:
+    bodies = [body(1, 10), body(2, 10)]
+    rows, _ = observation_training_rows([observation(10, 7, bodies, [0.2, 0.9])])
+
+    assert len(rows) == 2
+    assert all(row.label == 1 for row in rows)
+
+
+def test_without_stored_probabilities_the_prior_ranks_bodies() -> None:
+    good = body(1, 10, temperature=182.0, gravity=0.25, pressure=0.03)
+    bad = body(2, 10, temperature=239.0, gravity=0.6, pressure=0.095)
+    rows, _ = observation_training_rows([observation(10, 1, [bad, good])])
+
+    assert len(rows) == 1
+    from stratum_desktop.model import extract_features
+
+    assert rows[0].features == extract_features(good)
+
+
+def test_system_without_bodies_is_ignored() -> None:
+    rows, used = observation_training_rows([observation(10, 3, [])])
+
+    assert rows == []
+    assert used == 0
+
+
+def test_group_falls_back_to_the_name_when_id_is_missing() -> None:
+    rows, _ = observation_training_rows([observation(0, 0, [body(1, 0)])])
+
+    assert len(rows) == 1
+    assert rows[0].group > 0
+
+
+# --------------------------------------------------------------------------- #
+# Seed rows
+# --------------------------------------------------------------------------- #
+
+
+def test_seed_rows_are_all_positive_and_grouped_by_system() -> None:
+    rows = seed_training_rows([body(1, 10), body(2, 10), body(3, 20)])
+
+    assert [row.label for row in rows] == [1, 1, 1]
+    assert [row.group for row in rows] == [10, 10, 20]
+
+
+def test_build_training_rows_combines_seed_and_observations() -> None:
+    rows, used = build_training_rows(
+        [body(1, 10)], [observation(20, 0, [body(2, 20)])]
+    )
+
+    assert used == 1
+    assert len(rows) == 2
+    assert sorted(row.label for row in rows) == [0, 1]
+
+
+def test_bundled_seed_file_is_readable() -> None:
+    seed = load_seed()
+    assert len(seed) >= 200
+    assert all(item.atmosphere for item in seed[:10])
+
+
+def test_missing_seed_file_is_not_an_error(tmp_path: Path) -> None:
+    assert load_seed(tmp_path / "absent.jsonl") == []
+
+
+def test_seed_file_skips_a_broken_line(tmp_path: Path) -> None:
+    path = tmp_path / "seed.jsonl"
+    path.write_text(
+        json.dumps(body(1, 10).to_dict(), ensure_ascii=False)
+        + "\n{not json}\n",
+        encoding="utf-8",
+    )
+    loaded = load_seed(path)
+    assert len(loaded) == 1
+    assert loaded[0].id64 == 1
+
+
+# --------------------------------------------------------------------------- #
+# Observation store
+# --------------------------------------------------------------------------- #
+
+
+def test_store_roundtrip(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.jsonl")
+    store.append(observation(10, 1, [body(1, 10)], [0.7]))
+
+    loaded = store.load()
+
+    assert len(loaded) == 1
+    assert loaded[0].system_name == "S10"
+    assert loaded[0].found == 1
+    assert loaded[0].bodies[0].id64 == 1
+    assert loaded[0].probabilities == [0.7]
+
+
+def test_store_appends_without_losing_previous_rows(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.jsonl")
+    store.append(observation(10, 0, [body(1, 10)]))
+    store.append(observation(20, 1, [body(2, 20)]))
+
+    assert [item.system_id64 for item in store.load()] == [10, 20]
+
+
+def test_store_skips_broken_lines(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    path.write_text(
+        json.dumps(observation(10, 0, [body(1, 10)]).to_dict()) + "\nразбитая строка\n",
+        encoding="utf-8",
+    )
+    assert len(ObservationStore(path).load()) == 1
+
+
+def test_store_replace_and_clear(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    store = ObservationStore(path)
+    store.append(observation(10, 0, [body(1, 10)]))
+    store.replace([observation(30, 2, [body(3, 30)])])
+
+    assert [item.system_id64 for item in store.load()] == [30]
+
+    store.clear()
+    assert store.load() == []
+
+
+def test_missing_store_file_is_empty(tmp_path: Path) -> None:
+    assert ObservationStore(tmp_path / "absent.jsonl").load() == []

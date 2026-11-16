@@ -1,0 +1,20 @@
+[project]
+name = "stratum-hunter-desktop"
+version = "0.1.0"
+description = "Standalone Windows planner for Stratum Tectonicas hunting"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.28,<1"]
+
+[project.scripts]
+stratum-hunter = "stratum_desktop.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+ignore_missing_imports = true

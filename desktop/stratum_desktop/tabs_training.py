@@ -1,0 +1,62 @@
+"""The "Обучение" tab: what the model currently is and how to reset it."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Callable
+
+
+class TrainingTab(ttk.Frame):
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        on_refresh: Callable[[], None],
+        on_reset: Callable[[], None],
+        on_open_observations: Callable[[], None],
+    ) -> None:
+        super().__init__(master, padding=14)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(self)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        header.columnconfigure(1, weight=1)
+        ttk.Button(
+            header, text="Пересчитать отчёт", command=on_refresh
+        ).grid(row=0, column=0)
+        ttk.Button(
+            header, text="Показать журнал наблюдений", command=on_open_observations
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Button(
+            header, text="Сбросить обучение", command=on_reset
+        ).grid(row=0, column=2, sticky="e")
+
+        self.text = tk.Text(self, wrap="word", height=26, padx=10, pady=10)
+        self.text.grid(row=1, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.text.configure(yscrollcommand=scrollbar.set, state="disabled")
+
+        ttk.Label(
+            self,
+            text=(
+                "Как читать отчёт: до появления проверенных пустых систем "
+                "приложение показывает приор — это приоритет, а не вероятность. "
+                "После первого вылета с нулями включается обученная модель, "
+                "и проценты становятся калиброванными на ваших данных."
+            ),
+            style="Hint.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=2, column=0, sticky="w", pady=(8, 0))
+
+    def set_report(self, text: str) -> None:
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", text)
+        self.text.configure(state="disabled")
+
+
+__all__ = ["TrainingTab"]
