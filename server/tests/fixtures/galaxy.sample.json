@@ -1,0 +1,40 @@
+[
+  {
+    "id64": 100,
+    "name": "Test System",
+    "coords": {"x": 1.5, "y": -2.5, "z": 3.5},
+    "allegiance": "Independent",
+    "government": "Democracy",
+    "primaryEconomy": "Extraction",
+    "secondaryEconomy": "Industrial",
+    "security": "Medium",
+    "population": 12345,
+    "bodyCount": 2,
+    "date": "2026-11-16T10:00:00Z",
+    "bodies": [
+      {
+        "id64": 101,
+        "bodyId": 1,
+        "name": "Test System A",
+        "type": "Star",
+        "subType": "M (Red dwarf) Star",
+        "mainStar": true,
+        "spectralClass": "M"
+      },
+      {
+        "id64": 102,
+        "bodyId": 2,
+        "name": "Test System 2",
+        "type": "Planet",
+        "subType": "High metal content world",
+        "isLandable": true,
+        "gravity": 0.31,
+        "surfaceTemperature": 201.0,
+        "surfacePressure": 0.041,
+        "atmosphereType": "Thin Ammonia",
+        "distanceToArrival": 500.0,
+        "updateTime": "2026-11-16T10:01:00Z"
+      }
+    ]
+  }
+]
