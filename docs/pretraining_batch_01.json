@@ -1,0 +1,262 @@
+[
+  {
+    "system": "Red Spider Sector GW-W d1-38",
+    "system_id64": 1316046785171,
+    "distance_from_sol": 3012.3,
+    "bodies": [
+      {
+        "name": "Red Spider Sector GW-W d1-38 A 8",
+        "body_id64": 432346880274352787,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.3536,
+        "temperature": 196.31,
+        "pressure": 0.00128,
+        "distance_to_arrival": 2651.270741,
+        "signal_count": 2
+      },
+      {
+        "name": "Red Spider Sector GW-W d1-38 B 5",
+        "body_id64": 720577256426064531,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.4286,
+        "temperature": 194.64,
+        "pressure": 0.0096,
+        "distance_to_arrival": 27178.112866,
+        "signal_count": 1
+      },
+      {
+        "name": "Red Spider Sector GW-W d1-38 B 6",
+        "body_id64": 756606053445028499,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.3366,
+        "temperature": 175.7,
+        "pressure": 0.00639,
+        "distance_to_arrival": 27179.088452,
+        "signal_count": 1
+      },
+      {
+        "name": "Red Spider Sector GW-W d1-38 B 4",
+        "body_id64": 648519662388136595,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.3896,
+        "temperature": 196.94,
+        "pressure": 0.00206,
+        "distance_to_arrival": 29141.787369,
+        "signal_count": 1
+      }
+    ]
+  },
+  {
+    "system": "Red Spider Sector EL-P b5-1",
+    "system_id64": 2862998235721,
+    "distance_from_sol": 3004.7,
+    "bodies": [
+      {
+        "name": "Red Spider Sector EL-P b5-1 A 3",
+        "body_id64": 180146848093055561,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.4088,
+        "temperature": 191.86,
+        "pressure": 0.01344,
+        "distance_to_arrival": 295.711565,
+        "signal_count": 2
+      },
+      {
+        "name": "Red Spider Sector EL-P b5-1 B 5",
+        "body_id64": 432348427225803337,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.17,
+        "temperature": 168.0,
+        "pressure": 0.03954,
+        "distance_to_arrival": 3672.547331,
+        "signal_count": 4
+      },
+      {
+        "name": "Red Spider Sector EL-P b5-1 B 4",
+        "body_id64": 396319630206839369,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.1768,
+        "temperature": 185.12,
+        "pressure": 0.04234,
+        "distance_to_arrival": 3687.901474,
+        "signal_count": 5
+      }
+    ]
+  },
+  {
+    "system": "NGC 6546 Sector MH-U b3-3",
+    "system_id64": 7263729101393,
+    "distance_from_sol": 3002.9,
+    "bodies": [
+      {
+        "name": "NGC 6546 Sector MH-U b3-3 AB 8",
+        "body_id64": 468381624975632977,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.3871,
+        "temperature": 176.48,
+        "pressure": 0.00205,
+        "distance_to_arrival": 91.070559,
+        "signal_count": 2
+      },
+      {
+        "name": "NGC 6546 Sector MH-U b3-3 C 6",
+        "body_id64": 900727189203200593,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.197,
+        "temperature": 169.95,
+        "pressure": 0.00177,
+        "distance_to_arrival": 622.899328,
+        "signal_count": 6
+      }
+    ]
+  },
+  {
+    "system": "NGC 6546 Sector ER-U b3-2",
+    "system_id64": 5063632235089,
+    "distance_from_sol": 3019.4,
+    "bodies": [
+      {
+        "name": "NGC 6546 Sector ER-U b3-2 A 7",
+        "body_id64": 504408221897730641,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.1924,
+        "temperature": 167.82,
+        "pressure": 0.00168,
+        "distance_to_arrival": 115.334819,
+        "signal_count": 6
+      },
+      {
+        "name": "NGC 6546 Sector ER-U b3-2 B 2",
+        "body_id64": 720581004011514449,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.2767,
+        "temperature": 172.94,
+        "pressure": 0.00347,
+        "distance_to_arrival": 1113.841792,
+        "signal_count": 2
+      }
+    ]
+  },
+  {
+    "system": "Red Spider Sector IR-W d1-46",
+    "system_id64": 1590924675731,
+    "distance_from_sol": 3012.1,
+    "bodies": [
+      {
+        "name": "Red Spider Sector IR-W d1-46 5",
+        "body_id64": 252203170057423507,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.3982,
+        "temperature": 179.69,
+        "pressure": 0.00528,
+        "distance_to_arrival": 1504.643348,
+        "signal_count": null
+      },
+      {
+        "name": "Red Spider Sector IR-W d1-46 6",
+        "body_id64": 288231967076387475,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.3638,
+        "temperature": 165.67,
+        "pressure": 0.0018,
+        "distance_to_arrival": 1507.168519,
+        "signal_count": 1
+      }
+    ]
+  },
+  {
+    "system": "NGC 6546 Sector FH-U b3-1",
+    "system_id64": 2863803542097,
+    "distance_from_sol": 3012.9,
+    "bodies": [
+      {
+        "name": "NGC 6546 Sector FH-U b3-1 B 3",
+        "body_id64": 576463616106965585,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.1772,
+        "temperature": 171.83,
+        "pressure": 0.00142,
+        "distance_to_arrival": 2979.542182,
+        "signal_count": 7
+      },
+      {
+        "name": "NGC 6546 Sector FH-U b3-1 B 2",
+        "body_id64": 540434819088001617,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.191,
+        "temperature": 171.91,
+        "pressure": 0.00166,
+        "distance_to_arrival": 2979.630671,
+        "signal_count": 5
+      }
+    ]
+  },
+  {
+    "system": "Smojue ZJ-J b9-1",
+    "system_id64": 2864609307217,
+    "distance_from_sol": 3005.5,
+    "bodies": [
+      {
+        "name": "Smojue ZJ-J b9-1 A 2",
+        "body_id64": 180146849704127057,
+        "atmosphere": "Thin Ammonia",
+        "gravity": 0.238,
+        "temperature": 172.97,
+        "pressure": 0.00255,
+        "distance_to_arrival": 84.83509,
+        "signal_count": 6
+      }
+    ]
+  },
+  {
+    "system": "Droju IE-U b9-2",
+    "system_id64": 5061753055825,
+    "distance_from_sol": 3023.7,
+    "bodies": [
+      {
+        "name": "Droju IE-U b9-2 A 1",
+        "body_id64": 252206640885803601,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.3849,
+        "temperature": 167.0,
+        "pressure": 0.00321,
+        "distance_to_arrival": 119.0,
+        "signal_count": null
+      }
+    ]
+  },
+  {
+    "system": "NGC 6546 Sector PS-T b3-1",
+    "system_id64": 2864877087313,
+    "distance_from_sol": 3016.2,
+    "bodies": [
+      {
+        "name": "NGC 6546 Sector PS-T b3-1 A 4",
+        "body_id64": 324262038047763025,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.4096,
+        "temperature": 194.56,
+        "pressure": 0.00228,
+        "distance_to_arrival": 124.099311,
+        "signal_count": 1
+      }
+    ]
+  },
+  {
+    "system": "Smojue IL-H b10-3",
+    "system_id64": 7263461059161,
+    "distance_from_sol": 3028.3,
+    "bodies": [
+      {
+        "name": "Smojue IL-H b10-3 A 3",
+        "body_id64": 540439218745518681,
+        "atmosphere": "Thin Sulphur dioxide",
+        "gravity": 0.416,
+        "temperature": 196.32,
+        "pressure": 0.00388,
+        "distance_to_arrival": 147.316889,
+        "signal_count": 1
+      }
+    ]
+  }
+]

@@ -34,6 +34,7 @@ stratum-hunter/
 │   │   │   ├── schema.sql
 │   │   │   └── loaders/spansh.py
 │   │   ├── models/              # Pydantic request/response models
+│   │   ├── pretraining/         # propose / ingest / fit loop
 │   │   ├── services/            # Spansh, Inara, JWT clients
 │   │   ├── config.py
 │   │   └── main.py
@@ -47,7 +48,9 @@ stratum-hunter/
 ├── shared/                      # placeholder for shared models/constants
 ├── docs/
 │   ├── deploy.md
-│   └── phase0.md
+│   ├── phase0.md
+│   ├── pretraining.md
+│   └── pretraining_batch_01.md
 └── README.md
 ```
 
@@ -304,6 +307,31 @@ The same predicate is in `app/db/schema.sql` (partial indexes and view) and in
 
 Because `bodies` is candidate-only, `/bodies` returns only the stored candidate
 bodies. A full-planet endpoint would need a separate staging table.
+
+## Pre-training loop
+
+The filter above is a hypothesis fitted on already-known finds. The
+`server/app/pretraining/` package turns it into a measurable loop: propose a
+compact batch of systems more than 3000 ly from Sol, fly them, report the planet
+data, refit the windows, repeat.
+
+```bash
+cd server
+python -m app.pretraining propose --distance-min 3000 --distance-max 3400 \
+  --markdown ../docs/pretraining_batch_02.md
+python -m app.pretraining ingest --file ../docs/flight_report_01.txt
+python -m app.pretraining ingest-journal "<journal directory>"
+python -m app.pretraining fit
+```
+
+`propose` is the only command that needs network access (Spansh); everything
+else works on `server/data/observations.jsonl`, an append-only JSON Lines log
+that is last-write-wins per body. `fit` prints the baseline metrics, a
+temperature histogram and the best variant from a small grid, each proportion
+with a Wilson 95% interval. See [docs/pretraining.md](docs/pretraining.md) for
+the report format and the promotion rule.
+
+`docs/pretraining_batch_01.md` is the first generated flight sheet.
 
 ## Design decisions
 
