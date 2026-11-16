@@ -132,6 +132,9 @@ def plan_route(
             system
             for system in galaxy.systems_within(here.position, jump_range * 1.02)
             if system.id64 not in visited
+            # The 2% slack exists only for the query (rounding in the dump);
+            # the hop itself must fit into the ship's range.
+            and math.dist(here.position, system.position) <= jump_range + 1e-9
         ]
         if not reachable:
             raise PlannerError(
@@ -171,6 +174,15 @@ def plan_route(
     )
     if not systems:
         systems = list(path)
+    else:
+        # The straight start-finish line can cut a corner that the march had to
+        # go around; a hop must never disappear from the list of systems whose
+        # planets get scored, otherwise the app skips the very systems the
+        # commander has to fly through.
+        known = {system.id64 for system in systems}
+        missing = [system for system in path if system.id64 not in known]
+        if missing:
+            systems = _order_along(systems + missing, start=start, end=end)
     return RoutePlan(
         start=start,
         end=end,
@@ -234,6 +246,18 @@ def _corridor_systems(
     return [system for _, system in ordered]
 
 
+def _order_along(
+    systems: Sequence[SystemRef], *, start: SystemRef, end: SystemRef
+) -> list[SystemRef]:
+    """Order systems by their position along the start-finish line."""
+    ordered: list[tuple[float, float, SystemRef]] = []
+    for system in systems:
+        _offset, along = _segment_distance(start.position, end.position, system.position)
+        ordered.append((along, math.dist(start.position, system.position), system))
+    ordered.sort(key=lambda item: (item[0], item[1]))
+    return [system for _, _, system in ordered]
+
+
 def _segment_distance(
     a: tuple[float, float, float],
     b: tuple[float, float, float],
@@ -266,12 +290,15 @@ def collect_candidates(
     cancel: object | None = None,
 ) -> tuple[list[SystemCandidates], list[str]]:
     """Score every candidate body in every system of the plan."""
-    jump_of = {
-        hop.system.id64: index for index, hop in enumerate(plan.hops)
-    }
+    vertices, cumulative = _hop_profile(plan)
     results: list[SystemCandidates] = []
     notes: list[str] = []
     systems = plan.systems[:max_systems]
+    if len(plan.systems) > len(systems):
+        notes.append(
+            f"проверено {len(systems)} систем из {len(plan.systems)} — "
+            "сработал лимит «Максимум систем в расчёте»"
+        )
     total = len(systems)
     for index, system in enumerate(systems):
         _check_cancel(cancel)
@@ -317,11 +344,58 @@ def collect_candidates(
                 distance_from_start=math.dist(
                     plan.start.position, system.position
                 ),
-                jumps=max(0, jump_of.get(system.id64, len(plan.hops) - 1)),
+                jumps=_jumps_to(vertices, cumulative, system.position),
             )
         )
     results.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
     return results, notes
+
+
+def _hop_profile(
+    plan: RoutePlan,
+) -> tuple[list[tuple[float, float, float]], list[float]]:
+    """Route vertices and the distance from the start to each of them."""
+    vertices = [hop.system.position for hop in plan.hops]
+    cumulative = [0.0]
+    for previous, current in zip(vertices, vertices[1:]):
+        cumulative.append(cumulative[-1] + math.dist(previous, current))
+    return vertices, cumulative
+
+
+def _jumps_to(
+    vertices: Sequence[tuple[float, float, float]],
+    cumulative: Sequence[float],
+    point: tuple[float, float, float],
+) -> int:
+    """How many jumps lead to ``point``.
+
+    Corridor systems are not hops, so the number is not a lookup: the point is
+    projected onto the hop polyline and the hops already passed are counted.
+    """
+    if len(vertices) < 2:
+        return 0
+    best_distance = math.inf
+    best_offset = 0.0
+    for index, (first, second) in enumerate(zip(vertices, vertices[1:])):
+        segment = math.dist(first, second)
+        if segment <= 0.0:
+            continue
+        along = (
+            (point[0] - first[0]) * (second[0] - first[0])
+            + (point[1] - first[1]) * (second[1] - first[1])
+            + (point[2] - first[2]) * (second[2] - first[2])
+        ) / (segment * segment)
+        along = min(1.0, max(0.0, along))
+        closest = (
+            first[0] + (second[0] - first[0]) * along,
+            first[1] + (second[1] - first[1]) * along,
+            first[2] + (second[2] - first[2]) * along,
+        )
+        distance = math.dist(closest, point)
+        if distance < best_distance:
+            best_distance = distance
+            best_offset = cumulative[index] + along * segment
+    return sum(1 for value in cumulative[1:] if value < best_offset - 1e-9)
 
 
 def _check_cancel(cancel: object | None) -> None:

@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from .filter import is_hmc_subtype
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS systems (
     id64 INTEGER PRIMARY KEY,
@@ -63,9 +65,6 @@ CREATE INDEX IF NOT EXISTS systems_name ON systems (name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS bodies_system ON bodies (system_id64);
 """
 
-CANDIDATE_SUBTYPES = {"High metal content world"}
-
-
 class DumpError(RuntimeError):
     """The dump could not be read."""
 
@@ -75,12 +74,22 @@ class ImportStats:
     systems: int = 0
     bodies: int = 0
     bytes_read: int = 0
+    #: Systems dropped because the dump had no usable coordinates.  Storing
+    #: them at (0, 0, 0) would move them onto Sol, where every nearby query
+    #: would find them and every route would plan through them.
+    systems_without_coords: int = 0
 
     def summary(self) -> str:
-        return (
+        summary = (
             f"Систем: {self.systems:,}, планет-кандидатов: {self.bodies:,}"
             .replace(",", " ")
         )
+        if self.systems_without_coords:
+            summary += (
+                f"; пропущено систем без координат: "
+                f"{self.systems_without_coords:,}".replace(",", " ")
+            )
+        return summary
 
 
 Progress = Callable[[int, str], None]
@@ -126,9 +135,14 @@ def import_dump(
                         "y": record.get("y"),
                         "z": record.get("z"),
                     }
-                x = _as_float(coords.get("x")) or 0.0
-                y = _as_float(coords.get("y")) or 0.0
-                z = _as_float(coords.get("z")) or 0.0
+                x = _as_float(coords.get("x"))
+                y = _as_float(coords.get("y"))
+                z = _as_float(coords.get("z"))
+                if x is None or y is None or z is None:
+                    # A coordinate-less system cannot take part in a route, and
+                    # writing it as (0, 0, 0) would put it in Sol.
+                    stats.systems_without_coords += 1
+                    continue
                 system_rows.append((id64, name, x, y, z))
                 stats.systems += 1
                 for body in record.get("bodies") or []:
@@ -185,8 +199,8 @@ def _body_row(body: dict[str, Any], system_id64: int) -> tuple[Any, ...] | None:
     name = _as_text(body.get("name"))
     if body_id64 is None or not name:
         return None
-    subtype = _as_text(body.get("subtype", body.get("subType"))) or ""
-    if subtype not in CANDIDATE_SUBTYPES:
+    subtype = _as_text(body.get("subtype")) or _as_text(body.get("subType")) or ""
+    if not is_hmc_subtype(subtype):
         return None
     landable = _as_bool(body.get("is_landable", body.get("isLandable", body.get("landable"))))
     if landable is False:

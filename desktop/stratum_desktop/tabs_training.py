@@ -6,6 +6,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
+from .theme import Theme, get_theme
+
 
 class TrainingTab(ttk.Frame):
     def __init__(
@@ -15,8 +17,10 @@ class TrainingTab(ttk.Frame):
         on_refresh: Callable[[], None],
         on_reset: Callable[[], None],
         on_open_observations: Callable[[], None],
+        theme: Theme | None = None,
     ) -> None:
         super().__init__(master, padding=14)
+        self.theme = theme or get_theme(None)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -33,7 +37,22 @@ class TrainingTab(ttk.Frame):
             header, text="Сбросить обучение", command=on_reset
         ).grid(row=0, column=2, sticky="e")
 
-        self.text = tk.Text(self, wrap="word", height=26, padx=10, pady=10)
+        self.text = tk.Text(
+            self,
+            wrap="word",
+            height=26,
+            padx=10,
+            pady=10,
+            background=self.theme.cell_bg,
+            foreground=self.theme.text_fg,
+            insertbackground=self.theme.insert_fg,
+            selectbackground=self.theme.selection_bg,
+            selectforeground=self.theme.accent_fg,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.theme.border_fg,
+            font=("Consolas", 10),
+        )
         self.text.grid(row=1, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         scrollbar.grid(row=1, column=1, sticky="ns")

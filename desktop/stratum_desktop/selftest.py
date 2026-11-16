@@ -19,6 +19,7 @@ from .galaxy import Body, SystemRef
 from .learning import SystemObservation, build_training_rows, load_seed
 from .model import PriorScorer, TrainingRow, extract_features, fit
 from .planner import collect_candidates, plan_route, top_planets
+from .theme import contrast_ratio, get_theme
 
 
 class FakeGalaxy:
@@ -188,12 +189,72 @@ def run_selftest(report_path: str | None = None) -> int:
 
         root = tk.Tk()
         root.withdraw()
-        from .app import StratumApp
+        from .app import (
+            MIN_TARGET_DISTANCE_FROM_SOL,
+            StratumApp,
+            ensure_target_beyond_bubble,
+        )
 
         app = StratumApp(root)
-        app.route_tab.show_results(plan, results, picks)
+        app._show_results(plan, results, picks, "")
         root.update_idletasks()
         check("window renders results", app.route_tab.summary_var.get() != "")
+
+        # 3.1 -- a target inside the bubble must be refused, not routed to.
+        near = SystemRef(
+            id64=1, name="Bubble", x=MIN_TARGET_DISTANCE_FROM_SOL / 2, y=0.0, z=0.0
+        )
+        try:
+            ensure_target_beyond_bubble(near)
+        except Exception as exc:  # noqa: BLE001 - any refusal is the point
+            check(
+                "bubble target refused",
+                MIN_TARGET_DISTANCE_FROM_SOL >= 3000.0 and "3000" in str(exc),
+                type(exc).__name__,
+            )
+        else:
+            check("bubble target refused", False, "near target was accepted")
+
+        # 1.4/1.5 -- a bad count is reported, never silently clamped.
+        first_count = app.route_tab._render_variables[0]["found"]
+        first_count.set("-3")
+        try:
+            app.route_tab.entries()
+        except ValueError:
+            check("negative count refused", True)
+        else:
+            check("negative count refused", False, "no error raised")
+        first_count.set("1")
+
+        # Theme switching rebuilds the window; the results must come back.
+        app._on_theme_changed("light")
+        root.update_idletasks()
+        light = get_theme("light")
+        check(
+            "light theme applied",
+            app.theme.name == "light"
+            and contrast_ratio(light.text_fg, light.cell_bg) >= 4.5,
+            f"text/cell contrast={contrast_ratio(light.text_fg, light.cell_bg):.2f}",
+        )
+        check(
+            "results survive a theme switch",
+            app.route_tab.summary_var.get() != ""
+            and bool(app.route_tab.entries() or app.results),
+        )
+        check(
+            "typed counts survive a theme switch",
+            bool(app.route_tab.found_texts()),
+            str(app.route_tab.found_texts()),
+        )
+        app._on_theme_changed("dark")
+        root.update_idletasks()
+        dark = get_theme("dark")
+        check(
+            "dark theme applied",
+            app.theme.name == "dark"
+            and contrast_ratio(dark.text_fg, dark.cell_bg) >= 4.5,
+            f"text/cell contrast={contrast_ratio(dark.text_fg, dark.cell_bg):.2f}",
+        )
         root.destroy()
     except Exception as exc:  # noqa: BLE001 - the report is the point
         checks.append((f"exception: {type(exc).__name__}", False, str(exc)))

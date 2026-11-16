@@ -203,3 +203,76 @@ def test_store_replace_and_clear(tmp_path: Path) -> None:
 
 def test_missing_store_file_is_empty(tmp_path: Path) -> None:
     assert ObservationStore(tmp_path / "absent.jsonl").load() == []
+
+
+# --------------------------------------------------------------------------- #
+# One report per system
+# --------------------------------------------------------------------------- #
+
+
+def test_a_repeated_report_replaces_the_older_one() -> None:
+    from stratum_desktop.learning import merge_observations
+
+    first = observation(10, 2, [body(1, 10), body(2, 10)])
+    second = observation(10, 0, [body(1, 10), body(2, 10)])
+
+    merged = merge_observations([first], [second])
+
+    assert len(merged) == 1
+    assert merged[0].found == 0
+
+
+def test_merge_keeps_untouched_systems_in_their_original_order() -> None:
+    from stratum_desktop.learning import merge_observations
+
+    merged = merge_observations(
+        [observation(10, 0, []), observation(20, 1, [])],
+        [observation(30, 1, []), observation(20, 3, [])],
+    )
+
+    assert [item.system_id64 for item in merged] == [10, 20, 30]
+    assert merged[1].found == 3
+
+
+def test_merge_falls_back_to_the_name_without_an_id() -> None:
+    from stratum_desktop.learning import merge_observations
+
+    merged = merge_observations(
+        [observation(0, 1, [])],
+        [observation(0, 0, [])],
+    )
+
+    assert len(merged) == 1
+    assert merged[0].found == 0
+
+
+def test_scorer_kind_survives_a_roundtrip(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.jsonl")
+    reported = observation(10, 1, [body(1, 10)], [0.7])
+    reported.scorer_kind = "learned"
+    store.append(reported)
+
+    loaded = store.load()
+
+    assert loaded[0].scorer_kind == "learned"
+
+
+def test_store_tolerates_odd_probability_values(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    payload = observation(10, 1, [body(1, 10)]).to_dict()
+    payload["probabilities"] = {"not": "a list"}
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    loaded = ObservationStore(path).load()
+
+    assert len(loaded) == 1
+    assert loaded[0].probabilities == []
+
+
+def test_store_never_keeps_a_negative_count(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    payload = observation(10, 1, [body(1, 10)]).to_dict()
+    payload["found"] = -4
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    assert ObservationStore(path).load()[0].found == 0

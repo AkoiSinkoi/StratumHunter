@@ -28,10 +28,13 @@ from typing import Any, Protocol
 
 import httpx
 
-from .filter import HMC_SUBTYPE
+from .filter import HMC_SUBTYPE, is_hmc_subtype
 
 SPANSH_API = "https://spansh.co.uk/api"
 PAGE_SIZE = 100
+#: Hard ceiling on paging, so a tiny radius in a dense cube cannot loop forever.
+#: Hitting it is reported instead of silently shortening the result.
+MAX_PAGES = 10
 USER_AGENT = "StratumHunterDesktop/0.1"
 
 
@@ -82,9 +85,31 @@ class Body:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Body:
+        """Rebuild a body from JSON, coercing types.
+
+        The travel journal lives on disk and can be hand-edited; a number that
+        came back as a string must not crash the learning step later.
+        """
         known = {field.name for field in fields(cls)}
         data = {key: value for key, value in payload.items() if key in known}
-        return cls(**data)
+        return cls(
+            id64=_as_int(data.get("id64")) or 0,
+            system_id64=_as_int(data.get("system_id64")) or 0,
+            name=str(data.get("name") or ""),
+            subtype=str(data.get("subtype") or HMC_SUBTYPE),
+            atmosphere=str(data.get("atmosphere") or ""),
+            gravity=_as_float(data.get("gravity")),
+            temperature=_as_float(data.get("temperature")),
+            pressure=_as_float(data.get("pressure")),
+            is_landable=_as_bool(data.get("is_landable")) is not False,
+            distance_to_arrival=_as_float(data.get("distance_to_arrival")),
+            radius=_as_float(data.get("radius")),
+            earth_masses=_as_float(data.get("earth_masses")),
+            volcanism=_as_str(data.get("volcanism")),
+            tidally_locked=_as_bool(data.get("tidally_locked")),
+            terraformable=_as_bool(data.get("terraformable")),
+            semi_major_axis=_as_float(data.get("semi_major_axis")),
+        )
 
     @classmethod
     def from_spansh(cls, payload: dict[str, Any], system_id64: int) -> Body:
@@ -182,6 +207,8 @@ class ApiGalaxy:
         self._client = client or httpx.Client(
             timeout=timeout, headers={"User-Agent": USER_AGENT}
         )
+        #: Things the caller should tell the user about (truncated paging, etc).
+        self.warnings: list[str] = []
 
     def describe(self) -> str:
         return "Spansh API"
@@ -220,7 +247,6 @@ class ApiGalaxy:
     def systems_within(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[SystemRef]:
-        x, y, z = point
         rows = self._systems_search(point, radius_ly)
         if rows is None:
             rows = self._systems_via_bodies(point, radius_ly)
@@ -240,16 +266,16 @@ class ApiGalaxy:
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[dict[str, Any]] | None:
         """``POST /systems/search``; ``None`` when the endpoint is unavailable."""
-        x, y, z = point
         rows: list[dict[str, Any]] = []
-        for page in range(3):
+        truncated = False
+        for page in range(MAX_PAGES):
             try:
                 payload = self._post(
                     "/systems/search",
                     {
                         "size": PAGE_SIZE,
                         "page": page,
-                        "reference_coords": {"x": x, "y": y, "z": z},
+                        "reference_coords": {"x": point[0], "y": point[1], "z": point[2]},
                         "filters": {
                             "distance": {"min": "0", "max": f"{radius_ly:.2f}"}
                         },
@@ -264,21 +290,32 @@ class ApiGalaxy:
             rows.extend(item for item in chunk if isinstance(item, dict))
             if len(chunk) < PAGE_SIZE:
                 break
+            if page == MAX_PAGES - 1:
+                truncated = True
+        if truncated:
+            self._warn(
+                f"в радиусе {radius_ly:g} св. лет больше {MAX_PAGES * PAGE_SIZE} "
+                "систем — дальние не запрошены"
+            )
         return rows
 
     def _systems_via_bodies(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[dict[str, Any]]:
         """Fallback: every system has a main star, so ask for stars instead."""
-        x, y, z = point
         rows: list[dict[str, Any]] = []
-        for page in range(3):
+        truncated = False
+        for page in range(MAX_PAGES):
             payload = self._post(
                 "/bodies/search",
                 {
                     "size": PAGE_SIZE,
                     "page": page,
-                    "reference_coords": {"x": x, "y": y, "z": z},
+                    "reference_coords": {
+                        "x": point[0],
+                        "y": point[1],
+                        "z": point[2],
+                    },
                     "filters": {
                         "is_main_star": {"value": "true"},
                         "distance": {"min": "0", "max": f"{radius_ly:.2f}"},
@@ -292,7 +329,18 @@ class ApiGalaxy:
             rows.extend(item for item in chunk if isinstance(item, dict))
             if len(chunk) < PAGE_SIZE:
                 break
+            if page == MAX_PAGES - 1:
+                truncated = True
+        if truncated:
+            self._warn(
+                f"в радиусе {radius_ly:g} св. лет больше {MAX_PAGES * PAGE_SIZE} "
+                "звёзд — дальние системы не запрошены"
+            )
         return rows
+
+    def _warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
 
     # -- bodies ----------------------------------------------------------- #
 
@@ -311,7 +359,7 @@ class ApiGalaxy:
         for summary in summaries:
             if not isinstance(summary, dict):
                 continue
-            if str(summary.get("subtype") or "") != HMC_SUBTYPE:
+            if not is_hmc_subtype(summary.get("subtype")):
                 continue
             if not summary.get("is_landable"):
                 continue

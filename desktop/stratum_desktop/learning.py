@@ -21,6 +21,7 @@ a real positive class from the first run and only has to collect negatives.
 from __future__ import annotations
 
 import json
+import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,6 +46,10 @@ class SystemObservation:
     observed_at: str = field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
+    #: Which scorer produced ``probabilities``.  ``"learned"`` means the
+    #: positives were picked by the model's own ranking, so the label confirms
+    #: that ranking instead of correcting it.
+    scorer_kind: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,6 +59,7 @@ class SystemObservation:
             "bodies": [body.to_dict() for body in self.bodies],
             "probabilities": self.probabilities,
             "observed_at": self.observed_at,
+            "scorer_kind": self.scorer_kind,
         }
 
     @classmethod
@@ -64,14 +70,13 @@ class SystemObservation:
             if isinstance(item, dict)
         ]
         return cls(
-            system_id64=int(payload.get("system_id64") or 0),
+            system_id64=_as_int(payload.get("system_id64")),
             system_name=str(payload.get("system_name") or ""),
-            found=max(0, int(payload.get("found") or 0)),
+            found=max(0, _as_int(payload.get("found"))),
             bodies=bodies,
-            probabilities=[
-                float(value) for value in payload.get("probabilities") or []
-            ],
+            probabilities=_as_floats(payload.get("probabilities")),
             observed_at=str(payload.get("observed_at") or ""),
+            scorer_kind=str(payload.get("scorer_kind") or ""),
         )
 
 
@@ -95,8 +100,14 @@ class ObservationStore:
                         payload = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(payload, dict):
+                    if not isinstance(payload, dict):
+                        continue
+                    try:
                         observations.append(SystemObservation.from_dict(payload))
+                    except (TypeError, ValueError):
+                        # A hand-edited or half-written line must not take the
+                        # whole learning history down with it.
+                        continue
         except OSError:
             return []
         return observations
@@ -164,7 +175,7 @@ def observation_training_rows(
     """Turn reported counts into labels; return rows and the number of systems used."""
     rows: list[TrainingRow] = []
     used = 0
-    for observation in observations:
+    for observation in merge_observations([], observations):
         bodies = observation.bodies
         if not bodies:
             continue
@@ -213,10 +224,54 @@ def build_training_rows(
     return seed_training_rows(seed) + observed_rows, systems_used
 
 
-def _group_from_name(name: str) -> int:
-    import zlib
+def _observation_key(observation: SystemObservation) -> int:
+    if observation.system_id64:
+        return observation.system_id64
+    return _group_from_name(observation.system_name or "?")
 
+
+def merge_observations(
+    existing: list[SystemObservation], added: list[SystemObservation]
+) -> list[SystemObservation]:
+    """Last write wins per system.
+
+    Pressing "Донастроить" twice with different numbers for the same system
+    used to leave two contradicting rows behind: the same features labelled both
+    positive and negative.  A repeated report now replaces the earlier one.
+    """
+    merged: dict[int, SystemObservation] = {}
+    order: list[int] = []
+    for observation in [*existing, *added]:
+        key = _observation_key(observation)
+        if key not in merged:
+            order.append(key)
+        merged[key] = observation
+    return [merged[key] for key in order]
+
+
+def _group_from_name(name: str) -> int:
     return zlib.crc32(name.casefold().encode("utf-8")) + 1
+
+
+def _as_int(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _as_floats(value: Any) -> list[float]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[float] = []
+    for item in value:
+        try:
+            result.append(float(item))
+        except (TypeError, ValueError):
+            result.append(0.0)
+    return result
 
 
 __all__ = [
@@ -224,6 +279,7 @@ __all__ = [
     "SystemObservation",
     "build_training_rows",
     "load_seed",
+    "merge_observations",
     "observation_training_rows",
     "seed_training_rows",
 ]

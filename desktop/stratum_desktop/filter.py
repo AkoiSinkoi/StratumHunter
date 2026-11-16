@@ -36,6 +36,19 @@ _ATMOSPHERE_LOOKUP: dict[str, str] = {
     name.casefold(): name for name in CANDIDATE_ATMOSPHERES
 }
 
+#: Same problem for the subtype: the dump, the API and older exports disagree
+#: on capitalisation, so an exact string comparison would silently turn every
+#: route into "no candidates found" the day Spansh changes a word's case.
+_HMC_LOOKUP = HMC_SUBTYPE.casefold()
+
+
+def is_hmc_subtype(value: object) -> bool:
+    """True when ``value`` names a high metal content world, in any casing."""
+    if value is None:
+        return False
+    text = " ".join(str(value).replace("_", " ").split())
+    return text.casefold() == _HMC_LOOKUP
+
 
 def normalise_atmosphere(value: object) -> str:
     """Return the canonical atmosphere name, or ``""`` for an empty value."""
@@ -58,7 +71,7 @@ def is_candidate(
     subtype: object = HMC_SUBTYPE,
 ) -> bool:
     """True when the body passes the static candidate window."""
-    if subtype is not None and str(subtype) != HMC_SUBTYPE:
+    if subtype is not None and not is_hmc_subtype(subtype):
         return False
     if gravity is None or temperature is None or pressure is None:
         return False
@@ -105,6 +118,7 @@ __all__ = [
     "MIN_TEMPERATURE",
     "is_candidate",
     "is_candidate_atmosphere",
+    "is_hmc_subtype",
     "normalise_atmosphere",
     "tier",
 ]

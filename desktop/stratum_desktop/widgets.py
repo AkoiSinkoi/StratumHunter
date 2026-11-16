@@ -3,6 +3,9 @@
 ``ttk.Treeview`` cannot host an input widget inside a cell, and the whole point
 of the results table is that every system has a "found" field next to it.  So
 the table is a grid of labels and entries inside a canvas.
+
+Colours come from :class:`stratum_desktop.theme.Theme`; nothing here hardcodes
+a hex value, which is what lets the window be rebuilt in another theme.
 """
 
 from __future__ import annotations
@@ -11,6 +14,8 @@ import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
 from typing import Literal, Sequence
+
+from .theme import Theme, get_theme
 
 Anchor = Literal["nw", "n", "ne", "w", "center", "e", "sw", "s", "se"]
 
@@ -44,15 +49,18 @@ class ScrollTable(ttk.Frame):
         columns: Sequence[Column],
         *,
         height: int = 360,
-        row_background: str = "#fdf6e3",
+        theme: Theme | None = None,
     ) -> None:
         super().__init__(master)
         self._columns = tuple(columns)
-        self._row_background = row_background
+        self.theme = theme or get_theme("light")
         self._entries: list[ttk.Entry] = []
 
         self._canvas = tk.Canvas(
-            self, height=height, highlightthickness=0, background="white"
+            self,
+            height=height,
+            highlightthickness=0,
+            background=self.theme.canvas_bg,
         )
         self._scrollbar = ttk.Scrollbar(
             self, orient="vertical", command=self._canvas.yview
@@ -111,12 +119,14 @@ class ScrollTable(ttk.Frame):
         self._header_frame = ttk.Frame(self._holder)
         self._header_frame.grid(row=0, column=0, sticky="ew")
         for column_index, column in enumerate(self._columns):
-            label = ttk.Label(
+            label = tk.Label(
                 self._header_frame,
                 text=column.title,
                 width=column.width // 7,
                 anchor=column.anchor,
-                style="Header.TLabel",
+                background=self.theme.panel_bg,
+                foreground=self.theme.accent_fg,
+                font=("Segoe UI", 9, "bold"),
             )
             label.grid(row=0, column=column_index, padx=2, pady=3, sticky="ew")
             self._header_frame.columnconfigure(column_index, minsize=column.pixels)
@@ -124,8 +134,7 @@ class ScrollTable(ttk.Frame):
     def _build_row(self, index: int, row: RowSpec) -> None:
         frame = ttk.Frame(self._holder)
         frame.grid(row=index, column=0, sticky="ew", pady=(0, 1))
-        if row.highlight:
-            frame.configure(style="Highlight.TFrame")
+        cell_bg = self.theme.row_highlight_bg if row.highlight else self.theme.row_bg
         for column_index, column in enumerate(self._columns):
             value = row.values.get(column.key, "")
             widget: tk.Misc
@@ -134,8 +143,11 @@ class ScrollTable(ttk.Frame):
                 if row.variables is not None:
                     row.variables.setdefault(column.key, variable)
                 entry = ttk.Entry(
-                    frame, textvariable=variable, width=max(4, column.width // 9),
+                    frame,
+                    textvariable=variable,
+                    width=max(4, column.width // 9),
                     justify="center",
+                    style="Cell.TEntry",
                 )
                 self._entries.append(entry)
                 widget = entry
@@ -145,7 +157,10 @@ class ScrollTable(ttk.Frame):
                     text=value,
                     width=column.width // 7,
                     anchor=column.anchor,
-                    background=self._row_background if row.highlight else "white",
+                    background=cell_bg,
+                    foreground=(
+                        self.theme.accent_fg if row.highlight else self.theme.text_fg
+                    ),
                     justify="left",
                 )
             widget.grid(
@@ -169,21 +184,148 @@ class ScrollTable(ttk.Frame):
         self._canvas.yview_scroll(int(-event.delta / 120), "units")
 
 
-def apply_styles(root: tk.Misc) -> None:
-    """A light theme that stays readable on Windows' default DPI."""
+def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
+    """Paint every ttk widget from ``theme``.
+
+    ``clam`` is used deliberately: the native Windows themes ignore
+    ``fieldbackground`` for entries, so a dark palette would show white input
+    boxes.  ``clam`` honours every colour, at the price of a slightly less
+    native look.
+    """
+    palette = theme or get_theme("light")
     style = ttk.Style(root)
-    for theme in ("vista", "clam"):
-        if theme in style.theme_names():
-            try:
-                style.theme_use(theme)
-                break
-            except tk.TclError:
-                continue
-    style.configure("Header.TLabel", font=("Segoe UI", 9, "bold"))
-    style.configure("Title.TLabel", font=("Segoe UI", 12, "bold"))
-    style.configure("Hint.TLabel", foreground="#555555")
-    style.configure("Highlight.TFrame", background="#fdf6e3")
-    style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+
+    style.configure(".", background=palette.window_bg, foreground=palette.text_fg)
+    style.configure("TFrame", background=palette.window_bg)
+    style.configure("TLabel", background=palette.window_bg, foreground=palette.text_fg)
+    style.configure("TLabelframe", background=palette.window_bg)
+    style.configure(
+        "TLabelframe.Label", background=palette.window_bg, foreground=palette.accent_fg
+    )
+    style.configure(
+        "Header.TLabel",
+        background=palette.window_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 9, "bold"),
+    )
+    style.configure(
+        "Title.TLabel",
+        background=palette.window_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 12, "bold"),
+    )
+    style.configure(
+        "Hint.TLabel", background=palette.window_bg, foreground=palette.muted_fg
+    )
+    style.configure(
+        "TButton",
+        background=palette.button_bg,
+        foreground=palette.text_fg,
+        bordercolor=palette.border_fg,
+        focuscolor=palette.accent_fg,
+        padding=(10, 4),
+    )
+    style.map(
+        "TButton",
+        background=[
+            ("active", palette.button_active_bg),
+            ("pressed", palette.button_active_bg),
+            ("disabled", palette.window_bg),
+        ],
+        foreground=[("disabled", palette.muted_fg)],
+    )
+    style.configure(
+        "Accent.TButton",
+        background=palette.row_highlight_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 10, "bold"),
+    )
+    style.map(
+        "Accent.TButton",
+        background=[("active", palette.button_active_bg)],
+        foreground=[("disabled", palette.muted_fg)],
+    )
+    style.configure(
+        "TRadiobutton",
+        background=palette.window_bg,
+        foreground=palette.text_fg,
+        indicatorcolor=palette.entry_bg,
+    )
+    style.map(
+        "TRadiobutton",
+        background=[("active", palette.window_bg)],
+        foreground=[("active", palette.accent_fg)],
+    )
+    style.configure(
+        "TCheckbutton", background=palette.window_bg, foreground=palette.text_fg
+    )
+    style.configure(
+        "TEntry",
+        fieldbackground=palette.entry_bg,
+        foreground=palette.entry_fg,
+        insertcolor=palette.insert_fg,
+        bordercolor=palette.border_fg,
+    )
+    style.configure(
+        "Cell.TEntry",
+        fieldbackground=palette.entry_bg,
+        foreground=palette.entry_fg,
+        insertcolor=palette.insert_fg,
+        bordercolor=palette.border_fg,
+        padding=(2, 2),
+    )
+    style.map(
+        "Cell.TEntry",
+        fieldbackground=[("focus", palette.selection_bg)],
+        foreground=[("focus", palette.entry_fg)],
+    )
+    style.configure(
+        "TCombobox",
+        fieldbackground=palette.entry_bg,
+        background=palette.button_bg,
+        foreground=palette.entry_fg,
+        arrowcolor=palette.accent_fg,
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", palette.entry_bg)],
+        foreground=[("readonly", palette.entry_fg)],
+        background=[("active", palette.button_active_bg)],
+    )
+    style.configure(
+        "TNotebook", background=palette.window_bg, bordercolor=palette.border_fg
+    )
+    style.configure(
+        "TNotebook.Tab",
+        background=palette.panel_bg,
+        foreground=palette.muted_fg,
+        padding=(14, 5),
+    )
+    style.map(
+        "TNotebook.Tab",
+        background=[("selected", palette.row_highlight_bg)],
+        foreground=[("selected", palette.accent_fg)],
+    )
+    style.configure("TSeparator", background=palette.border_fg)
+    style.configure("Vertical.TScrollbar", background=palette.panel_bg)
+    style.configure("Highlight.TFrame", background=palette.row_highlight_bg)
+    style.configure(
+        "TScale", background=palette.window_bg, troughcolor=palette.entry_bg
+    )
+
+    # The combobox dropdown is a Tk listbox, not a ttk widget: it needs the
+    # option database, otherwise the popup stays the OS default colour.
+    root.option_add("*TCombobox*Listbox.background", palette.entry_bg)
+    root.option_add("*TCombobox*Listbox.foreground", palette.entry_fg)
+    root.option_add("*TCombobox*Listbox.selectBackground", palette.selection_bg)
+    root.option_add("*TCombobox*Listbox.selectForeground", palette.accent_fg)
+
+    if isinstance(root, (tk.Tk, tk.Toplevel)):
+        root.configure(background=palette.window_bg)
 
 
 __all__ = ["Column", "RowSpec", "ScrollTable", "apply_styles"]

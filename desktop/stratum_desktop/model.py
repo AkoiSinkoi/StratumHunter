@@ -289,19 +289,52 @@ def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None
     return [work[index][size] for index in range(size)]
 
 
-def fit_logistic(
+@dataclass(frozen=True, slots=True)
+class FitOutcome:
+    """Raw IRLS result, including whether it actually converged."""
+
+    weights: tuple[float, ...]
+    converged: bool
+    reason: str = ""
+
+
+def _objective(
+    rows: list[TrainingRow], weights: list[float], l2: float
+) -> float:
+    """Penalised negative log-likelihood, the quantity IRLS must decrease."""
+    total = 0.0
+    for row in rows:
+        score = sum(weight * value for weight, value in zip(weights, row.features))
+        # log(1 + exp(score)), written so it cannot overflow.
+        if score >= 0.0:
+            total += score + math.log1p(math.exp(-score))
+        else:
+            total += math.log1p(math.exp(score))
+        total -= row.label * score
+    return total + 0.5 * l2 * sum(weight * weight for weight in weights[1:])
+
+
+def _irls(
     rows: list[TrainingRow],
     *,
     l2: float = DEFAULT_L2,
-    max_iter: int = 40,
-    tolerance: float = 1e-7,
-) -> tuple[float, ...]:
-    """IRLS fit of a ridge-penalised logistic regression."""
+    max_iter: int = 200,
+    tolerance: float = 1e-9,
+) -> FitOutcome:
+    """IRLS fit of a ridge-penalised logistic regression.
+
+    Convergence is decided on the penalised log-likelihood, not on the step
+    length: an unpenalised gradient on separable data sends the weights off to
+    infinity and the old step test never fired, so a diverging fit could still
+    be returned as a model.
+    """
     if not rows:
-        raise ValueError("нет данных для обучения")
+        return FitOutcome((), False, "нет данных для обучения")
     width = len(rows[0].features)
     weights = [0.0] * width
-    for _ in range(max_iter):
+    previous: float | None = None
+    converged = False
+    for iteration in range(1, max_iter + 1):
         hessian = [[0.0] * width for _ in range(width)]
         gradient = [0.0] * width
         for row in rows:
@@ -316,14 +349,72 @@ def fit_logistic(
                 for j in range(width):
                     hessian[i][j] += variance * row.features[i] * row.features[j]
         for index in range(width):
-            hessian[index][index] += l2 if index else 1e-9
+            if index:
+                # The ridge penalty belongs to the gradient as well, otherwise
+                # the fixed point is the unpenalised maximum and does not exist
+                # for separable samples.
+                gradient[index] -= l2 * weights[index]
+                hessian[index][index] += l2
+            else:
+                hessian[index][index] += 1e-9
         step = _solve(hessian, gradient)
         if step is None:
-            break
-        weights = [weight + delta for weight, delta in zip(weights, step)]
-        if max(abs(delta) for delta in step) < tolerance:
-            break
-    return tuple(weights)
+            return FitOutcome(
+                tuple(weights),
+                False,
+                "система нормальных уравнений вырождена: все планеты в выборке "
+                "слишком похожи, веса определить нельзя",
+            )
+        candidate = [weight + delta for weight, delta in zip(weights, step)]
+        if not all(math.isfinite(weight) for weight in candidate):
+            return FitOutcome(
+                tuple(candidate),
+                False,
+                "веса ушли в бесконечность: выборка почти разделима, "
+                "нужны пустые системы для баланса",
+            )
+        objective = _objective(rows, candidate, l2)
+        weights = candidate
+        if previous is not None:
+            improvement = previous - objective
+            if improvement < -1e-6:
+                return FitOutcome(
+                    tuple(weights),
+                    False,
+                    f"обучение расходится: шаг {iteration} ухудшил правдоподобие",
+                )
+            if abs(improvement) <= tolerance * max(1.0, abs(previous)):
+                converged = True
+                break
+        previous = objective
+    if not converged:
+        return FitOutcome(
+            tuple(weights),
+            False,
+            f"обучение не сошлось за {max_iter} шагов",
+        )
+    if max(abs(weight) for weight in weights) < 1e-9:
+        # A model of zeros is sigmoid(0) = 0.5 everywhere: technically fitted,
+        # practically useless, and it must not be published as calibrated.
+        return FitOutcome(
+            tuple(weights),
+            False,
+            "веса обнулились: признаки не различают находки и пустые планеты",
+        )
+    return FitOutcome(tuple(weights), True)
+
+
+def fit_logistic(
+    rows: list[TrainingRow],
+    *,
+    l2: float = DEFAULT_L2,
+    max_iter: int = 200,
+    tolerance: float = 1e-9,
+) -> tuple[float, ...]:
+    """IRLS fit of a ridge-penalised logistic regression."""
+    return _irls(
+        rows, l2=l2, max_iter=max_iter, tolerance=tolerance
+    ).weights
 
 
 def auc(scores: list[float], labels: list[int]) -> float:
@@ -424,7 +515,14 @@ def fit(
                 "которые вы осмотрели и нашли пустыми."
             ),
         )
-    weights = fit_logistic(rows, l2=l2)
+    outcome = _irls(rows, l2=l2)
+    if not outcome.converged:
+        return FitResult(
+            scorer=None,
+            metrics=metrics,
+            reason=f"Модель не построена: {outcome.reason}.",
+        )
+    weights = outcome.weights
     out_of_fold_auc, out_of_fold_brier, group_count = grouped_cv(rows, l2=l2)
     metrics.auc = out_of_fold_auc
     metrics.brier = out_of_fold_brier
@@ -491,6 +589,14 @@ def report(scorer: Scorer, *, extra: str = "") -> str:
         )
     if extra:
         lines.extend(["", extra])
+    lines.extend(
+        [
+            "",
+            "Границы поиска (T, g, P, атмосфера) заданы жёстко: модель "
+            "упорядочивает планеты внутри окна, но не может объявить "
+            "диапазон пустым.",
+        ]
+    )
     return "\n".join(lines)
 
 

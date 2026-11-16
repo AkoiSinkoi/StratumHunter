@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from stratum_desktop.settings import (
     Settings,
     SettingsStore,
@@ -21,6 +23,7 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.source == "api"
     assert settings.database is None
     assert settings.jump_range == 20.0
+    assert settings.theme == "dark"
 
 
 def test_corridor_defaults_to_the_jump_range() -> None:
@@ -86,6 +89,71 @@ def test_store_coerces_an_unknown_source_to_api(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path)
     store.path.write_text(json.dumps({"source": "carrier-pigeon"}), encoding="utf-8")
     assert store.load().source == "api"
+
+
+def test_coerce_reports_every_bad_field_and_keeps_the_good_ones() -> None:
+    settings, problems = Settings.coerce(
+        {
+            "jump_range": "не число",
+            "min_probability": 2.5,
+            "max_systems": 0,
+            "theme": "neon",
+            "start_system": "Sol",
+            "end_system": 42,
+        }
+    )
+
+    assert settings.jump_range == 20.0
+    assert settings.min_probability == 0.0
+    assert settings.max_systems == 200
+    assert settings.theme == "dark"
+    assert settings.start_system == "Sol"
+    assert settings.end_system == ""
+    assert len(problems) == 5
+
+
+def test_coerce_accepts_a_complete_valid_payload() -> None:
+    settings, problems = Settings.coerce(
+        {
+            "source": "database",
+            "database_path": "D:/galaxy.db",
+            "jump_range": 55,
+            "corridor_ly": 80,
+            "min_probability": 0.12,
+            "max_systems": 300,
+            "base_url": "https://spansh.co.uk/api",
+            "start_system": "Sol",
+            "end_system": "Sagittarius A*",
+            "theme": "DARK",
+        }
+    )
+
+    assert problems == []
+    assert settings.jump_range == 55.0
+    assert settings.corridor_ly == 80.0
+    assert settings.min_probability == pytest.approx(0.12)
+    assert settings.theme == "dark"
+
+
+def test_store_reports_a_broken_value_as_a_warning(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.path.write_text(json.dumps({"jump_range": -5}), encoding="utf-8")
+
+    settings = store.load()
+
+    assert settings.jump_range == 20.0
+    assert any("jump_range" in item for item in store.warnings)
+
+
+def test_store_reads_a_file_with_a_byte_order_mark(tmp_path: Path) -> None:
+    # Notepad saves UTF-8 with a BOM; json.load refuses it without utf-8-sig.
+    store = SettingsStore(tmp_path)
+    store.path.write_bytes(
+        b"\xef\xbb\xbf" + json.dumps({"jump_range": 33}).encode("utf-8")
+    )
+
+    assert store.load().jump_range == 33.0
+
 
 
 def test_store_creates_the_directory_on_save(tmp_path: Path) -> None:

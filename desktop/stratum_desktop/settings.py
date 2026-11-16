@@ -9,6 +9,10 @@ delete it without hunting through the profile:
 * ``cache/`` -- Spansh responses, so a repeated route is instant.
 
 ``STRATUM_DATA_DIR`` overrides the location, which is what the tests use.
+
+A malformed ``settings.json`` must never stop the app from starting, so every
+field is coerced on load and anything unusable is reported as a warning
+(:attr:`SettingsStore.warnings`) rather than silently replaced.
 """
 
 from __future__ import annotations
@@ -18,6 +22,9 @@ import os
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
+
+from .theme import THEMES, get_theme
 
 APP_DIR_NAME = "StratumHunter"
 
@@ -52,6 +59,7 @@ class Settings:
     base_url: str = "https://spansh.co.uk/api"
     start_system: str = ""
     end_system: str = ""
+    theme: str = "dark"
 
     @property
     def corridor(self) -> float:
@@ -67,37 +75,113 @@ class Settings:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, object]) -> Settings:
-        settings = cls()
-        for key in cls.__dataclass_fields__:
-            if key in payload:
-                setattr(settings, key, payload[key])
-        return settings
+    def from_dict(cls, payload: dict[str, Any]) -> Settings:
+        """Build settings from untrusted JSON, falling back field by field."""
+        return cls.coerce(payload)[0]
+
+    @classmethod
+    def coerce(cls, payload: dict[str, Any]) -> tuple[Settings, list[str]]:
+        """Coerce ``payload`` field by field; return settings and problems.
+
+        A single wrong type used to propagate into the widgets (``jump_range``
+        holding ``"20"`` turned every arithmetic comparison into a TypeError),
+        so each field is converted here and a bad one falls back to its default
+        with a message the caller can show.
+        """
+        defaults = cls()
+        problems: list[str] = []
+
+        def number(
+            key: str, minimum: float, maximum: float | None = None
+        ) -> float:
+            raw = payload.get(key, getattr(defaults, key))
+            value = _as_float(raw)
+            if value is None or value < minimum or (
+                maximum is not None and value > maximum
+            ):
+                problems.append(
+                    f"«{key}»: значение {raw!r} недопустимо, взято "
+                    f"{getattr(defaults, key)!r}"
+                )
+                return float(getattr(defaults, key))
+            return value
+
+        def text(key: str) -> str:
+            raw = payload.get(key, getattr(defaults, key))
+            if not isinstance(raw, str):
+                problems.append(f"«{key}»: ожидался текст, взято {raw!r}")
+                return str(getattr(defaults, key))
+            return raw
+
+        source = payload.get("source", defaults.source)
+        if source not in {"api", "database"}:
+            problems.append(f"«source»: неизвестный источник {source!r}, взято «api»")
+            source = "api"
+
+        theme = payload.get("theme", defaults.theme)
+        if not isinstance(theme, str) or theme.strip().casefold() not in THEMES:
+            problems.append(
+                f"«theme»: неизвестная тема {theme!r}, взята тёмная"
+            )
+            theme = get_theme(None).name
+        else:
+            theme = theme.strip().casefold()
+
+        max_systems = payload.get("max_systems", defaults.max_systems)
+        max_systems_value = _as_int(max_systems)
+        if max_systems_value is None or max_systems_value < 1:
+            problems.append(
+                f"«max_systems»: значение {max_systems!r} недопустимо, взято "
+                f"{defaults.max_systems}"
+            )
+            max_systems_value = defaults.max_systems
+
+        settings = cls(
+            source=str(source),
+            database_path=text("database_path"),
+            jump_range=number("jump_range", minimum=1.0),
+            corridor_ly=number("corridor_ly", minimum=0.0),
+            min_probability=number("min_probability", minimum=0.0, maximum=1.0),
+            max_systems=max_systems_value,
+            base_url=text("base_url").strip() or defaults.base_url,
+            start_system=text("start_system"),
+            end_system=text("end_system"),
+            theme=str(theme),
+        )
+        return settings, problems
 
 
 class SettingsStore:
     def __init__(self, directory: Path | None = None) -> None:
         self.directory = directory or default_data_directory()
         self.path = self.directory / "settings.json"
+        #: Problems found while loading the file, for the caller to display.
+        self.warnings: list[str] = []
 
     def ensure_directory(self) -> Path:
         self.directory.mkdir(parents=True, exist_ok=True)
         return self.directory
 
     def load(self) -> Settings:
+        self.warnings = []
         try:
-            with self.path.open("r", encoding="utf-8") as handle:
+            with self.path.open("r", encoding="utf-8-sig") as handle:
                 payload = json.load(handle)
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return Settings()
+        except (OSError, ValueError) as exc:
+            self.warnings.append(
+                f"файл настроек не прочитан ({exc.__class__.__name__}), "
+                "взяты значения по умолчанию"
+            )
             return Settings()
         if not isinstance(payload, dict):
+            self.warnings.append(
+                "файл настроек содержит не объект, взяты значения по умолчанию"
+            )
             return Settings()
-        try:
-            settings = Settings.from_dict(payload)
-        except (TypeError, ValueError):
-            return Settings()
-        if settings.source not in {"api", "database"}:
-            settings.source = "api"
+        settings, problems = Settings.coerce(payload)
+        self.warnings.extend(problems)
         return settings
 
     def save(self, settings: Settings) -> None:
@@ -106,6 +190,27 @@ class SettingsStore:
         with temporary.open("w", encoding="utf-8") as handle:
             json.dump(settings.to_dict(), handle, ensure_ascii=False, indent=2)
         temporary.replace(self.path)
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    if result != result or result in (float("inf"), float("-inf")):
+        return None
+    return result
+
+
+def _as_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 __all__ = [

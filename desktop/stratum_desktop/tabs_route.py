@@ -7,6 +7,7 @@ from tkinter import ttk
 from typing import Callable, Sequence
 
 from .planner import PlanetPick, SystemCandidates, RoutePlan
+from .theme import Theme
 from .widgets import Column, RowSpec, ScrollTable
 
 SYSTEM_COLUMNS: tuple[Column, ...] = (
@@ -57,8 +58,10 @@ class RouteTab(ttk.Frame):
         on_learn: Callable[[], None],
         on_export: Callable[[], None],
         on_copy_planets: Callable[[], None],
+        theme: Theme | None = None,
     ) -> None:
         super().__init__(master, padding=10)
+        self.theme = theme
         self._on_calculate = on_calculate
         self._on_cancel = on_cancel
         self._on_learn = on_learn
@@ -66,7 +69,11 @@ class RouteTab(ttk.Frame):
         self._on_copy_planets = on_copy_planets
         self._results: list[SystemCandidates] = []
         self._picks: list[PlanetPick] = []
-        self._row_variables: list[dict[str, tk.StringVar]] = []
+        #: What the commander typed, keyed by system id64.  It lives here, not
+        #: in the widgets, because the table is rebuilt whenever the order
+        #: changes -- and a rebuilt widget must not lose a typed number.
+        self._found_text: dict[int, str] = {}
+        self._render_variables: list[dict[str, tk.StringVar]] = []
 
         self.start_var = tk.StringVar()
         self.end_var = tk.StringVar()
@@ -74,6 +81,7 @@ class RouteTab(ttk.Frame):
         self.sort_var = tk.StringVar(value=next(iter(SORT_OPTIONS)))
         self.status_var = tk.StringVar(value="Готово к расчёту")
         self.summary_var = tk.StringVar(value="")
+        self.model_var = tk.StringVar(value="")
 
         self._build()
 
@@ -155,7 +163,9 @@ class RouteTab(ttk.Frame):
             ),
             style="Hint.TLabel",
         ).grid(row=0, column=0, sticky="w")
-        self.systems_table = ScrollTable(systems_frame, SYSTEM_COLUMNS, height=300)
+        self.systems_table = ScrollTable(
+            systems_frame, SYSTEM_COLUMNS, height=300, theme=self.theme
+        )
         self.systems_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(systems_frame, text="Системы")
 
@@ -171,7 +181,9 @@ class RouteTab(ttk.Frame):
             ),
             style="Hint.TLabel",
         ).grid(row=0, column=0, sticky="w")
-        self.planets_table = ScrollTable(planets_frame, PLANET_COLUMNS, height=300)
+        self.planets_table = ScrollTable(
+            planets_frame, PLANET_COLUMNS, height=300, theme=self.theme
+        )
         self.planets_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(planets_frame, text="Топ-10 планет")
 
@@ -191,9 +203,13 @@ class RouteTab(ttk.Frame):
         ttk.Label(footer, textvariable=self.summary_var, style="Hint.TLabel").grid(
             row=0, column=3, sticky="e"
         )
+        self._model_label = ttk.Label(
+            self, textvariable=self.model_var, style="Hint.TLabel", wraplength=1200
+        )
+        self._model_label.grid(row=4, column=0, sticky="ew", pady=(6, 0))
 
         ttk.Label(self, textvariable=self.status_var).grid(
-            row=4, column=0, sticky="ew", pady=(6, 0)
+            row=5, column=0, sticky="ew", pady=(4, 0)
         )
 
     # ------------------------------------------------------------------ #
@@ -207,7 +223,10 @@ class RouteTab(ttk.Frame):
         return self.end_var.get().strip()
 
     def jump_range(self) -> float:
-        return float(self.jump_var.get().replace(",", ".").strip() or 0)
+        raw = self.jump_var.get().replace(",", ".").strip()
+        if not raw:
+            raise ValueError("Дистанция прыжка должна быть числом")
+        return float(raw)
 
     def set_jump_range(self, value: float) -> None:
         self.jump_var.set(f"{value:g}")
@@ -215,34 +234,61 @@ class RouteTab(ttk.Frame):
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
 
+    def set_probability_caption(self, text: str) -> None:
+        """Say what the numbers in the probability column actually are."""
+        self.model_var.set(text)
+
     def set_busy(self, busy: bool) -> None:
         self._calculate_button.configure(state="disabled" if busy else "normal")
         self._cancel_button.configure(state="normal" if busy else "disabled")
         if busy:
             self._learn_button.configure(state="disabled")
+        else:
+            self._learn_button.configure(
+                state="normal" if self._results else "disabled"
+            )
 
     def entries(self) -> list[tuple[SystemCandidates, int]]:
         """``(system, found_count)`` for every row where a number was entered."""
-        listed = self._listed_results()
         found: list[tuple[SystemCandidates, int]] = []
-        for position, variables in enumerate(self._row_variables):
-            if position >= len(listed):
-                break
-            text = variables.get("found", tk.StringVar()).get().strip()
+        for system in self._listed_results():
+            text = self._found_text.get(system.system.id64, "").strip()
             if not text:
                 continue
             try:
                 count = int(text)
             except ValueError:
                 raise ValueError(
-                    f"{listed[position].system.name}: «{text}» — не целое число"
+                    f"{system.system.name}: «{text}» — не целое число"
+                ) from None
+            if count < 0:
+                raise ValueError(
+                    f"{system.system.name}: «{text}» — количество находок не может "
+                    "быть отрицательным"
                 )
-            found.append((listed[position], max(0, count)))
+            if count > len(system.bodies):
+                raise ValueError(
+                    f"{system.system.name}: «{text}» больше, чем кандидатов "
+                    f"в системе ({len(system.bodies)})"
+                )
+            found.append((system, count))
         return found
 
     def clear_entries(self) -> None:
-        for variables in self._row_variables:
-            variables.get("found", tk.StringVar()).set("")
+        self._found_text.clear()
+        for variables in self._render_variables:
+            if "found" in variables:
+                variables["found"].set("")
+
+    def found_texts(self) -> dict[int, str]:
+        """Typed find counts, for a rebuild that replaces the widgets (theme switch)."""
+        return dict(self._found_text)
+
+    def restore_found_texts(self, texts: dict[int, str]) -> None:
+        self._found_text.update(
+            {key: value for key, value in texts.items() if value.strip()}
+        )
+        self._render_systems()
 
     def show_results(
         self,
@@ -262,15 +308,23 @@ class RouteTab(ttk.Frame):
         )
         self.set_status(note or "Готово")
 
-    def rescore(self, results: Sequence[SystemCandidates], picks: Sequence[PlanetPick]) -> None:
+    def clear_results(self, note: str = "") -> None:
+        """Drop the previous route, so a failed or cancelled run leaves no stale table."""
+        self._results = []
+        self._picks = []
+        self._render_systems()
+        self._render_planets()
+        self.summary_var.set("")
+        self._learn_button.configure(state="disabled")
+        self.set_status(note)
+
+    def rescore(
+        self, results: Sequence[SystemCandidates], picks: Sequence[PlanetPick]
+    ) -> None:
         """Replace probabilities after a refit, keeping any typed counts."""
-        typed = {
-            row.system.id64: variables.get("found", tk.StringVar()).get()
-            for row, variables in zip(self._listed_results(), self._row_variables)
-        }
         self._results = list(results)
         self._picks = list(picks)
-        self._render_systems(typed)
+        self._render_systems()
         self._render_planets()
         self.summary_var.set(self._summary())
 
@@ -289,16 +343,29 @@ class RouteTab(ttk.Frame):
             ordered.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
         return ordered
 
-    def _render_systems(self, typed: dict[int, str] | None = None) -> None:
-        typed = typed or {}
+    def _render_systems(self) -> None:
         listed = self._listed_results()
-        top_systems = {pick.system.id64: pick.rank for pick in self._picks}
+        # A system can be in the top ten with more than one body, and the best
+        # of those ranks is the one to show, so keep the minimum instead of
+        # letting the last (worst) pick overwrite it.
+        top_systems: dict[int, int] = {}
+        for pick in self._picks:
+            top_systems.setdefault(pick.system.id64, pick.rank)
         rows: list[RowSpec] = []
-        self._row_variables = []
+        render_variables: list[dict[str, tk.StringVar]] = []
         for index, system in enumerate(listed, start=1):
             best = system.best
-            variables = {"found": tk.StringVar(value=typed.get(system.system.id64, ""))}
-            self._row_variables.append(variables)
+            variable = tk.StringVar(
+                value=self._found_text.get(system.system.id64, "")
+            )
+            variable.trace_add(
+                "write",
+                lambda *_args, key=system.system.id64, var=variable: self._remember(
+                    key, var
+                ),
+            )
+            variables = {"found": variable}
+            render_variables.append(variables)
             rank = top_systems.get(system.system.id64)
             rows.append(
                 RowSpec(
@@ -321,7 +388,15 @@ class RouteTab(ttk.Frame):
                     highlight=bool(rank),
                 )
             )
+        self._render_variables = render_variables
         self.systems_table.render(rows)
+
+    def _remember(self, system_id64: int, variable: tk.StringVar) -> None:
+        text = variable.get().strip()
+        if text:
+            self._found_text[system_id64] = text
+        else:
+            self._found_text.pop(system_id64, None)
 
     def _render_planets(self) -> None:
         rows: list[RowSpec] = []
