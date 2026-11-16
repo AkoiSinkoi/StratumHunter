@@ -29,8 +29,13 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.db.loaders.spansh import BodyRecord, is_stratum_candidate, parse_timestamp
-from app.models.galaxy import FootfallFilter
+from app.db.loaders.spansh import (
+    BodyRecord,
+    parse_timestamp,
+    stratum_tier,
+    tier_from_values,
+)
+from app.models.galaxy import FootfallFilter, TierFilter
 from app.services.spansh import SpanshError
 from app.services.spansh_galaxy import SpanshGalaxyClient
 
@@ -129,6 +134,7 @@ class SpanshGalaxyRepository:
         *,
         system_ids: Sequence[int],
         footfall: FootfallFilter,
+        tier: TierFilter = "any",
         limit: int,
         offset: int,
     ) -> Sequence[Mapping[str, Any]]:
@@ -138,6 +144,8 @@ class SpanshGalaxyRepository:
         rows: list[dict[str, Any]] = []
         for system_id64 in system_ids:
             rows.extend(await self._candidate_rows(system_id64))
+        if tier != "any":
+            rows = [row for row in rows if row.get("tier") == tier]
         rows.sort(
             key=lambda row: (
                 row["system_id64"],
@@ -311,6 +319,10 @@ class SpanshGalaxyRepository:
             "z": context["z"],
             "main_star_subtype": context["main_star_subtype"],
             "main_star_spectral_class": context["main_star_spectral_class"],
+            "tier": tier_from_values(
+                body_row["gravity"],
+                body_row["surface_temperature"],
+            ),
         }
 
     # -- Candidate assembly ------------------------------------------------
@@ -338,7 +350,7 @@ class SpanshGalaxyRepository:
             row = self._body_row(payload, system_id64)
             if row is None:
                 continue
-            if not is_stratum_candidate(BodyRecord(**row)):
+            if stratum_tier(BodyRecord(**row)) is None:
                 continue
             rows.append(row)
         return rows

@@ -289,11 +289,17 @@ The loader keeps only bodies matching the static Stratum Tectonicas filter:
 - `type = Planet`, `subType = High metal content world`, `isLandable = true`;
 - atmosphere: `Thin Ammonia`, `Thin Carbon dioxide` or `Thin Sulphur dioxide`;
 - gravity `0.05..0.61 G`;
-- surface temperature `> 165 K`;
-- surface pressure `< 0.09 atm`;
+- surface temperature `> 165 K` and `<= 240 K`;
+- surface pressure `< 0.10 atm`;
 - `wasFootfalled` is not `true` (unknown is kept).
 
-The same predicate is in `app/db/schema.sql` (partial index and view) and in
+Inside that set, `/candidates?tier=high` returns the narrow band
+`165 < T <= 200 K` with `0.15 <= g <= 0.45`. On the calibration sample
+(208 confirmed finds, 940 HMC controls) it had precision 95.8% / recall 85.2%,
+versus 84.6% / 96.8% for the full predicate. Every candidate carries a `tier`
+field (`high` or `standard`), and `tier=standard` returns the remainder.
+
+The same predicate is in `app/db/schema.sql` (partial indexes and view) and in
 `app/db/loaders/spansh.py`. Keep them in sync when the model is recalibrated.
 
 Because `bodies` is candidate-only, `/bodies` returns only the stored candidate

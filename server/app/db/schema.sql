@@ -102,7 +102,26 @@ CREATE INDEX IF NOT EXISTS bodies_stratum_candidate_idx
       )
       AND gravity BETWEEN 0.05 AND 0.61
       AND surface_temperature > 165
-      AND surface_pressure < 0.09
+      AND surface_temperature <= 240
+      AND surface_pressure < 0.10
+      AND was_footfalled IS NOT TRUE;
+
+-- Narrow sub-band of the predicate above. It reproduces the "high confidence"
+-- tier from app/db/loaders/spansh.py: 165 < T <= 200 K, 0.15 <= g <= 0.45.
+CREATE INDEX IF NOT EXISTS bodies_stratum_high_confidence_idx
+    ON bodies (system_id64)
+    WHERE is_landable IS TRUE
+      AND type = 'Planet'
+      AND sub_type = 'High metal content world'
+      AND atmosphere_type IN (
+          'Thin Ammonia',
+          'Thin Carbon dioxide',
+          'Thin Sulphur dioxide'
+      )
+      AND gravity BETWEEN 0.15 AND 0.45
+      AND surface_temperature > 165
+      AND surface_temperature <= 200
+      AND surface_pressure < 0.10
       AND was_footfalled IS NOT TRUE;
 
 CREATE TABLE IF NOT EXISTS neutron_graph (
@@ -184,7 +203,13 @@ SELECT
     s.y,
     s.z,
     s.main_star_subtype,
-    s.main_star_spectral_class
+    s.main_star_spectral_class,
+    CASE
+        WHEN b.gravity BETWEEN 0.15 AND 0.45
+         AND b.surface_temperature <= 200
+        THEN 'high'
+        ELSE 'standard'
+    END AS stratum_tier
 FROM bodies b
 JOIN systems s USING (system_id64)
 WHERE b.is_landable IS TRUE
@@ -197,7 +222,8 @@ WHERE b.is_landable IS TRUE
   )
   AND b.gravity BETWEEN 0.05 AND 0.61
   AND b.surface_temperature > 165
-  AND b.surface_pressure < 0.09
+  AND b.surface_temperature <= 240
+  AND b.surface_pressure < 0.10
   AND b.was_footfalled IS NOT TRUE;
 
 INSERT INTO schema_migrations (version)

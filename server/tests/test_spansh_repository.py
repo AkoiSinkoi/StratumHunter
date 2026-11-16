@@ -7,6 +7,7 @@ same shapes so the repository mapping is covered without network access.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -259,6 +260,35 @@ def test_list_candidates_marks_footfall_unknown() -> None:
     assert row["atmosphere_type"] == "Thin Carbon dioxide"
     assert row["x"] == 1.5
     assert row["main_star_spectral_class"] == "G2"
+    # 201 K is inside the static predicate but above the high-confidence band.
+    assert row["tier"] == "standard"
+
+
+def test_list_candidates_filters_by_tier() -> None:
+    recorder = Recorder()
+    repository = make_repository(recorder)
+
+    async def run() -> tuple[Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]:
+        high = await repository.list_candidates(
+            system_ids=[SYSTEM_ID64],
+            footfall="any",
+            tier="high",
+            limit=100,
+            offset=0,
+        )
+        standard = await repository.list_candidates(
+            system_ids=[SYSTEM_ID64],
+            footfall="any",
+            tier="standard",
+            limit=100,
+            offset=0,
+        )
+        await repository.close()
+        return high, standard
+
+    high, standard = asyncio.run(run())
+    assert high == []
+    assert len(standard) == 1
 
 
 def test_journal_footfall_filters_are_empty_on_spansh() -> None:

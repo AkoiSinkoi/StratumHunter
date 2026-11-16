@@ -36,11 +36,16 @@ Bodies are stored only if they match:
 * `atmosphereType` is one of `Thin Ammonia`, `Thin Carbon dioxide`,
   `Thin Sulphur dioxide`;
 * `0.05 <= gravity <= 0.61`;
-* `surfaceTemperature > 165`;
-* `surfacePressure < 0.09`;
+* `165 < surfaceTemperature <= 240`;
+* `surfacePressure < 0.10`;
 * `wasFootfalled` is not `true` (unknown is kept).
 
-The same predicate is duplicated in `schema.sql` (partial index and
+A narrow high-confidence band (`165 < T <= 200`, `0.15 <= g <= 0.45`) is exposed
+as `tier=high` on `/candidates`. Calibrated on 208 confirmed finds and 940 HMC
+controls: precision 95.8% / recall 85.2%, versus 84.6% / 96.8% for the full
+predicate.
+
+The same predicate is duplicated in `schema.sql` (partial indexes and
 `v_stratum_candidates`) and `spansh.py`. Keep them in sync when calibrating.
 
 ## Load modes

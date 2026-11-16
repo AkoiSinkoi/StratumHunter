@@ -46,7 +46,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 LOGGER = logging.getLogger("stratum.spansh_loader")
 
@@ -63,7 +63,15 @@ CANDIDATE_ATMOSPHERES = frozenset(
 MIN_GRAVITY = 0.05
 MAX_GRAVITY = 0.61
 MIN_TEMPERATURE = 165.0
-MAX_PRESSURE = 0.09
+MAX_TEMPERATURE = 240.0
+MAX_PRESSURE = 0.10
+
+# High-confidence sub-band.  Derived from 208 confirmed finds plus a 940-body
+# HMC control group: 165 < T <= 200 K and 0.15 <= g <= 0.45 has precision
+# 95.8% with recall 85.2%, while the full static predicate is 84.6% precise.
+HIGH_CONFIDENCE_MAX_TEMPERATURE = 200.0
+HIGH_CONFIDENCE_MIN_GRAVITY = 0.15
+HIGH_CONFIDENCE_MAX_GRAVITY = 0.45
 
 SYSTEM_COLUMNS: tuple[str, ...] = (
     "system_id64",
@@ -541,9 +549,41 @@ def is_stratum_candidate(body: BodyRecord) -> bool:
         return False
     if body.surface_temperature is None or body.surface_temperature <= MIN_TEMPERATURE:
         return False
+    if body.surface_temperature > MAX_TEMPERATURE:
+        return False
     if body.surface_pressure is None or body.surface_pressure >= MAX_PRESSURE:
         return False
     return body.was_footfalled is not True
+
+
+CandidateTier = Literal["high", "standard"]
+
+
+def tier_from_values(
+    gravity: float | None,
+    temperature: float | None,
+) -> CandidateTier:
+    """Classify an already-accepted candidate by the high-confidence band."""
+    if gravity is None or temperature is None:
+        return "standard"
+    if (
+        temperature <= HIGH_CONFIDENCE_MAX_TEMPERATURE
+        and HIGH_CONFIDENCE_MIN_GRAVITY <= gravity <= HIGH_CONFIDENCE_MAX_GRAVITY
+    ):
+        return "high"
+    return "standard"
+
+
+def stratum_tier(body: BodyRecord) -> CandidateTier | None:
+    """Return the confidence tier for a body, or ``None`` if it is not a candidate.
+
+    ``high`` is the narrow band that was almost never wrong in the real sample;
+    ``standard`` is the rest of the static predicate.  Callers that need the
+    cheapest possible filter should keep using :func:`is_stratum_candidate`.
+    """
+    if not is_stratum_candidate(body):
+        return None
+    return tier_from_values(body.gravity, body.surface_temperature)
 
 
 # ---------------------------------------------------------------------------

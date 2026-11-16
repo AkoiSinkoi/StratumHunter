@@ -21,6 +21,8 @@ from app.db.loaders.spansh import (
     load,
     parse_body,
     parse_system,
+    stratum_tier,
+    tier_from_values,
 )
 
 SYSTEM = {
@@ -113,7 +115,9 @@ def test_candidate_filter_accepts_boundaries() -> None:
     assert is_stratum_candidate(_candidate_body(gravity=0.05))
     assert is_stratum_candidate(_candidate_body(gravity=0.61))
     assert is_stratum_candidate(_candidate_body(surface_temperature=165.1))
+    assert is_stratum_candidate(_candidate_body(surface_temperature=240.0))
     assert is_stratum_candidate(_candidate_body(surface_pressure=0.089))
+    assert is_stratum_candidate(_candidate_body(surface_pressure=0.0999))
     for atmosphere in CANDIDATE_ATMOSPHERES:
         assert is_stratum_candidate(_candidate_body(atmosphere_type=atmosphere))
 
@@ -128,12 +132,39 @@ def test_candidate_filter_accepts_boundaries() -> None:
         ({"gravity": 0.049}, "gravity below"),
         ({"gravity": 0.611}, "gravity above"),
         ({"surface_temperature": 165.0}, "temperature is strict"),
-        ({"surface_pressure": 0.09}, "pressure is strict"),
+        ({"surface_temperature": 240.1}, "temperature above ceiling"),
+        ({"surface_pressure": 0.10}, "pressure is strict"),
         ({"was_footfalled": True}, "known visited"),
     ],
 )
 def test_candidate_filter_rejects(overrides: dict[str, object], reason: str) -> None:
     assert not is_stratum_candidate(_candidate_body(**overrides)), reason
+
+
+def test_high_confidence_tier_is_the_narrow_band() -> None:
+    assert stratum_tier(_candidate_body(surface_temperature=180.0, gravity=0.3)) == "high"
+    assert tier_from_values(0.3, 180.0) == "high"
+    # Band edges are inclusive.
+    assert tier_from_values(0.15, 165.1) == "high"
+    assert tier_from_values(0.45, 200.0) == "high"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"gravity": 0.14},
+        {"gravity": 0.46},
+        {"surface_temperature": 200.1},
+        {"surface_temperature": 240.0},
+    ],
+)
+def test_high_confidence_tier_falls_back_to_standard(overrides: dict[str, object]) -> None:
+    assert stratum_tier(_candidate_body(**overrides)) == "standard"
+
+
+def test_tier_is_none_outside_the_candidate_filter() -> None:
+    assert stratum_tier(_candidate_body(surface_pressure=0.5)) is None
+    assert stratum_tier(_candidate_body(was_footfalled=True)) is None
 
 
 def test_unknown_footfall_is_kept() -> None:

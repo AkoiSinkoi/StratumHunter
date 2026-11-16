@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from app.api.deps import get_repository
+from app.db.loaders.spansh import tier_from_values
 from app.db.repository import GalaxyRepository
 from app.models.galaxy import (
     BodyList,
@@ -17,6 +18,7 @@ from app.models.galaxy import (
     FootfallFilter,
     SystemList,
     SystemOut,
+    TierFilter,
 )
 
 router = APIRouter(tags=["galaxy"])
@@ -103,6 +105,10 @@ async def list_candidates(
         FootfallFilter,
         Query(description="Filter by journal-known footfall state"),
     ] = "any",
+    tier: Annotated[
+        TierFilter,
+        Query(description="high = narrow high-precision band, standard = rest"),
+    ] = "any",
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> CandidateList:
@@ -110,6 +116,7 @@ async def list_candidates(
     rows = await repository.list_candidates(
         system_ids=requested,
         footfall=footfall,
+        tier=tier,
         limit=limit,
         offset=offset,
     )
@@ -117,6 +124,7 @@ async def list_candidates(
         items=[_to_candidate(row) for row in rows],
         system_ids=requested,
         footfall=footfall,
+        tier=tier,
         limit=limit,
         offset=offset,
     )
@@ -169,4 +177,8 @@ def _to_candidate(row: Mapping[str, Any]) -> CandidateOut:
         data["footfall_status"] = "visited"
     else:
         data["footfall_status"] = "untouched"
+    if data.get("tier") is None:
+        data["tier"] = tier_from_values(
+            data.get("gravity"), data.get("surface_temperature")
+        )
     return CandidateOut.model_validate(data)

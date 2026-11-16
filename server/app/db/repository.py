@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
-from app.models.galaxy import FootfallFilter
+from app.models.galaxy import FootfallFilter, TierFilter
 
 SYSTEM_COLUMNS = """
     system_id64,
@@ -91,6 +91,7 @@ class GalaxyRepository(Protocol):
         *,
         system_ids: Sequence[int],
         footfall: FootfallFilter,
+        tier: TierFilter = "any",
         limit: int,
         offset: int,
     ) -> Sequence[Mapping[str, Any]]: ...
@@ -213,6 +214,7 @@ class PostgresRepository:
         *,
         system_ids: Sequence[int],
         footfall: FootfallFilter,
+        tier: TierFilter = "any",
         limit: int,
         offset: int,
     ) -> Sequence[Mapping[str, Any]]:
@@ -223,6 +225,8 @@ class PostgresRepository:
             conditions.append("was_footfalled IS FALSE")
         elif footfall == "visited":
             conditions.append("was_footfalled IS TRUE")
+        if tier != "any":
+            conditions.append("stratum_tier = %(tier)s")
         sql = f"""
             SELECT
                 body_id64,
@@ -245,7 +249,8 @@ class PostgresRepository:
                 y,
                 z,
                 main_star_subtype,
-                main_star_spectral_class
+                main_star_spectral_class,
+                stratum_tier
             FROM v_stratum_candidates
             WHERE {' AND '.join(conditions)}
             ORDER BY system_id64, distance_to_arrival NULLS LAST, name
@@ -255,6 +260,7 @@ class PostgresRepository:
             sql,
             {
                 "system_ids": list(system_ids),
+                "tier": tier,
                 "limit": limit,
                 "offset": offset,
             },

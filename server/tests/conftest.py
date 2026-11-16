@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.models.galaxy import FootfallFilter
+from app.models.galaxy import FootfallFilter, TierFilter
 from app.models.inara import InaraCredentials
 from app.services.inara import InaraError
 from app.services.spansh import SpanshError
@@ -191,6 +191,7 @@ class FakeRepository:
         *,
         system_ids: Sequence[int],
         footfall: FootfallFilter,
+        tier: TierFilter = "any",
         limit: int,
         offset: int,
     ) -> Sequence[Mapping[str, Any]]:
@@ -199,6 +200,8 @@ class FakeRepository:
             rows = [row for row in rows if row["was_footfalled"] is False]
         elif footfall == "visited":
             rows = [row for row in rows if row["was_footfalled"] is True]
+        if tier != "any":
+            rows = [row for row in rows if row.get("tier") == tier]
         return rows[offset : offset + limit]
 
     async def close(self) -> None:
