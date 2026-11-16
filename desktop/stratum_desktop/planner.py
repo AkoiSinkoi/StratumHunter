@@ -367,10 +367,12 @@ def _jumps_to(
     cumulative: Sequence[float],
     point: tuple[float, float, float],
 ) -> int:
-    """How many jumps lead to ``point``.
+    """How many jumps are needed to reach ``point``.
 
     Corridor systems are not hops, so the number is not a lookup: the point is
-    projected onto the hop polyline and the hops already passed are counted.
+    projected onto the hop polyline and the legs up to that projection are
+    counted.  A point on the first leg is one jump away, the last vertex is
+    ``len(hops) - 1`` jumps away, and the start is zero.
     """
     if len(vertices) < 2:
         return 0
@@ -395,7 +397,9 @@ def _jumps_to(
         if distance < best_distance:
             best_distance = distance
             best_offset = cumulative[index] + along * segment
-    return sum(1 for value in cumulative[1:] if value < best_offset - 1e-9)
+    if best_offset <= 1e-9:
+        return 0
+    return 1 + sum(1 for value in cumulative[1:] if value < best_offset - 1e-9)
 
 
 def _check_cancel(cancel: object | None) -> None:

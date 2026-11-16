@@ -352,6 +352,28 @@ def test_collect_stops_when_cancelled() -> None:
         )
 
 
+def test_jump_count_is_the_number_of_jumps_to_reach_the_system() -> None:
+    # 11 systems every 10 ly: a 25 ly ship hops 0 -> 2 -> 4 -> ... -> 10.
+    galaxy = FakeGalaxy(
+        [system(index, index * 10.0) for index in range(11)],
+        {index: [candidate(100 + index, index)] for index in range(11)},
+    )
+    start = galaxy.find_system("S0")
+    end = galaxy.find_system("S10")
+    assert start is not None and end is not None
+
+    plan = plan_route(galaxy, start, end, 25.0)
+    results, _ = collect_candidates(galaxy, plan, PriorScorer())
+    jumps = {item.system.name: item.jumps for item in results}
+
+    assert plan.jumps == 5
+    assert jumps["S0"] == 0  # the start costs no jump
+    assert jumps["S1"] == 1  # on the first leg
+    assert jumps["S2"] == 1  # first hop
+    assert jumps["S4"] == 2  # second hop
+    assert jumps["S10"] == plan.jumps
+
+
 # --------------------------------------------------------------------------- #
 # Top ten planets
 # --------------------------------------------------------------------------- #
