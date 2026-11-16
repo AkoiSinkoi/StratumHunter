@@ -47,6 +47,9 @@ class Settings:
     """All runtime knobs for the API."""
 
     database_url: str = "postgresql://localhost/stratum_hunter"
+    # "postgres" answers from the loaded dump; "spansh" resolves single systems
+    # on demand and needs no local database.
+    galaxy_backend: str = "postgres"
     jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_ttl_seconds: int = 3600
@@ -55,6 +58,7 @@ class Settings:
     spansh_base_url: str = "https://spansh.co.uk/api"
     spansh_timeout_seconds: float = 90.0
     spansh_max_result_bytes: int = 5_000_000
+    spansh_galaxy_cache_ttl_seconds: float = 300.0
 
     inara_base_url: str = "https://inara.cz/api/v1"
     inara_timeout_seconds: float = 30.0
@@ -75,6 +79,13 @@ class Settings:
     def from_env(cls) -> Settings:
         """Build settings from the process environment."""
 
+        galaxy_backend = _env("STRATUM_GALAXY_BACKEND", "postgres").strip().lower()
+        if galaxy_backend not in {"postgres", "spansh"}:
+            raise ValueError(
+                "STRATUM_GALAXY_BACKEND must be 'postgres' or 'spansh', "
+                f"got {galaxy_backend!r}"
+            )
+
         api_keys = frozenset(
             _split_csv(
                 _env(
@@ -94,6 +105,7 @@ class Settings:
                 "STRATUM_DATABASE_URL",
                 _env("DATABASE_URL", "postgresql://localhost/stratum_hunter"),
             ),
+            galaxy_backend=galaxy_backend,
             jwt_secret=_env(
                 "STRATUM_JWT_SECRET",
                 _env("JWT_SECRET", DEFAULT_JWT_SECRET),
@@ -108,6 +120,10 @@ class Settings:
             spansh_max_result_bytes=_env_int(
                 "STRATUM_SPANSH_MAX_RESULT_BYTES",
                 5_000_000,
+            ),
+            spansh_galaxy_cache_ttl_seconds=_env_float(
+                "STRATUM_SPANSH_GALAXY_CACHE_TTL_SECONDS",
+                300.0,
             ),
             inara_base_url=_env(
                 "STRATUM_INARA_BASE_URL",

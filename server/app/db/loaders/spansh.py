@@ -166,7 +166,7 @@ def _as_text(value: Any) -> str | None:
     return text or None
 
 
-def _parse_timestamp(value: Any) -> datetime | None:
+def parse_timestamp(value: Any) -> datetime | None:
     """Parse an ISO timestamp emitted by Spansh or the game journal."""
     if not isinstance(value, str) or not value.strip():
         return None
@@ -466,7 +466,7 @@ def parse_system(payload: Mapping[str, Any]) -> SystemRecord | None:
         main_star_spectral_class=(
             _as_text(main_star.get("spectralClass")) if main_star is not None else None
         ),
-        updated_at=_parse_timestamp(payload.get("date") or payload.get("updateTime")),
+        updated_at=parse_timestamp(payload.get("date") or payload.get("updateTime")),
     )
 
 
@@ -518,7 +518,7 @@ def parse_body(payload: Mapping[str, Any], system_id64: int) -> BodyRecord | Non
         was_mapped=_as_bool(payload.get("wasMapped", payload.get("WasMapped"))),
         was_footfalled=was_footfalled,
         footfall_source="spansh" if was_footfalled is not None else None,
-        updated_at=_parse_timestamp(payload.get("updateTime")),
+        updated_at=parse_timestamp(payload.get("updateTime")),
     )
 
 

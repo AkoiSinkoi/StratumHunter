@@ -67,7 +67,7 @@ class SpanshClient:
         if len(response.content) > self._max_result_bytes:
             raise SpanshError("Spansh response is too large")
         if response.status_code >= 400:
-            detail = _error_detail(response)
+            detail = error_detail(response)
             suffix = f": {detail}" if detail else ""
             raise SpanshError(
                 f"Spansh returned HTTP {response.status_code}{suffix}"
@@ -84,7 +84,7 @@ class SpanshClient:
         await self._client.aclose()
 
 
-def _error_detail(response: httpx.Response) -> str | None:
+def error_detail(response: httpx.Response) -> str | None:
     """Extract a short error message from a Spansh error response."""
 
     try:

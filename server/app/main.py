@@ -12,9 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import auth, galaxy, push, routing
 from app.config import DEFAULT_JWT_SECRET, Settings
 from app.db.repository import GalaxyRepository, PostgresRepository
+from app.db.spansh_repository import SpanshGalaxyRepository
 from app.services.inara import InaraClient
 from app.services.protocols import InaraPushClient, SpanshRouteClient
 from app.services.spansh import SpanshClient
+from app.services.spansh_galaxy import SpanshGalaxyClient
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +31,18 @@ def create_app(
     inara_client: InaraPushClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
-    repository = repository or PostgresRepository(settings.database_url)
+    if repository is None:
+        if settings.galaxy_backend == "spansh":
+            repository = SpanshGalaxyRepository(
+                SpanshGalaxyClient(
+                    base_url=settings.spansh_base_url,
+                    timeout=settings.spansh_timeout_seconds,
+                    max_result_bytes=settings.spansh_max_result_bytes,
+                ),
+                cache_ttl_seconds=settings.spansh_galaxy_cache_ttl_seconds,
+            )
+        else:
+            repository = PostgresRepository(settings.database_url)
     spansh_client = spansh_client or SpanshClient(
         base_url=settings.spansh_base_url,
         timeout=settings.spansh_timeout_seconds,
@@ -69,6 +82,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.repository = repository
+    app.state.galaxy_backend = settings.galaxy_backend
     app.state.spansh_client = spansh_client
     app.state.inara_client = inara_client
 
@@ -88,7 +102,11 @@ def create_app(
 
     @app.get("/health", tags=["meta"])
     async def health() -> dict[str, str]:
-        return {"status": "ok", "version": VERSION}
+        return {
+            "status": "ok",
+            "version": VERSION,
+            "galaxy_backend": settings.galaxy_backend,
+        }
 
     @app.get("/", tags=["meta"])
     async def index() -> dict[str, object]:

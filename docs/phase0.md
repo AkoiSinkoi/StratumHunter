@@ -68,6 +68,38 @@ The same predicate is duplicated in `schema.sql` (partial index and
 The FastAPI app is created by `app.main:create_app`. Production wiring uses
 `PostgresRepository`; tests inject protocol-compatible fakes.
 
+### On-demand Spansh backend
+
+`STRATUM_GALAXY_BACKEND=spansh` swaps in `SpanshGalaxyRepository`, which answers
+the same endpoints from the public Spansh API and needs no local database. The
+route layer, models and footfall contract are unchanged; switching back to
+PostgreSQL is an environment variable.
+
+Endpoints verified live (the frontend uses them, they are not in the public
+OpenAPI document):
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/search/systems?q=<name>` | `{"count", "results": [{id64, name, x, y, z}]}` |
+| `GET /api/system/{id64}` | `{"record": {... "bodies": [summary]}}` |
+| `GET /api/body/{id64}` | `{"record": {... gravity, surface_temperature, surface_pressure, atmosphere}}` |
+
+Behaviour and limits:
+
+* Search is fuzzy and returns a fixed page of ten results; `size`, `offset`,
+  `start` and `from` are ignored, so paging past ten returns nothing.
+* System records contain only body summaries; gravity/temperature/pressure need
+  one `/api/body/{id64}` call per body. The repository fetches only
+  `subtype == "High metal content world"` planets, then applies the same
+  `is_stratum_candidate` predicate as the loader, so results match the database.
+* `was_footfalled` is always `NULL`, hence `footfall_status = unknown`.
+* Results are cached in process for `STRATUM_SPANSH_GALAXY_CACHE_TTL_SECONDS`
+  (default 300 s).
+
+Live validation: `GET /systems?id64=10477373803` returned Sol, and a scan of 30
+bubble systems found one real candidate, Nanomam 3 (gravity 0.432,
+216.9 K, 0.0124 atm, thin CO₂). Venus is correctly excluded (`is_landable`).
+
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /systems?q=...` or `?id64=...` | no | Name search or exact ID64 |

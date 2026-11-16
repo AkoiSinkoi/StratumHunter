@@ -12,6 +12,8 @@ This repository currently contains **phase 0.2**:
   dumps;
 - FastAPI endpoints for system/body/candidate lookup, Spansh route proxy,
   API-key to JWT exchange and authenticated Inara batch push;
+- a pluggable galaxy backend: PostgreSQL for the full dump, or on-demand Spansh
+  lookups for a single system without any local database;
 - unit tests for parsing, candidate filtering, API contracts and HTTP clients.
 
 Phases 1 (EV planner), 2 (journal feedback loop), 3 (overlay), 4 (deployment),
@@ -28,6 +30,7 @@ stratum-hunter/
 │   │   │   └── routes/          # galaxy, route, auth, push
 │   │   ├── db/
 │   │   │   ├── repository.py    # async psycopg repository
+│   │   │   ├── spansh_repository.py  # on-demand Spansh backend
 │   │   │   ├── schema.sql
 │   │   │   └── loaders/spansh.py
 │   │   ├── models/              # Pydantic request/response models
@@ -113,6 +116,37 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 On Windows PowerShell use `$env:STRATUM_... = "..."` instead of `export`.
+
+### Without PostgreSQL: on-demand Spansh mode
+
+The service can answer single-system questions straight from the public Spansh
+API, without a local database:
+
+```bash
+cd server
+export STRATUM_GALAXY_BACKEND=spansh
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+`/systems`, `/bodies` and `/candidates` then resolve the requested system on
+demand. The repository protocol and the response models are identical, so
+switching back is just `STRATUM_GALAXY_BACKEND=postgres` plus a loaded database.
+
+Live example (verified): `GET /systems?id64=10477373803` returns Sol with its
+main star, and `GET /candidates?system_id64=4752121268587` returns Nanomam 3
+(`g=0.43`, `216.9 K`, `0.0124 atm`, thin CO₂).
+
+Differences from the database mode:
+
+* `/systems?q=` uses the Spansh fuzzy search, not a substring match, and returns
+  at most ten results; `offset` beyond that is empty.
+* `bodies` in PostgreSQL stores only Stratum candidates, so `/bodies` and
+  `/candidates` return candidate bodies only — the same rows as the database.
+* Spansh exposes no journal flags, so `footfall_status` is always `unknown` and
+  `footfall=untouched|visited` returns nothing.
+* Every system costs one HTTP request plus one per high-metal-content planet;
+  results are cached for `STRATUM_SPANSH_GALAXY_CACHE_TTL_SECONDS` (default
+  300 s). This mode is for checking a named system, not for galaxy-wide scans.
 
 The galaxy endpoints are read-only and unauthenticated:
 
@@ -208,7 +242,7 @@ mypy app
 
 The tests do not require PostgreSQL, Docker, a live Spansh route job or a live
 Inara key. They use protocol-based fakes and `httpx.MockTransport`. The current
-suite has 57 tests.
+suite has 65 tests.
 
 ## Phase 0 gate status
 
