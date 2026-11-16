@@ -35,12 +35,16 @@ stratum-hunter/
 │   │   ├── config.py
 │   │   └── main.py
 │   ├── tests/
+│   ├── scripts/
+│   │   └── phase0_gate.py       # latency/candidate acceptance check
 │   ├── .env.example
 │   ├── pyproject.toml
 │   └── requirements.txt
 ├── client/                      # placeholder for phase 2-3
 ├── shared/                      # placeholder for shared models/constants
-├── docs/phase0.md
+├── docs/
+│   ├── deploy.md
+│   └── phase0.md
 └── README.md
 ```
 
@@ -204,7 +208,7 @@ mypy app
 
 The tests do not require PostgreSQL, Docker, a live Spansh route job or a live
 Inara key. They use protocol-based fakes and `httpx.MockTransport`. The current
-suite has 53 tests.
+suite has 57 tests.
 
 ## Phase 0 gate status
 
@@ -216,6 +220,21 @@ deployment machine:
 - verify API latency under 100 ms with more than 100 candidate bodies;
 - submit a real Spansh route job and push a real Inara batch (the current
   egress receives Inara 503 and EDSM Cloudflare 403 responses).
+
+`docs/deploy.md` is the ordered checklist for that machine. Once the service is
+running against the loaded database, the gate itself is automated:
+
+```bash
+cd server
+python scripts/phase0_gate.py \
+  --base-url http://127.0.0.1:8000 \
+  --dsn "postgresql://localhost/stratum_hunter" \
+  --samples 50
+```
+
+The script counts `v_stratum_candidates`, measures p95 latency for the main
+read endpoints, prints a table and exits non-zero unless both requirements are
+met.
 
 Do not treat phase 0 as complete until those checks pass.
 

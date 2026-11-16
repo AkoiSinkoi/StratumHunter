@@ -126,3 +126,15 @@ keys.
 The live Inara and EDSM hosts may return 503/403 to non-browser egress even
 when a browser session works; integration verification is deferred to the
 deployment machine with the required network access.
+
+## Deployment checklist
+
+`docs/deploy.md` contains the ordered procedure: install, create the database,
+apply the schema, download and load the Spansh dump, start the service, run the
+gate and perform the live Spansh/Inara checks.
+
+The gate itself is automated by `server/scripts/phase0_gate.py`. It reads the
+candidate count from `v_stratum_candidates`, measures p95 latency for the main
+read endpoints and exits non-zero when either the 100-candidate minimum or the
+100 ms p95 limit is not met. Results from the deployment machine should be
+recorded here.
