@@ -1,10 +1,14 @@
 [project]
 name = "stratum-hunter-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "Stratum Hunter galaxy API and data loaders"
 requires-python = ">=3.11"
 dependencies = [
-    "psycopg[binary]>=3.2,<4",
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "PyJWT>=2.10,<3",
+    "psycopg[binary,pool]>=3.2,<4",
+    "uvicorn[standard]>=0.30,<1",
 ]
 
 [tool.pytest.ini_options]

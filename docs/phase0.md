@@ -22,8 +22,9 @@ loader leaves them `NULL`.
 Consequences:
 
 * The server cannot truthfully promise "this body is untouched by other players".
-* `/candidates` may offer `was_footfalled=false` only as "not known to be
-  visited" unless the client uploads its own verified journal data.
+* `/candidates` exposes `footfall_status = unknown` for Spansh-only rows; the
+  client must not interpret that as "not visited" unless it has its own
+  verified journal data.
 * The local client journal remains the authoritative source for first-logged
   decisions. This is why the architecture keeps private state local.
 
@@ -58,4 +59,70 @@ The same predicate is duplicated in `schema.sql` (partial index and
 * A production initial import should run with indexes dropped/created after the
   load. The prototype keeps indexes in place for simplicity and correctness.
 * `bodies` is intentionally candidate-only; the full planet catalog would be
-  much larger than the planned 6 GB.
+  much larger than the planned 6 GB loaded size. The current compressed
+  `galaxy.json.gz` is about 119 GB, so the download itself needs separate disk
+  planning.
+
+## Phase 0.2 API contract
+
+The FastAPI app is created by `app.main:create_app`. Production wiring uses
+`PostgresRepository`; tests inject protocol-compatible fakes.
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET /systems?q=...` or `?id64=...` | no | Name search or exact ID64 |
+| `GET /systems/{id64}` | no | Exact system |
+| `GET /bodies?system_id64=...` | no | Stored candidate bodies for a system |
+| `GET /candidates?system_id64=...` | no | Candidate view with footfall status |
+| `GET /candidates?system_ids=1,2,3` | no | Batch candidate lookup (max 100 systems) |
+| `POST /route` | no | Submit a Spansh Galaxy Plotter job |
+| `GET /route/{job}` | no | Proxy a Spansh route result |
+| `POST /auth` | no | Exchange a configured API key for a JWT |
+| `POST /push/inara` | JWT `push:inara` | Batch Inara event push |
+| `GET /health` | no | Liveness/version |
+
+### Footfall contract
+
+`was_footfalled` remains nullable. The API maps it as follows:
+
+| DB value | `footfall_status` | Meaning |
+|---|---|---|
+| `NULL` | `unknown` | No journal proof either way |
+| `false` | `untouched` | Explicitly reported as not footfalled |
+| `true` | `visited` | Explicitly reported as footfalled |
+
+`footfall` query values are `any`, `untouched`, `visited`. `any` includes
+unknown rows.
+
+### Spansh route endpoint
+
+The Spansh public OpenAPI document covers `/system`, `/body`, `/station` and
+`/dump`, not the plotters. There are two relevant form endpoints:
+
+* `POST /api/route` (classic): `from`, `to`, `range`, `efficiency`, optional
+  `via`, `supercharge_multiplier`;
+* `POST /api/generic/route` (exact): `source`, `destination`, ship fuel/mass
+  parameters, `algorithm`, `max_time`, `cargo` and boost flags.
+
+Both contracts were verified against the JavaScript served by `spansh.co.uk`;
+live validation requests confirmed that classic requires `from`, `to`, `range`
+and exact requires ship details. `/route` accepts `mode=classic` (default) or
+`mode=exact`, validates the corresponding fields, forwards the form, and
+returns the queued `job` identifier. Results are fetched from
+`GET /api/results/{job}`.
+
+The exact mode deliberately requires the caller to supply fuel/mass values;
+the server does not fetch or parse a ship build yet.
+
+### Auth and Inara
+
+`POST /auth` accepts a static key from `STRATUM_API_KEYS` and returns a
+short-lived HS256 JWT with scope `push:inara`. `/push/inara` accepts up to 500
+events, splits them into batches (default 100) and forwards them to Inara API
+v1. Credentials are per request by default; a single-user deployment may use
+the `STRATUM_INARA_*` fallback variables. Phase 0.2 does not persist Inara
+keys.
+
+The live Inara and EDSM hosts may return 503/403 to non-browser egress even
+when a browser session works; integration verification is deferred to the
+deployment machine with the required network access.

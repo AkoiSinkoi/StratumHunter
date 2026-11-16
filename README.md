@@ -4,17 +4,18 @@ Analytics and route-planning tool for finding and logging **Stratum Tectonicas**
 in Elite Dangerous: Odyssey. The project is split into a public galaxy server
 and a private local client.
 
-This repository currently contains **phase 0.1**:
+This repository currently contains **phase 0.2**:
 
 - PostgreSQL schema for systems, candidate bodies, neutron graph, users/API
   keys and ingestion runs;
 - a streaming loader for the Spansh `galaxy.json.gz` and `systems.json.gz`
   dumps;
-- unit tests for parsing, candidate filtering and dry-run behaviour.
+- FastAPI endpoints for system/body/candidate lookup, Spansh route proxy,
+  API-key to JWT exchange and authenticated Inara batch push;
+- unit tests for parsing, candidate filtering, API contracts and HTTP clients.
 
-Phases 0.2 (FastAPI endpoints), 1 (EV planner), 2 (journal feedback loop),
-3 (overlay), 4 (deployment), 5 (calibration) and 6 (target route) are not
-implemented yet.
+Phases 1 (EV planner), 2 (journal feedback loop), 3 (overlay), 4 (deployment),
+5 (calibration) and 6 (target route) are not implemented yet.
 
 ## Layout
 
@@ -22,15 +23,23 @@ implemented yet.
 stratum-hunter/
 ├── server/
 │   ├── app/
+│   │   ├── api/
+│   │   │   ├── deps.py
+│   │   │   └── routes/          # galaxy, route, auth, push
 │   │   ├── db/
+│   │   │   ├── repository.py    # async psycopg repository
 │   │   │   ├── schema.sql
 │   │   │   └── loaders/spansh.py
-│   │   └── __init__.py
+│   │   ├── models/              # Pydantic request/response models
+│   │   ├── services/            # Spansh, Inara, JWT clients
+│   │   ├── config.py
+│   │   └── main.py
 │   ├── tests/
+│   ├── .env.example
 │   ├── pyproject.toml
 │   └── requirements.txt
-├── client/                 # placeholder for phase 2-3
-├── shared/                 # placeholder for shared models/constants
+├── client/                      # placeholder for phase 2-3
+├── shared/                      # placeholder for shared models/constants
 ├── docs/phase0.md
 └── README.md
 ```
@@ -57,6 +66,9 @@ Download the Spansh dumps separately (the loader does not download them):
 
 - `https://downloads.spansh.co.uk/galaxy.json.gz` — systems + bodies;
 - `https://downloads.spansh.co.uk/systems.json.gz` — brief systems.
+
+The current `galaxy.json.gz` is about **119 GB** compressed; plan disk space
+before downloading it. The `systems.json.gz` file is about **6.4 GB**.
 
 Initial load with fast `COPY`:
 
@@ -86,6 +98,101 @@ python -m app.db.loaders.spansh \
   --galaxy data/galaxy.json.gz
 ```
 
+## Run the API
+
+```bash
+cd server
+export STRATUM_DATABASE_URL="postgresql://localhost/stratum_hunter"
+export STRATUM_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export STRATUM_API_KEYS="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+On Windows PowerShell use `$env:STRATUM_... = "..."` instead of `export`.
+
+The galaxy endpoints are read-only and unauthenticated:
+
+```bash
+curl "http://127.0.0.1:8000/systems?id64=10477373803"
+curl "http://127.0.0.1:8000/systems?q=Sol"
+curl "http://127.0.0.1:8000/bodies?system_id64=10477373803"
+curl "http://127.0.0.1:8000/candidates?system_ids=10477373803,10477373804"
+curl "http://127.0.0.1:8000/candidates?system_id64=10477373803&footfall=untouched"
+```
+
+`/candidates` uses a three-state footfall contract:
+
+- `unknown` — Spansh has no journal flag; this is **not** proof of no visits;
+- `untouched` — a journal/client source explicitly says `WasFootfalled=false`;
+- `visited` — a journal/client source explicitly says `WasFootfalled=true`.
+
+The filter values are `any` (default), `untouched` and `visited`.
+
+Route proxy (classic mode, default):
+
+```bash
+curl -X POST "http://127.0.0.1:8000/route" \
+  -H "Content-Type: application/json" \
+  -d '{"source":10477373803,"destination":10477373804,"range":60,"efficiency":60}'
+
+curl "http://127.0.0.1:8000/route/<job-id>"
+```
+
+Classic mode forwards a range/efficiency request to Spansh `/api/route`.
+Exact mode forwards ship fuel/mass parameters to `/api/generic/route`:
+
+```bash
+curl -X POST "http://127.0.0.1:8000/route" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "mode": "exact",
+    "source": 10477373803,
+    "destination": 10477373804,
+    "fuel_power": 18,
+    "fuel_multiplier": 0.012,
+    "optimal_mass": 1050,
+    "base_mass": 350,
+    "tank_size": 32,
+    "internal_tank_size": 1,
+    "max_fuel_per_jump": 5
+  }'
+```
+
+`GET /route/{job_id}` proxies `/api/results/{job_id}`. Both form contracts were
+verified against the public Spansh JavaScript client and a live validation
+request, not guessed. `/route` is unauthenticated in phase 0.2; put it behind
+rate limiting or authentication before exposing the service publicly.
+
+Auth and Inara push:
+
+```bash
+TOKEN=$(curl -s -X POST "http://127.0.0.1:8000/auth" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key":"<STRATUM_API_KEYS>"}' | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -X POST "http://127.0.0.1:8000/push/inara" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "credentials": {
+      "api_key": "<Inara API key>",
+      "commander_name": "<CMDR name>",
+      "commander_frontier_id": "<Frontier ID>"
+    },
+    "events": [{
+      "eventName": "FSDJump",
+      "eventTimestamp": "2026-11-16T10:00:00Z",
+      "eventData": {"StarSystem": "Sol", "SystemAddress": 10477373803}
+    }]
+  }'
+```
+
+In phase 0.2 Inara credentials are supplied per request and are **not**
+persisted server-side. A single-user deployment can set
+`STRATUM_INARA_API_KEY`, `STRATUM_INARA_COMMANDER_NAME` and
+`STRATUM_INARA_COMMANDER_FRONTIER_ID` as fallback. The schema already has
+encrypted per-user columns for phase 2.
+
 ## Tests and static checks
 
 ```bash
@@ -95,8 +202,22 @@ ruff check .
 mypy app
 ```
 
-The tests do not require PostgreSQL or `psycopg`; they exercise the parser and
-candidate predicate with fixtures and compressed files.
+The tests do not require PostgreSQL, Docker, a live Spansh route job or a live
+Inara key. They use protocol-based fakes and `httpx.MockTransport`. The current
+suite has 53 tests.
+
+## Phase 0 gate status
+
+Local unit tests, linting and type checks pass. The following still require the
+deployment machine:
+
+- apply `schema.sql` to a real PostgreSQL instance and run the loader against a
+  Spansh dump;
+- verify API latency under 100 ms with more than 100 candidate bodies;
+- submit a real Spansh route job and push a real Inara batch (the current
+  egress receives Inara 503 and EDSM Cloudflare 403 responses).
+
+Do not treat phase 0 as complete until those checks pass.
 
 ## Important data caveat
 
@@ -105,10 +226,8 @@ or `wasFootfalled`. Those are journal fields. The schema keeps them nullable and
 the loader leaves them `NULL` for Spansh data. The client journal is the
 authoritative source for whether a body was actually footfalled.
 
-Therefore, do not read `was_footfalled = NULL` as "untouched". The phase 0
-candidate API will need to distinguish **known untouched**, **known visited**
-and **unknown**; the current schema supports that distinction, but the public
-Spansh dump alone cannot populate it.
+Therefore, do not read `was_footfalled = NULL` as "untouched". `/candidates`
+returns `footfall_status` explicitly so the client can make that distinction.
 
 ## Candidate body filter
 
@@ -124,14 +243,17 @@ The loader keeps only bodies matching the static Stratum Tectonicas filter:
 The same predicate is in `app/db/schema.sql` (partial index and view) and in
 `app/db/loaders/spansh.py`. Keep them in sync when the model is recalibrated.
 
+Because `bodies` is candidate-only, `/bodies` returns only the stored candidate
+bodies. A full-planet endpoint would need a separate staging table.
+
 ## Design decisions
 
 1. **PostgreSQL is the deployment store.** The galaxy tables are read-mostly and
    bulk-loaded; users and encrypted Inara keys need transactions and concurrent
    writes. DuckDB is useful for offline analysis, but not the production target.
-2. **`bodies` is candidate-only.** This follows the planned ~6 GB size instead
-   of storing every planet. A future recalibration may require a full-body
-   staging table, but that is a deliberate migration.
+2. **`bodies` is candidate-only.** This follows the planned ~6 GB loaded size
+   instead of storing every planet. The compressed Spansh galaxy dump itself is
+   much larger (~119 GB).
 3. **ID64 is `BIGINT`.** It gives fast joins/indexes; current Elite IDs fit into
    signed 64-bit. If a future dump exceeds that, migrate to `NUMERIC(20,0)`.
 4. **Streaming parser, no `json.load`.** `galaxy.json.gz` is far too large. The
@@ -139,5 +261,8 @@ The same predicate is in `app/db/schema.sql` (partial index and view) and in
    JSON Lines.
 5. **Two load paths.** `--fresh` uses direct `COPY` for the first import;
    normal runs use staging + `ON CONFLICT` so a retry is safe.
-6. **No memory reading.** The project only uses journal files, public APIs and a
+6. **JWT is short-lived and stateless.** Static API keys are exchanged for
+   HS256 tokens. Per-user keys and refresh/revocation can replace the static
+   list without changing route authorization.
+7. **No memory reading.** The project only uses journal files, public APIs and a
    regular overlay window; there are no game-memory injections.
