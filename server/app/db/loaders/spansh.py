@@ -590,6 +590,9 @@ class NullWriter:
     ) -> None:
         return None
 
+    def rollback(self) -> None:
+        return None
+
     def close(self) -> None:
         return None
 
@@ -763,6 +766,9 @@ class DatabaseWriter:
             )
         self._conn.commit()
 
+    def rollback(self) -> None:
+        self._conn.rollback()
+
     def close(self) -> None:
         self._conn.close()
 
@@ -843,6 +849,7 @@ def _load_file(
 
     except Exception as exc:  # noqa: BLE001 - recorded and re-raised for the CLI
         failed = True
+        writer.rollback()
         writer.finish_run(run_id, stats, status="failed", error=str(exc)[:4000])
         raise
     finally:
