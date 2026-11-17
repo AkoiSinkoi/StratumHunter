@@ -111,6 +111,65 @@ def test_group_falls_back_to_the_name_when_id_is_missing() -> None:
     assert rows[0].group > 0
 
 
+def test_confirmed_names_label_exact_bodies_not_the_ranking() -> None:
+    from stratum_desktop.model import extract_features
+
+    wanted = body(2, 10, name="S10 4 a")
+    other = body(1, 10, name="S10 5 b")
+    report = observation(10, 2, [other, wanted], [0.9, 0.1])
+    report.confirmed_bodies = ["S10 4 a"]
+
+    rows, used = observation_training_rows([report])
+
+    assert used == 1
+    assert len(rows) == 1
+    assert rows[0].label == 1
+    assert rows[0].features == extract_features(wanted)
+
+
+def test_a_short_confirmed_name_matches_the_full_body_name() -> None:
+    long_name = body(1, 10, name="Synuefe XX-X 4 a")
+    report = observation(10, 1, [long_name])
+    report.confirmed_bodies = ["4 a"]
+
+    rows, used = observation_training_rows([report])
+
+    assert used == 1
+    assert len(rows) == 1
+    assert rows[0].label == 1
+
+
+def test_an_unmatched_confirmation_is_not_guessed() -> None:
+    report = observation(10, 1, [body(1, 10, name="S10 4 a")])
+    report.confirmed_bodies = ["Somewhere Else 7 c"]
+
+    rows, used = observation_training_rows([report])
+
+    assert rows == []
+    assert used == 0
+
+
+def test_a_journal_find_without_a_body_name_is_not_labelled() -> None:
+    report = observation(10, 1, [body(1, 10, name="S10 4 a")])
+    report.scorer_kind = "journal"
+
+    rows, used = observation_training_rows([report])
+
+    assert rows == []
+    assert used == 0
+
+
+def test_confirmed_bodies_survive_a_file_roundtrip(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.jsonl")
+    report = observation(10, 1, [body(1, 10, name="S10 4 a")])
+    report.confirmed_bodies = ["S10 4 a"]
+    store.append(report)
+
+    loaded = store.load()
+
+    assert loaded[0].confirmed_bodies == ["S10 4 a"]
+
+
 # --------------------------------------------------------------------------- #
 # Seed rows
 # --------------------------------------------------------------------------- #
@@ -289,6 +348,34 @@ def test_merge_falls_back_to_the_name_without_an_id() -> None:
 
     assert len(merged) == 1
     assert merged[0].found == 0
+
+
+def test_merge_unions_confirmations_and_raises_the_count() -> None:
+    from stratum_desktop.learning import merge_observations
+
+    first = observation(10, 1, [body(1, 10), body(2, 10)])
+    first.confirmed_bodies = ["Body 1"]
+    second = observation(10, 0, [body(1, 10), body(2, 10)])
+    second.confirmed_bodies = ["Body 2"]
+
+    merged = merge_observations([first], [second])
+
+    assert merged[0].confirmed_bodies == ["Body 1", "Body 2"]
+    assert merged[0].found == 2
+
+
+def test_a_journal_report_keeps_the_body_list_it_did_not_have() -> None:
+    from stratum_desktop.learning import merge_observations
+
+    reported = observation(10, 1, [body(1, 10)], [0.7])
+    journal = observation(10, 1, [])
+    journal.confirmed_bodies = ["Body 1"]
+
+    merged = merge_observations([reported], [journal])
+
+    assert merged[0].bodies == reported.bodies
+    assert merged[0].probabilities == [0.7]
+    assert merged[0].confirmed_bodies == ["Body 1"]
 
 
 def test_scorer_kind_survives_a_roundtrip(tmp_path: Path) -> None:

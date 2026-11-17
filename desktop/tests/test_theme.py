@@ -1,8 +1,9 @@
 """The palettes: readability is a property, not an opinion.
 
-The dark theme exists so the orange text is comfortable to read for a long
-session, and "comfortable" has a number: WCAG AA wants 4.5:1 for body text.
-These tests fail if a future palette tweak makes a table unreadable.
+The dark theme exists so the screen is comfortable to read for a long session,
+and "comfortable" has a number: WCAG AA wants 4.5:1 for body text.  These tests
+fail if a future palette tweak makes a table unreadable, or turns the blue
+corner glow of the reference board back into a flat grey ramp.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from stratum_desktop.theme import (
     DEFAULT_THEME,
     LIGHT,
     THEMES,
+    Theme,
     contrast_ratio,
     get_theme,
     is_theme_name,
@@ -24,7 +26,11 @@ from stratum_desktop.theme import (
 DARK_SURFACES = (
     DARK.cell_bg,
     DARK.window_bg,
+    DARK.gradient_center_bg,
+    DARK.gradient_corner_bg,
     DARK.panel_bg,
+    DARK.panel_start_bg,
+    DARK.panel_end_bg,
     DARK.row_bg,
     DARK.row_alt_bg,
     DARK.row_highlight_bg,
@@ -73,23 +79,57 @@ def test_light_theme_is_readable_too() -> None:
 def test_dark_background_is_actually_dark() -> None:
     assert luminance(DARK.window_bg) < 0.02
     assert luminance(DARK.cell_bg) < 0.02
+    # The glow is the brightest the backdrop ever gets, so it has to stay dark
+    # enough for the green headings to read against it.
+    assert luminance(DARK.gradient_corner_bg) < 0.10
+    assert luminance(DARK.gradient_center_bg) < luminance(DARK.gradient_corner_bg)
     assert luminance(DARK.window_bg) < luminance(DARK.text_fg)
 
 
-def test_dark_surfaces_are_warm_charcoal_not_neutral_grey() -> None:
-    # The live board's background is warm: red > green > blue on every panel.
-    # A neutral grey would still pass contrast, but it would not be the same
-    # visual language as the dashboard.
+def test_background_gradients_are_visible_but_subtle() -> None:
+    # The reference board runs black along one diagonal and opens into a blue
+    # glow in the other two corners: visible, but not a pattern behind cards.
+    for theme in (DARK, LIGHT):
+        backdrop = contrast_ratio(
+            theme.gradient_center_bg, theme.gradient_corner_bg
+        )
+        cards = contrast_ratio(theme.panel_start_bg, theme.panel_end_bg)
+        if theme.name == "dark":
+            assert 1.30 < backdrop < 2.20, theme.name
+        else:
+            # On white a strong glow reads as a stain, so the light palette
+            # keeps the same shape with a much shallower ramp.
+            assert 1.05 < backdrop < 1.60, theme.name
+        assert 1.01 < cards < 1.25, theme.name
+
+
+def test_dark_backdrop_glows_blue_in_the_corners() -> None:
+    # Blue is the brightest channel both in the glow and along the dark
+    # diagonal, which is what gives the board its cold sci-fi cast.
+    for surface in (DARK.gradient_center_bg, DARK.gradient_corner_bg):
+        text = surface.lstrip("#")
+        red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
+        assert blue > green > red, surface
+
+
+def test_dark_surfaces_are_cool_tinted_not_neutral_grey() -> None:
+    # The board is blue-black, not green-black: the green belongs to headings
+    # and outlines, so surfaces only carry the faint blue cast of the backdrop.
     for surface in (
         DARK.window_bg,
         DARK.panel_bg,
-        DARK.header_bg,
+        DARK.panel_start_bg,
+        DARK.panel_end_bg,
+        DARK.cell_bg,
+        DARK.row_bg,
         DARK.row_alt_bg,
-        DARK.row_highlight_bg,
+        DARK.header_bg,
+        DARK.canvas_bg,
     ):
         text = surface.lstrip("#")
         red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
-        assert red > green > blue, surface
+        assert blue >= green >= red, surface
+        assert blue > red, surface
 
 
 def test_table_stripes_and_cards_are_visible_but_quiet() -> None:
@@ -98,12 +138,31 @@ def test_table_stripes_and_cards_are_visible_but_quiet() -> None:
     assert contrast_ratio(DARK.header_bg, DARK.row_bg) > 1.05
 
 
-def test_orange_text_is_actually_warm() -> None:
-    # Red channel dominates in a readable orange; a grey "orange" would be a
-    # palette bug even when the contrast ratio is fine.
+def test_dark_headings_and_outlines_are_bright_green() -> None:
+    # The user asked for green headings and outlines on the dark board; body
+    # text stays a cool near-white so long paragraphs do not vibrate.
+    for colour in (DARK.accent_fg, DARK.field_border_fg, DARK.field_focus_fg):
+        text = colour.lstrip("#")
+        red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
+        assert green > red and green > blue, colour
     text = DARK.text_fg.lstrip("#")
     red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
-    assert red > green > blue
+    assert blue >= green >= red, DARK.text_fg
+
+
+@pytest.mark.parametrize("theme", (DARK, LIGHT))
+def test_fields_have_a_coloured_edge_not_a_grey_one(theme: Theme) -> None:
+    # The white outline of the default ttk field is what the field must not
+    # look like: each theme keeps its own hue instead of a grey edge.  The
+    # terminal palette uses green; on white a warm line reads too hard, so
+    # the light palette takes a calm blue instead.
+    assert theme.field_border_fg != theme.border_fg
+    text = theme.field_border_fg.lstrip("#")
+    red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
+    if theme.name == "light":
+        assert blue > green > red, theme.field_border_fg
+    else:
+        assert green > red and green > blue, theme.field_border_fg
 
 
 def test_themes_are_registered_by_name() -> None:

@@ -9,6 +9,7 @@ route must clear everything.
 from __future__ import annotations
 
 import math
+import time
 import tkinter as tk
 from collections.abc import Iterator
 from typing import Any
@@ -32,6 +33,7 @@ class FakeTable:
 
     def __init__(self, master: Any, columns: Any, height: int = 200, theme: Any = None) -> None:
         self.columns = columns
+        self.height = height
         self.rows: list[Any] = []
         self.focused = False
         self.master = master
@@ -70,6 +72,12 @@ def tab(root: tk.Tk, monkeypatch: pytest.MonkeyPatch) -> RouteTab:
         on_export=lambda: None,
         on_copy_planets=lambda: None,
     )
+
+
+def test_the_results_table_is_half_of_its_former_height(tab: RouteTab) -> None:
+    # 640 px made the card dominate the page; the commander asked for half.
+    assert tab.systems_table.height == 320
+    assert tab.planets_table.height == 320
 
 
 def system(system_id: int, name: str, distance: float = 0.0) -> SystemRef:
@@ -228,6 +236,36 @@ def test_a_non_integer_count_is_refused(tab: RouteTab) -> None:
     tab.show_results(plan_of(alpha), [candidates(alpha)], [])
 
     tab._render_variables[0]["found"].set("два")
+
+    with pytest.raises(ValueError, match="не целое"):
+        tab.entries()
+
+
+def test_a_float_written_count_is_read_as_an_integer(tab: RouteTab) -> None:
+    # Counts can survive a trip through JSON as floats, so "3.0" must mean 3
+    # instead of an int("3.0") crash.
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=3)], [])
+
+    tab._render_variables[0]["found"].set("3.0")
+
+    assert tab.entries() == [(tab._results[0], 3)]
+
+
+def test_a_comma_decimal_count_is_read_as_an_integer(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=3)], [])
+
+    tab._render_variables[0]["found"].set("3,0")
+
+    assert tab.entries() == [(tab._results[0], 3)]
+
+
+def test_a_fractional_count_is_still_refused(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=3)], [])
+
+    tab._render_variables[0]["found"].set("3,5")
 
     with pytest.raises(ValueError, match="не целое"):
         tab.entries()
@@ -441,3 +479,278 @@ def test_jump_range_rejects_text(tab: RouteTab) -> None:
     tab.jump_var.set("далеко")
     with pytest.raises(ValueError):
         tab.jump_range()
+
+
+# --------------------------------------------------------------------------- #
+# Clipboard: the next system is ready for Ctrl+V in the game
+# --------------------------------------------------------------------------- #
+
+
+def make_tab(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, float | None]]
+) -> RouteTab:
+    monkeypatch.setattr(tabs_route, "ScrollTable", FakeTable)
+    return RouteTab(
+        root,
+        on_calculate=lambda: None,
+        on_cancel=lambda: None,
+        on_learn=lambda: None,
+        on_export=lambda: None,
+        on_copy_planets=lambda: None,
+        on_progress_changed=lambda name, leg: seen.append((name, leg)),
+    )
+
+
+def test_the_next_waypoint_is_put_on_the_clipboard(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, float | None]] = []
+    tab = make_tab(root, monkeypatch, seen)
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+
+    tab.show_results(plan_with_hops(alpha, beta, gamma), [candidates(alpha)], [])
+    root.update()
+
+    assert tab.last_copied == "Beta"
+    assert root.clipboard_get() == "Beta"
+    assert "В буфере: Beta" in tab.copy_hint_var.get()
+    assert seen[-1] == ("Beta", 10.0)
+
+    tab._on_progress_next()
+    root.update()
+
+    assert tab.last_copied == "Gamma"
+    assert root.clipboard_get() == "Gamma"
+    assert seen[-1] == ("Gamma", 20.0)
+
+
+def test_at_the_destination_nothing_new_is_copied(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, float | None]] = []
+    tab = make_tab(root, monkeypatch, seen)
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    tab.show_results(plan_with_hops(alpha, beta), [candidates(alpha)], [])
+    root.update()
+
+    tab._on_progress_next()
+    root.update()
+
+    assert tab.copy_hint_var.get().startswith("Маршрут пройден")
+    assert seen[-1] == ("", None)
+    assert root.clipboard_get() == "Beta"  # the last real target is left alone
+
+
+def test_a_single_system_route_does_not_touch_the_clipboard(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, float | None]] = []
+    tab = make_tab(root, monkeypatch, seen)
+    alpha = system(1, "Alpha", 0.0)
+
+    tab.show_results(plan_with_hops(alpha), [candidates(alpha)], [])
+
+    assert tab.copy_hint_var.get() == ""
+    assert seen[-1] == ("", None)
+
+
+def test_clearing_the_route_clears_the_hint(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, float | None]] = []
+    tab = make_tab(root, monkeypatch, seen)
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    tab.show_results(plan_with_hops(alpha, beta), [candidates(alpha)], [])
+
+    tab.clear_results("Расчёт отменён")
+
+    assert tab.copy_hint_var.get() == ""
+    assert seen[-1] == ("", None)
+
+
+# --------------------------------------------------------------------------- #
+# Journal-driven progress and confirmed counts
+# --------------------------------------------------------------------------- #
+
+
+def test_journal_system_advances_the_marker(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    beta = system(2, "Beta", 20.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(
+        plan_with_hops(alpha, beta, gamma),
+        [candidates(alpha), candidates(beta), candidates(gamma)],
+        [],
+    )
+
+    assert tab.current_leg() == 0
+    assert tab.follow_system("Beta", beta.id64) == 1
+    assert tab.current_leg() == 1
+    assert tab.current_system_name() == "Beta"
+    assert tab.last_copied == "Gamma"
+
+
+def test_journal_never_drags_the_marker_backwards(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    beta = system(2, "Beta", 20.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(
+        plan_with_hops(alpha, beta, gamma),
+        [candidates(alpha), candidates(beta), candidates(gamma)],
+        [],
+    )
+    tab.follow_system("Gamma", gamma.id64)
+
+    assert tab.follow_system("Alpha", alpha.id64) == 0
+    assert tab.current_leg() == 2
+
+
+def test_a_system_outside_the_route_leaves_the_marker(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    beta = system(2, "Beta", 20.0)
+    tab.show_results(plan_with_hops(alpha, beta), [candidates(alpha)], [])
+
+    assert tab.follow_system("Elsewhere", 999) is None
+    assert tab.current_leg() == 0
+
+
+def test_a_confirmed_count_is_prefilled_and_read_only(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=1)], [])
+
+    tab.set_confirmations({alpha.id64: (2, ("Alpha 1",))})
+
+    row = rows_by_system(tab)["Alpha"]
+    assert row.variables["found"].get() == "2"
+    assert row.readonly == {"found"}
+    # The confirmed count may exceed the route's candidate list; it is a fact,
+    # not a typo, so it must not hit the manual upper bound.
+    assert [(item.system.name, count) for item, count in tab.entries()] == [
+        ("Alpha", 2)
+    ]
+
+
+def test_a_manual_count_stays_editable_when_a_confirmation_arrives(
+    tab: RouteTab,
+) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=2)], [])
+    tab._render_variables[0]["found"].set("1")
+
+    tab.set_confirmations({alpha.id64: (2, ("Alpha 1", "Alpha 2"))})
+
+    row = rows_by_system(tab)["Alpha"]
+    assert row.variables["found"].get() == "1"
+    assert row.readonly == set()
+
+
+def test_journal_status_has_its_own_line(tab: RouteTab) -> None:
+    tab.set_status("Готово")
+    tab.set_journal_status("Журнал: Alpha · подтверждено 2")
+
+    assert tab.status_var.get() == "Готово"
+    assert tab.journal_var.get() == "Журнал: Alpha · подтверждено 2"
+
+
+def test_clearing_entries_restores_confirmed_counts(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 10.0)
+    tab.show_results(plan_of(alpha), [candidates(alpha, hits=1)], [])
+    tab.set_confirmations({alpha.id64: (2, ("Alpha 1",))})
+    tab._found_text[alpha.id64] = "1"
+    tab.clear_entries()
+
+    row = rows_by_system(tab)["Alpha"]
+    assert row.variables["found"].get() == "2"
+    assert row.readonly == {"found"}
+
+
+# --------------------------------------------------------------------------- #
+# Prefix completions come from the owner, off the UI thread
+# --------------------------------------------------------------------------- #
+
+
+def test_a_prefix_reaches_the_suggestion_source(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tabs_route, "ScrollTable", FakeTable)
+    seen: list[str] = []
+
+    def suggest(prefix: str) -> list[str]:
+        seen.append(prefix)
+        return ["Alpha", "Alphabet"]
+
+    tab = RouteTab(
+        root,
+        on_calculate=lambda: None,
+        on_cancel=lambda: None,
+        on_learn=lambda: None,
+        on_export=lambda: None,
+        on_copy_planets=lambda: None,
+        on_suggest=suggest,
+    )
+    try:
+        tab.start_entry.insert(0, "Al")
+        tab.start_entry._ask_now()
+
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and not tab.start_entry.names:
+            root.update()
+            time.sleep(0.01)
+
+        assert seen == ["Al"]
+        assert tab.start_entry.names == ("Alpha", "Alphabet")
+    finally:
+        tab.destroy()
+
+
+
+# --------------------------------------------------------------------------- #
+# Calculation status and the ten-system table
+# --------------------------------------------------------------------------- #
+
+
+def test_the_calculation_status_sits_next_to_the_button(tab: RouteTab) -> None:
+    # The footer of the results card is below the fold on a 1080p screen, so the
+    # status has to live in the route card, not there.
+    tab.set_busy(True)
+    tab.set_progress(0.5, "Сбор систем у Sol")
+
+    assert tab.progress_line.grid_info() != {}
+    assert tab.progress_line.caption_text == "Сбор систем у Sol"
+    assert tab.progress_line.fraction == pytest.approx(0.5)
+
+    tab.set_progress_elapsed(12.0)
+    assert tab.progress_line.caption_text == "Сбор систем у Sol · 12 с"
+
+    tab.set_busy(False)
+    assert tab.progress_line.grid_info() == {}
+
+
+def test_waiting_for_the_plotter_shows_a_moving_bar(tab: RouteTab) -> None:
+    tab.set_busy(True)
+    tab.set_progress(None, "Spansh строит маршрут")
+
+    assert tab.progress_line.fraction is None
+    assert tab.status_var.get() == "Spansh строит маршрут"
+    tab.set_busy(False)
+
+
+def test_the_table_shows_only_the_ten_best_systems(tab: RouteTab) -> None:
+    systems = [system(index, f"S{index}", float(index)) for index in range(1, 16)]
+    tab.show_results(
+        plan_of(*systems),
+        [
+            candidates(item, probability=0.9 - index / 100)
+            for index, item in enumerate(systems)
+        ],
+        [],
+    )
+
+    assert len(tab.systems_table.rows) == 10
+    # The other five stay in memory: learning and export need the whole route.
+    assert len(tab._results) == 15
+    assert "в таблице 10" in tab.summary_var.get()

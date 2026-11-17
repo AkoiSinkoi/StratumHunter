@@ -31,6 +31,8 @@ import httpx
 from .filter import HMC_SUBTYPE, is_hmc_subtype
 
 SPANSH_API = "https://spansh.co.uk/api"
+#: The prefix index behind the Spansh site's own system autocomplete.
+SUGGEST_PATH = "/systems/field_values/system_names"
 PAGE_SIZE = 100
 #: Hard ceiling on paging, so a tiny radius in a dense cube cannot loop forever.
 #: Hitting it is reported instead of silently shortening the result.
@@ -57,6 +59,23 @@ class SystemRef:
     @property
     def distance_from_sol(self) -> float:
         return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+
+@dataclass(frozen=True, slots=True)
+class RouteWaypoint:
+    """One stop of a plotted route: a system, and the jumps it took to reach it.
+
+    A neutron route rarely puts a waypoint at every jump: the ship leaves a
+    neutron star, makes several normal jumps, and drops at the next star.  So
+    ``jumps`` is not always one, and the elongated leg is what makes a 13 000 ly
+    trip fit into 75 jumps instead of 170.
+    """
+
+    system: SystemRef
+    jumps: int = 0
+    neutron_star: bool = False
+    distance_jumped: float = 0.0
+    distance_left: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +157,10 @@ class Body:
 class Galaxy(Protocol):
     def find_system(self, name: str) -> SystemRef | None: ...
 
+    def suggest_systems(self, prefix: str, limit: int = 8) -> list[str]:
+        """Names that start with ``prefix``, for the route input fields."""
+        ...
+
     def systems_within(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[SystemRef]: ...
@@ -193,6 +216,11 @@ class DiskCache:
 class ApiGalaxy:
     """Read-only access to the public Spansh galaxy endpoints."""
 
+    #: The HTTP client is stateless and reentrant, so the planner may keep
+    #: several spatial queries in flight.  The SQLite fallback shares one
+    #: connection and deliberately does not set this.
+    thread_safe = True
+
     def __init__(
         self,
         *,
@@ -223,17 +251,8 @@ class ApiGalaxy:
         query = name.strip()
         if not query:
             return None
-        cached = self._cache_get("search", query.casefold())
-        if cached is None:
-            payload = self._get("/search/systems", params={"q": query})
-            cached = payload.get("results") if isinstance(payload, dict) else None
-            if cached is None:
-                cached = []
-            self._cache_put("search", query.casefold(), cached)
-        if not isinstance(cached, list) or not cached:
-            return None
         systems: list[SystemRef] = []
-        for item in cached:
+        for item in self._search_results(query):
             found = _system_from_search(item)
             if found is not None:
                 systems.append(found)
@@ -243,6 +262,77 @@ class ApiGalaxy:
             if system.name.casefold() == query.casefold():
                 return system
         return systems[0]
+
+    def suggest_systems(self, prefix: str, limit: int = 8) -> list[str]:
+        """Prefix completions from the endpoint the Spansh site itself uses.
+
+        ``/search/systems`` is a *fuzzy* search: for ``Ach`` it returns
+        ``Pach Kach`` and ``Byaa Aeh``, and for ``HIP 1`` names that do not
+        start with it at all.  Filtering that list by prefix therefore left the
+        field with no suggestions for perfectly valid beginnings such as
+        ``Ach`` (Achenar) or ``Col 2``.  ``/systems/field_values/system_names``
+        is the prefix index behind the site's own autocomplete and answers
+        with names that really begin with the typed text.
+
+        The fuzzy endpoint stays as a fallback: an older Spansh build without
+        the prefix endpoint still completes, just less precisely.
+        """
+        query = prefix.strip()
+        if len(query) < 2:
+            return []
+        folded = query.casefold()
+        candidates: list[Any] | None = self._prefix_names(query)
+        if candidates is None:
+            candidates = [
+                item.get("name") or item.get("system_name")
+                for item in self._search_results(query)
+                if isinstance(item, dict)
+            ]
+        exact: list[str] = []
+        rest: list[str] = []
+        seen: set[str] = set()
+        for name in candidates:
+            if not isinstance(name, str):
+                continue
+            key = name.casefold()
+            if key in seen or not key.startswith(folded):
+                continue
+            seen.add(key)
+            if key == folded:
+                exact.append(name)
+            else:
+                rest.append(name)
+        return (exact + rest)[:limit]
+
+    def _prefix_names(self, query: str) -> list[str] | None:
+        """Names beginning with ``query``, or ``None`` if the endpoint is gone."""
+        folded = query.casefold()
+        cached = self._cache_get("prefix", folded)
+        if cached is None:
+            try:
+                payload = self._get(SUGGEST_PATH, params={"q": query})
+            except GalaxyError:
+                return None
+            values = payload.get("values") if isinstance(payload, dict) else None
+            if not isinstance(values, list):
+                return None
+            cached = [value for value in values if isinstance(value, str)]
+            self._cache_put("prefix", folded, cached)
+        if not isinstance(cached, list):
+            return None
+        return [value for value in cached if isinstance(value, str)]
+
+    def _search_results(self, query: str) -> list[Any]:
+        """Raw ``/search/systems`` hits, cached for the session and on disk."""
+        folded = query.casefold()
+        cached = self._cache_get("search", folded)
+        if cached is None:
+            payload = self._get("/search/systems", params={"q": query})
+            cached = payload.get("results") if isinstance(payload, dict) else None
+            if cached is None:
+                cached = []
+            self._cache_put("search", folded, cached)
+        return cached if isinstance(cached, list) else []
 
     def systems_within(
         self, point: tuple[float, float, float], radius_ly: float
@@ -385,6 +475,101 @@ class ApiGalaxy:
             return record
         return None
 
+    # -- route ------------------------------------------------------------ #
+
+    def plot_route(
+        self,
+        start: str,
+        end: str,
+        range_ly: float,
+        *,
+        efficiency: int = 60,
+        supercharge: bool = True,
+        cancel: object | None = None,
+        timeout: float = 300.0,
+        poll_interval: float = 2.0,
+    ) -> list[RouteWaypoint] | None:
+        """Spansh's own route plotter: neutron stars, in one request.
+
+        Plotting by hand costs one spatial query per jump -- 168 of them for a
+        13 000 ly trip, eight minutes of wall clock for a route that is known
+        to fail at the 200 hop ceiling.  The site's plotter answers the same
+        question with a single asynchronous job and, with ``supercharge`` on,
+        routes through neutron stars and white dwarfs, multiplying the jump
+        range where the ship charges its FSD.
+
+        Returns ``None`` when the plotter is unavailable or the user cancelled,
+        so the caller can fall back to the plain march.  A plotted route is
+        cached for the cache's TTL: replotting it takes a minute of Spansh's
+        CPU, and the coordinates never change.
+        """
+        key = "|".join(
+            (
+                start.strip().casefold(),
+                end.strip().casefold(),
+                f"{range_ly:g}",
+                str(efficiency),
+                "1" if supercharge else "0",
+            )
+        )
+        cached = self._cache_get("route", key)
+        if isinstance(cached, list):
+            return [
+                waypoint
+                for item in cached
+                if isinstance(item, dict)
+                and (waypoint := _waypoint_from_cache(item)) is not None
+            ]
+
+        try:
+            submitted = self._post_form(
+                "/route",
+                {
+                    "from": start,
+                    "to": end,
+                    "range": f"{range_ly:g}",
+                    "efficiency": str(efficiency),
+                    "use_supercharge": "1" if supercharge else "0",
+                    "supercharge_multiplier": "4",
+                    "use_injections": "0",
+                },
+            )
+        except GalaxyError:
+            return None
+        job = submitted.get("job") if isinstance(submitted, dict) else None
+        if not isinstance(job, str) or not job:
+            return None
+
+        deadline = time.monotonic() + timeout
+        while True:
+            if _cancelled(cancel):
+                return None
+            if time.monotonic() > deadline:
+                raise GalaxyError(
+                    "Spansh не построил маршрут за "
+                    f"{int(timeout)} с. Попробуйте ещё раз или уменьшите цель."
+                )
+            try:
+                payload = self._get(f"/results/{job}")
+            except GalaxyError:
+                # A job that was queued a moment ago is not always readable yet.
+                time.sleep(poll_interval)
+                continue
+            result = payload.get("result") if isinstance(payload, dict) else None
+            if isinstance(result, dict):
+                waypoints = _waypoints_from_result(result)
+                if waypoints is None:
+                    return None
+                self._cache_put("route", key, [_waypoint_to_cache(w) for w in waypoints])
+                return waypoints
+            status = str((payload or {}).get("status", "")).casefold()
+            if status in {"error", "failed"}:
+                raise GalaxyError(
+                    f"Spansh не смог построить маршрут: "
+                    f"{(payload or {}).get('state') or 'неизвестная ошибка'}"
+                )
+            time.sleep(poll_interval)
+
     # -- transport -------------------------------------------------------- #
 
     def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
@@ -397,6 +582,15 @@ class ApiGalaxy:
     def _post(self, path: str, payload: dict[str, Any]) -> Any:
         try:
             response = self._client.post(f"{self._base_url}{path}", json=payload)
+        except httpx.HTTPError as exc:
+            raise GalaxyError(f"Spansh недоступен: {exc}") from exc
+        return self._decode(response)
+
+    def _post_form(self, path: str, form: dict[str, str]) -> Any:
+        # The route plotter takes a form body, not JSON: sending it JSON loses
+        # every field and Spansh answers "from, to and range are required".
+        try:
+            response = self._client.post(f"{self._base_url}{path}", data=form)
         except httpx.HTTPError as exc:
             raise GalaxyError(f"Spansh недоступен: {exc}") from exc
         return self._decode(response)
@@ -487,6 +681,19 @@ class SqliteGalaxy:
             ).fetchone()
         return _system_from_sql_row(row)
 
+    def suggest_systems(self, prefix: str, limit: int = 8) -> list[str]:
+        """Prefix completions straight from the ``systems_name`` index."""
+        query = prefix.strip()
+        if len(query) < 2:
+            return []
+        rows = self._connection.execute(
+            "SELECT name FROM systems "
+            "WHERE name LIKE ? ESCAPE '\\' "
+            "ORDER BY name COLLATE NOCASE LIMIT ?",
+            (_like_prefix(query), limit),
+        ).fetchall()
+        return [str(row["name"]) for row in rows]
+
     def systems_within(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[SystemRef]:
@@ -564,6 +771,75 @@ def _system_from_row(item: dict[str, Any]) -> SystemRef | None:
     return SystemRef(id64=id64, name=str(name), x=x, y=y, z=z)
 
 
+def _waypoint_system(item: dict[str, Any]) -> SystemRef | None:
+    """A waypoint row names its system under ``system``, unlike search rows."""
+    id64 = _as_int(item.get("id64"))
+    name = item.get("system") or item.get("name")
+    x = _as_float(item.get("x"))
+    y = _as_float(item.get("y"))
+    z = _as_float(item.get("z"))
+    if id64 is None or not isinstance(name, str) or not name.strip():
+        return None
+    if x is None or y is None or z is None:
+        return None
+    return SystemRef(id64=id64, name=name.strip(), x=x, y=y, z=z)
+
+
+def _waypoints_from_result(result: dict[str, Any]) -> list[RouteWaypoint] | None:
+    """The plotted route, or ``None`` when Spansh answered with no route."""
+    rows = result.get("system_jumps")
+    if not isinstance(rows, list):
+        return None
+    waypoints: list[RouteWaypoint] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        system = _waypoint_system(row)
+        if system is None or system.id64 <= 0:
+            continue
+        waypoints.append(
+            RouteWaypoint(
+                system=system,
+                jumps=max(0, _as_int(row.get("jumps")) or 0),
+                neutron_star=_as_bool(row.get("neutron_star")) is True,
+                distance_jumped=_as_float(row.get("distance_jumped")) or 0.0,
+                distance_left=_as_float(row.get("distance_left")) or 0.0,
+            )
+        )
+    return waypoints if len(waypoints) >= 2 else None
+
+
+def _waypoint_to_cache(waypoint: RouteWaypoint) -> dict[str, Any]:
+    return {
+        "id64": waypoint.system.id64,
+        "system": waypoint.system.name,
+        "x": waypoint.system.x,
+        "y": waypoint.system.y,
+        "z": waypoint.system.z,
+        "jumps": waypoint.jumps,
+        "neutron_star": waypoint.neutron_star,
+        "distance_jumped": waypoint.distance_jumped,
+        "distance_left": waypoint.distance_left,
+    }
+
+
+def _waypoint_from_cache(item: dict[str, Any]) -> RouteWaypoint | None:
+    system = _waypoint_system(item)
+    if system is None:
+        return None
+    return RouteWaypoint(
+        system=system,
+        jumps=max(0, _as_int(item.get("jumps")) or 0),
+        neutron_star=_as_bool(item.get("neutron_star")) is True,
+        distance_jumped=_as_float(item.get("distance_jumped")) or 0.0,
+        distance_left=_as_float(item.get("distance_left")) or 0.0,
+    )
+
+
+def _cancelled(cancel: object | None) -> bool:
+    return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
+
+
 # --------------------------------------------------------------------------- #
 # Small helpers
 # --------------------------------------------------------------------------- #
@@ -580,6 +856,20 @@ def open_galaxy(
         return SqliteGalaxy(database)
     cache = DiskCache(cache_directory) if cache_directory else None
     return ApiGalaxy(base_url=base_url, cache=cache)
+
+
+def _like_prefix(text: str) -> str:
+    """Turn a literal prefix into a safe ``LIKE`` pattern.
+
+    System names can contain ``%`` and ``_``; without escaping, a name such as
+    ``100%`` would turn the search into a wildcard query.
+    """
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    return f"{escaped}%"
 
 
 def _as_int(value: Any) -> int | None:

@@ -841,3 +841,67 @@ def test_system_probability_is_at_least_one_hit() -> None:
     assert item.system_probability == pytest.approx(0.75)
     assert item.expected_finds == pytest.approx(1.0)
     assert item.best is not None and item.best.body.id64 == 11
+
+
+# --------------------------------------------------------------------------- #
+# Parallel lookups
+# --------------------------------------------------------------------------- #
+
+
+class _ThreadedFakeGalaxy(FakeGalaxy):
+    """The API client can be used from several threads at once."""
+
+    thread_safe = True
+
+
+def test_parallel_bodies_keep_the_route_order() -> None:
+    # Answers arrive in whatever order the network gives them; the table must
+    # still read from the start of the route downwards.
+    plan, nodes = _long_plan(20)
+    galaxy = _ThreadedFakeGalaxy(
+        nodes, {node.id64: [candidate(1000 + node.id64, node.id64)] for node in nodes}
+    )
+
+    results, _notes = collect_candidates(galaxy, plan, PriorScorer(), max_systems=20)
+
+    # The table reads from the start of the route downwards, whatever order the
+    # answers arrived in (``body_calls`` itself is now unordered).
+    assert [item.system.id64 for item in results] == sorted(galaxy.body_calls)
+    assert len(galaxy.body_calls) == 20
+
+
+def test_parallel_collect_stops_when_cancelled() -> None:
+    plan, nodes = _long_plan(20)
+    galaxy = _ThreadedFakeGalaxy(
+        nodes, {node.id64: [candidate(1000 + node.id64, node.id64)] for node in nodes}
+    )
+    cancel = threading.Event()
+    cancel.set()
+
+    with pytest.raises(PlanCancelled):
+        collect_candidates(
+            galaxy, plan, PriorScorer(), max_systems=20, cancel=cancel
+        )
+
+    assert galaxy.body_calls == []
+
+
+def test_progress_is_one_monotone_bar_across_stages() -> None:
+    # Each stage reports its own counters; the page shows one bar, so the
+    # fractions must only ever grow.
+    plan, nodes = _long_plan(8)
+    galaxy = _budget_galaxy(nodes)
+    seen: list[tuple[int, int, str]] = []
+
+    collect_candidates(
+        galaxy,
+        plan,
+        PriorScorer(),
+        max_systems=8,
+        progress=lambda done, total, message: seen.append((done, total, message)),
+    )
+
+    fractions = [done / total for done, total, _ in seen]
+    assert fractions == sorted(fractions)
+    assert all(total == 1000 for _, total, _ in seen)
+    assert fractions[-1] > 0.99

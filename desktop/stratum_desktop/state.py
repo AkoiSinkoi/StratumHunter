@@ -28,6 +28,15 @@ class AppPaths:
         return self.directory / "model.json"
 
     @property
+    def stats(self) -> Path:
+        return self.directory / "stats.json"
+
+    @property
+    def ships(self) -> Path:
+        #: Extra hulls discovered in the journal, on top of the built-in roster.
+        return self.directory / "ships.json"
+
+    @property
     def cache(self) -> Path:
         return self.directory / "cache"
 

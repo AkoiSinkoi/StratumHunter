@@ -1,0 +1,397 @@
+"""Reachability checks for the services the project collects data from.
+
+The desktop builds routes from two Spansh endpoints: the search API (systems
+and bodies) and the public downloads host (the offline galaxy dump).  The
+project also talks to Inara (batch push) and may use EDSM, so the status window
+probes those hosts as well even though a desktop route does not need them.
+
+The last line is not a network service at all: the local SQLite base is checked
+for a file, a SQLite header and its size.  It is informational and never gates
+the Live indicator — an API-mode route works without a downloaded database.
+
+A check is deliberately small: it asks the live endpoints for a status code and
+closes the response without downloading the payload.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+SPANSH_API = "https://spansh.co.uk/api"
+SPANSH_DOWNLOADS = "https://downloads.spansh.co.uk/galaxy.json.gz"
+INARA_API = "https://inara.cz/api/v1"
+EDSM_API = "https://www.edsm.net/api-v1/system"
+USER_AGENT = "StratumHunter/0.1 (+connectivity check)"
+DEFAULT_TIMEOUT = 6.0
+SQLITE_MAGIC = b"SQLite format 3\x00"
+
+#: Services the route itself is built from.  A failed check here makes the
+#: indicator Offline; Inara/EDSM are extra sources and the local base is not a
+#: network service at all.
+REQUIRED_KEYS = frozenset({"spansh_api", "spansh_downloads"})
+NETWORK_KEYS = frozenset(
+    {"spansh_api", "spansh_downloads", "inara_api", "edsm_api"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceStatus:
+    """One line in the service-status window."""
+
+    key: str
+    title: str
+    url: str
+    checked: bool
+    ok: bool
+    detail: str
+    ok_text: str = "Доступен"
+    bad_text: str = "Недоступен"
+
+    @property
+    def state_text(self) -> str:
+        if not self.checked:
+            return "Не проверялся"
+        return self.ok_text if self.ok else self.bad_text
+
+
+def default_statuses(
+    *,
+    api_url: str = SPANSH_API,
+    downloads_url: str = SPANSH_DOWNLOADS,
+    inara_url: str = INARA_API,
+    edsm_url: str = EDSM_API,
+    database_path: str | Path | None = None,
+) -> tuple[ServiceStatus, ...]:
+    """The rows shown before the first check."""
+    database = str(database_path).strip() if database_path is not None else ""
+    return (
+        ServiceStatus(
+            "spansh_api",
+            "Spansh API",
+            api_url,
+            checked=False,
+            ok=False,
+            detail="Не проверялся",
+        ),
+        ServiceStatus(
+            "spansh_downloads",
+            "Загрузки Spansh",
+            downloads_url,
+            checked=False,
+            ok=False,
+            detail="Не проверялся",
+        ),
+        ServiceStatus(
+            "inara_api",
+            "Inara API",
+            inara_url,
+            checked=False,
+            ok=False,
+            detail="Не проверялся",
+        ),
+        ServiceStatus(
+            "edsm_api",
+            "EDSM API",
+            edsm_url,
+            checked=False,
+            ok=False,
+            detail="Не проверялся",
+        ),
+        ServiceStatus(
+            "local_database",
+            "Локальная база",
+            database or "—",
+            checked=False,
+            ok=False,
+            detail="Не проверялся",
+            ok_text="Найдена",
+            bad_text="Не найдена",
+        ),
+    )
+
+
+def all_online(
+    statuses: tuple[ServiceStatus, ...], *, source: str
+) -> bool:
+    """Live means API mode *and* every network check answered successfully.
+
+    The local database is not a network service: a missing file must not turn
+    an API route Offline.  Both Spansh endpoints have to be present: one
+    successful check is not "everything online".
+    """
+    if source != "api":
+        return False
+    keys = {item.key for item in statuses}
+    if not REQUIRED_KEYS.issubset(keys):
+        return False
+    return all(
+        item.checked and item.ok
+        for item in statuses
+        if item.key in NETWORK_KEYS
+    )
+
+
+def check_services(
+    *,
+    api_url: str = SPANSH_API,
+    downloads_url: str = SPANSH_DOWNLOADS,
+    inara_url: str = INARA_API,
+    edsm_url: str = EDSM_API,
+    database_path: str | Path | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    client: httpx.Client | None = None,
+) -> tuple[ServiceStatus, ...]:
+    """Check the network endpoints and the local base.
+
+    ``client`` exists for tests: pass an ``httpx.Client`` with a mock transport
+    and the function never touches the network.
+    """
+    owns_client = client is None
+    http = client or httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=min(timeout, 4.0)),
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+    )
+    try:
+        return (
+            _check_api(http, api_url, timeout),
+            _check_downloads(http, downloads_url, timeout),
+            _check_inara(http, inara_url, timeout),
+            _check_edsm(http, edsm_url, timeout),
+            check_database(database_path),
+        )
+    finally:
+        if owns_client:
+            http.close()
+
+
+def check_database(database_path: str | Path | None) -> ServiceStatus:
+    """Report whether a usable SQLite file is configured and present.
+
+    Only the 16-byte header and the file size are read, so checking a
+    multi-gigabyte dump is instant.
+    """
+    raw = str(database_path).strip() if database_path is not None else ""
+    if not raw:
+        return ServiceStatus(
+            "local_database",
+            "Локальная база",
+            "—",
+            True,
+            False,
+            "файл не выбран",
+            ok_text="Найдена",
+            bad_text="Не найдена",
+        )
+    path = Path(raw)
+    if not path.is_file():
+        return ServiceStatus(
+            "local_database",
+            "Локальная база",
+            str(path),
+            True,
+            False,
+            "файл не найден",
+            ok_text="Найдена",
+            bad_text="Не найдена",
+        )
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(len(SQLITE_MAGIC))
+        size = path.stat().st_size
+    except OSError as exc:
+        return ServiceStatus(
+            "local_database",
+            "Локальная база",
+            str(path),
+            True,
+            False,
+            _short_error(exc),
+            ok_text="Найдена",
+            bad_text="Не найдена",
+        )
+    if header != SQLITE_MAGIC:
+        return ServiceStatus(
+            "local_database",
+            "Локальная база",
+            str(path),
+            True,
+            False,
+            "не SQLite: заголовок не совпадает",
+            ok_text="Найдена",
+            bad_text="Не найдена",
+        )
+    return ServiceStatus(
+        "local_database",
+        "Локальная база",
+        str(path),
+        True,
+        True,
+        f"SQLite · {_format_size(size)}",
+        ok_text="Найдена",
+        bad_text="Не найдена",
+    )
+
+
+def _check_api(
+    client: httpx.Client, api_url: str, timeout: float
+) -> ServiceStatus:
+    url = api_url.rstrip("/") + "/search/systems"
+    try:
+        with client.stream(
+            "GET", url, params={"q": "Sol"}, timeout=timeout
+        ) as response:
+            status = response.status_code
+        ok = 200 <= status < 400
+        detail = f"HTTP {status}" if ok else f"HTTP {status} — сервис недоступен"
+        return ServiceStatus("spansh_api", "Spansh API", url, True, ok, detail)
+    except Exception as exc:  # network errors are data, not crashes
+        return ServiceStatus(
+            "spansh_api",
+            "Spansh API",
+            url,
+            True,
+            False,
+            _short_error(exc),
+        )
+
+
+def _check_downloads(
+    client: httpx.Client, downloads_url: str, timeout: float
+) -> ServiceStatus:
+    try:
+        # A ranged GET is safer than HEAD: some CDNs reject HEAD, and closing
+        # the stream immediately avoids downloading the multi-gigabyte dump.
+        with client.stream(
+            "GET",
+            downloads_url,
+            headers={"Range": "bytes=0-0"},
+            timeout=timeout,
+        ) as response:
+            status = response.status_code
+        ok = status in (200, 206, 416)
+        detail = f"HTTP {status}" if ok else f"HTTP {status} — загрузки недоступны"
+        return ServiceStatus(
+            "spansh_downloads",
+            "Загрузки Spansh",
+            downloads_url,
+            True,
+            ok,
+            detail,
+        )
+    except Exception as exc:
+        return ServiceStatus(
+            "spansh_downloads",
+            "Загрузки Spansh",
+            downloads_url,
+            True,
+            False,
+            _short_error(exc),
+        )
+
+
+def _check_inara(
+    client: httpx.Client, inara_url: str, timeout: float
+) -> ServiceStatus:
+    """Probe the API root without a key.
+
+    Inara answers an unauthenticated request with a 4xx instead of data: that
+    still proves the host is up, so any answer except 404 or 5xx counts as
+    reachable.  A key cannot be used here because the desktop never stores one.
+    """
+    url = inara_url.rstrip("/") + "/"
+    try:
+        with client.stream(
+            "GET", url, headers={"Accept": "application/json"}, timeout=timeout
+        ) as response:
+            status = response.status_code
+        if status == 404:
+            return ServiceStatus(
+                "inara_api",
+                "Inara API",
+                url,
+                True,
+                False,
+                "HTTP 404 — адрес API не найден",
+            )
+        if status >= 500:
+            return ServiceStatus(
+                "inara_api",
+                "Inara API",
+                url,
+                True,
+                False,
+                f"HTTP {status} — сервис недоступен",
+            )
+        if status >= 400:
+            detail = f"HTTP {status} — API отвечает (нужен ключ)"
+        else:
+            detail = f"HTTP {status} — API отвечает"
+        return ServiceStatus("inara_api", "Inara API", url, True, True, detail)
+    except Exception as exc:
+        return ServiceStatus(
+            "inara_api",
+            "Inara API",
+            url,
+            True,
+            False,
+            _short_error(exc),
+        )
+
+
+def _check_edsm(
+    client: httpx.Client, edsm_url: str, timeout: float
+) -> ServiceStatus:
+    """Ask EDSM for Sol: the endpoint is public and needs no key."""
+    try:
+        with client.stream(
+            "GET",
+            edsm_url,
+            params={"systemName": "Sol", "showId": 1},
+            timeout=timeout,
+        ) as response:
+            status = response.status_code
+        ok = 200 <= status < 400
+        detail = f"HTTP {status}" if ok else f"HTTP {status} — сервис недоступен"
+        return ServiceStatus("edsm_api", "EDSM API", edsm_url, True, ok, detail)
+    except Exception as exc:
+        return ServiceStatus(
+            "edsm_api",
+            "EDSM API",
+            edsm_url,
+            True,
+            False,
+            _short_error(exc),
+        )
+
+
+def _format_size(size: int) -> str:
+    if size >= 1024**3:
+        return f"{size / 1024**3:.1f} ГБ"
+    if size >= 1024**2:
+        return f"{size / 1024**2:.1f} МБ"
+    if size >= 1024:
+        return f"{size / 1024:.1f} КБ"
+    return f"{size} Б"
+
+
+def _short_error(exc: Exception) -> str:
+    text = f"{type(exc).__name__}: {exc}".strip()
+    return text if len(text) <= 180 else text[:177] + "..."
+
+
+__all__ = [
+    "DEFAULT_TIMEOUT",
+    "EDSM_API",
+    "INARA_API",
+    "SPANSH_API",
+    "SPANSH_DOWNLOADS",
+    "ServiceStatus",
+    "all_online",
+    "check_database",
+    "check_services",
+    "default_statuses",
+]

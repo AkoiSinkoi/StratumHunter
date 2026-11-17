@@ -6,14 +6,33 @@ import csv
 import os
 import queue
 import threading
+import time
 import tkinter as tk
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
+from urllib.parse import urlparse
 
 from . import __version__
-from .galaxy import Galaxy, GalaxyError, SystemRef, open_galaxy
-from .importer import DumpError, import_dump
+from .connectivity import (
+    SPANSH_DOWNLOADS,
+    ServiceStatus,
+    all_online,
+    check_database,
+    check_services,
+    default_statuses,
+)
+from .downloader import DownloadCancelled, DownloadError, download
+from .galaxy import Galaxy, GalaxyError, RouteWaypoint, SystemRef, open_galaxy
+from .importer import DumpError, ImportCancelled, import_dump
+from .journal import (
+    JournalSnapshot,
+    default_journal_directory,
+    latest_journal_file,
+    read_snapshot,
+)
 from .learning import (
     ObservationStore,
     SystemObservation,
@@ -30,21 +49,50 @@ from .planner import (
     RoutePlan,
     SystemCandidates,
     collect_candidates,
+    plan_from_waypoints,
     plan_route,
     top_planets,
 )
+from .services_window import ServicesWindow
 from .settings import Settings, SettingsStore, default_data_directory
+from .ships import ShipContext, ShipStore, ship_profile
 from .state import AppPaths, ModelStore, refit
+from .stats import Confirmation, StatsStore, observation_key
 from .tabs_route import RouteTab
 from .tabs_settings import SettingsTab
+from .tabs_stats import StatsTab
 from .tabs_training import TrainingTab
 from .theme import get_theme
-from .widgets import apply_styles
+from .widgets import (
+    GradientCanvas,
+    PageScroller,
+    RoundedButton,
+    StatusPill,
+    SystemMenu,
+    add_backdrop,
+    apply_styles,
+)
 
 #: The project hunts Stratum Tectonicas outside the bubble.  3000 ly from Sol
 #: is the agreed lower bound for a *target* system; a route may of course start
 #: inside the bubble.
 MIN_TARGET_DISTANCE_FROM_SOL = 3000.0
+
+#: The journal is a local text file that grows while the game runs.  Polling it
+#: every few seconds is enough for the route marker; the dashboard polls its own
+#: ``status.json`` on a slower five-second timer.
+JOURNAL_POLL_MS = 3000
+
+
+@dataclass
+class _JournalGroup:
+    """Confirmed finds of one system inside the current journal snapshot."""
+
+    system_id64: int = 0
+    system_name: str = ""
+    markers: set[str] = field(default_factory=set)
+    names: dict[str, str] = field(default_factory=dict)
+    observed_at: str = ""
 
 
 def ensure_target_beyond_bubble(end: SystemRef) -> None:
@@ -64,8 +112,14 @@ def ensure_target_beyond_bubble(end: SystemRef) -> None:
 
 
 class StratumApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        service_checker: Callable[..., tuple[ServiceStatus, ...]] = check_services,
+    ) -> None:
         self.root = root
+        self._service_checker = service_checker
         self.paths = AppPaths(default_data_directory()).ensure()
         self.settings_store = SettingsStore(self.paths.directory)
         self.settings = self.settings_store.load()
@@ -76,6 +130,13 @@ class StratumApp:
         self.model_store = ModelStore(self.paths.model)
         self.scorer: Scorer = self.model_store.load()
         self.startup_warnings.extend(self.model_store.warnings)
+        self.stats_store = StatsStore(self.paths.stats)
+        self.stats_store.load()
+        self.startup_warnings.extend(self.stats_store.warnings)
+        self.ship_store = ShipStore(self.paths.ships)
+        self.ship_store.load()
+        self.startup_warnings.extend(self.ship_store.warnings)
+        self._ship_store_error = ""
         self.seed = load_seed()
 
         self.plan: RoutePlan | None = None
@@ -84,19 +145,59 @@ class StratumApp:
         self._last_note = ""
         self._last_fit_reason = ""
 
+        self.services_window: ServicesWindow | None = None
+        self.status_pill: StatusPill | None = None
+        self._service_statuses = default_statuses(
+            database_path=self._database_for_check()
+        )
+        self._service_checking = False
+        self._service_worker: threading.Thread | None = None
+        self.manual_ship: str | None = None
+        self.current_page = "route"
+        self._pages: dict[str, Any] = {}
+        self._page_titles = {
+            "route": "Маршрут",
+            "stats": "Статистика",
+            "training": "Обучение",
+            "settings": "Настройки",
+        }
+
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._cancel = threading.Event()
         self._busy = False
+        #: When the current run started, for the "…, 12 с" counter; and the last
+        #: whole half-second already shown, so the label is not rewritten on
+        #: every 120 ms poll of the queue.
+        self._run_started: float | None = None
+        self._elapsed_shown = -1
+        #: Prefix completions already fetched, keyed by source and prefix.
+        self._suggestion_cache: dict[tuple[str, str, str, str], tuple[str, ...]] = {}
+
+        # Journal state.  The snapshot is kept so the ship window and a theme
+        # rebuild do not re-read a multi-megabyte file, and so a poll that sees
+        # the same file size and mtime can skip parsing entirely.
+        self._journal_snapshot: JournalSnapshot | None = None
+        self._journal_signature: tuple[str, int, float] | None = None
+        self._journal_error = ""
+        self._journal_poll_id: str | None = None
+        #: ``system id -> (confirmed count, body names)`` for the route table.
+        self._journal_confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
 
         self._build()
         self._restore_form()
         self._refresh_report()
+        self._refresh_journal(force=True)
+        self._refresh_stats()
+        self._schedule_journal_poll()
         if self.startup_warnings:
             self.route_tab.set_status(
                 "Настройки прочитаны с замечаниями: "
                 + "; ".join(self.startup_warnings[:2])
             )
+        self._apply_service_statuses(self._service_statuses)
+        if self.settings.source == "api":
+            self.root.after(250, self._start_service_check)
         self.root.after(120, self._drain_queue)
 
     # ------------------------------------------------------------------ #
@@ -105,67 +206,152 @@ class StratumApp:
 
     def _build(self) -> None:
         apply_styles(self.root, self.theme)
-        self.root.title(f"Stratum Hunter {__version__} — поиск Stratum Tectonicas")
+        self.root.title(f"Stratum Hunter {__version__}")
         self.root.geometry("1280x880")
         self.root.minsize(980, 640)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # The live status board is the visual reference: a quiet charcoal
-        # header, a large orange title, a muted subtitle and a thin accent rule
-        # separating the brand from the working area.
-        header = tk.Frame(self.root, background=self.theme.window_bg)
-        header.pack(fill="x", padx=18, pady=(14, 0))
+        # One gradient under the whole window: the page backdrops paint the
+        # gaps inside a page, and this layer keeps the margins around the
+        # header and the scroller from turning into flat black strips.  It is
+        # created first and lowered, so every opaque child paints over it.
+        self._window_backdrop = add_backdrop(self.root, self.theme)
+
+        # The header sits directly on that backdrop: there is no opaque frame
+        # around it, so the glow runs all the way to the window edge.  The
+        # brand sits on the dark diagonal, the status pill on the bright
+        # top-right corner.
+        top = GradientCanvas(
+            self.root, theme=self.theme, height=44, window_aligned=True
+        )
+        top.pack(fill="x", padx=18, pady=(14, 0))
+
+        self._menu_button = RoundedButton(
+            top,
+            text="☰",
+            command=self._open_system_menu,
+            theme=self.theme,
+            width=46,
+            height=40,
+            font=("Segoe UI Symbol", 17),
+            glow=True,
+        )
+        self._menu_button.pack(side="left")
+
+        # The pill is packed before the brand: if the window is narrower than
+        # the title, the title is the one that gets clipped, not the live
+        # indicator.  The extra right margin keeps it clear of the window edge
+        # when the window sits against the edge of a small screen.
+        self.status_pill = StatusPill(
+            top,
+            theme=self.theme,
+            online=False,
+            text="Offline",
+            command=self._on_open_services_window,
+            glow=True,
+            transparent=True,
+        )
+        self.status_pill.pack(side="right", pady=(5, 0), padx=(0, 12))
+
         tk.Label(
-            header,
+            top,
             text=f"STRATUM HUNTER  {__version__}",
             background=self.theme.window_bg,
             foreground=self.theme.accent_fg,
             font=("Segoe UI", 19, "bold"),
             anchor="w",
-        ).pack(fill="x")
-        tk.Label(
-            header,
-            text="поиск Stratum Tectonicas · модульный монолит · гипотезы с процентами",
-            background=self.theme.window_bg,
-            foreground=self.theme.muted_fg,
-            font=("Segoe UI", 10),
-            anchor="w",
-        ).pack(fill="x", pady=(2, 0))
-        tk.Frame(
-            header, height=2, background=self.theme.accent_fg
-        ).pack(fill="x", pady=(10, 0))
+        ).pack(side="left", padx=(12, 0), pady=(2, 0))
 
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=12, pady=(10, 12))
+        self._build_system_menu()
+
+        tk.Frame(
+            self.root, height=2, background=self.theme.accent_fg
+        ).pack(fill="x", padx=18, pady=(10, 0))
+
+        self.page_scroller = PageScroller(
+            self.root, theme=self.theme, background=self.theme.window_bg
+        )
+        self.page_scroller.pack(
+            fill="both", expand=True, padx=12, pady=(10, 12)
+        )
+        self.page_host = self.page_scroller.body
 
         self.route_tab = RouteTab(
-            self.notebook,
+            self.page_host,
             on_calculate=self._on_calculate,
             on_cancel=self._on_cancel,
             on_learn=self._on_learn,
             on_export=self._on_export,
             on_copy_planets=self._on_copy_planets,
             theme=self.theme,
+            on_progress_changed=self._on_route_progress,
+            on_ship_reload=self._on_reload_journal,
+            on_ship_pick=self._on_ship_picked,
+            on_suggest=self._suggest_systems,
+        )
+        self.stats_tab = StatsTab(
+            self.page_host,
+            on_refresh=self._refresh_stats,
+            on_new_session=self._on_new_session,
+            on_credits_changed=self._on_credits_changed,
+            theme=self.theme,
         )
         self.settings_tab = SettingsTab(
-            self.notebook,
+            self.page_host,
             on_browse_database=self._on_browse_database,
             on_import_dump=self._on_import_dump,
             on_open_data_directory=self._on_open_data_directory,
             on_save=self._on_save_settings,
             on_theme_changed=self._on_theme_changed,
+            on_download_database=self._on_download_database,
+            on_cancel_download=self._on_cancel,
+            on_open_services=self._on_open_services_window,
+            on_source_changed=self._on_source_changed,
             data_directory=str(self.paths.directory),
+            theme=self.theme,
         )
         self.training_tab = TrainingTab(
-            self.notebook,
+            self.page_host,
             on_refresh=self._refresh_report,
             on_reset=self._on_reset_model,
             on_open_observations=self._on_open_observations,
             theme=self.theme,
         )
-        self.notebook.add(self.route_tab, text="Маршрут")
-        self.notebook.add(self.settings_tab, text="Настройки")
-        self.notebook.add(self.training_tab, text="Обучение")
+        self._pages = {
+            "route": self.route_tab,
+            "stats": self.stats_tab,
+            "settings": self.settings_tab,
+            "training": self.training_tab,
+        }
+        for page in self._pages.values():
+            page.grid(row=0, column=0, sticky="nsew")
+            page.grid_remove()
+        self.show_page(self.current_page)
+
+    def _build_system_menu(self) -> None:
+        """Build the themed dropdown opened by the command-panel button.
+
+        The dropdown is our own popup, not a ``tk.Menu``: a native menu cannot
+        put a thin frame around a single item, and its edge would be the OS
+        default.  The ship card lives on the route page, so there is no
+        separate "Корабль" page here.
+        """
+        self._sections_menu = SystemMenu(
+            self.root,
+            theme=self.theme,
+            heading="Система",
+            items=(
+                ("Маршрут", lambda: self.show_page("route")),
+                ("Статистика", lambda: self.show_page("stats")),
+                ("Обучение", lambda: self.show_page("training")),
+                ("Настройки", lambda: self.show_page("settings")),
+                (None, None),
+                ("Выход", self._on_close),
+            ),
+        )
+
+    def _open_system_menu(self) -> None:
+        self._sections_menu.toggle(self._menu_button)
 
     def _restore_form(self) -> None:
         self.settings_tab.apply(self.settings)
@@ -176,20 +362,242 @@ class StratumApp:
     def _rebuild_ui(self) -> None:
         """Recreate the window contents after a theme switch."""
         typed = self.route_tab.found_texts()
+        self.services_window = None
         for child in self.root.winfo_children():
             child.destroy()
         self._build()
         self._restore_form()
+        self._update_service_views()
         if typed:
             self.route_tab.restore_found_texts(typed)
         if self.plan is not None and self.results:
             self.route_tab.show_results(
                 self.plan, self.results, self.picks, note=self._last_note
             )
-            self.route_tab.set_probability_caption(self._probability_caption())
-            self.notebook.select(self.route_tab)
+            self.show_page("route")
+        else:
+            self.show_page(self.current_page)
         self._refresh_report()
+        self._refresh_stats()
+        self._refresh_journal(force=True, reapply=True)
+        self._schedule_journal_poll()
         self.route_tab.set_status(f"Тема интерфейса: {self.theme.title}")
+
+    def show_page(self, name: str) -> None:
+        """Raise a page; the route stays the home page but is not special."""
+        page = self._pages.get(name)
+        if page is None:
+            return
+        # Only the visible page is gridded: the page host inside the scroller
+        # takes its height from the content, so a short page must not inherit
+        # the height of the tallest one.
+        for other in self._pages.values():
+            if other is not page:
+                other.grid_remove()
+        page.grid(row=0, column=0, sticky="nsew")
+        page.tkraise()
+        self.current_page = name
+        self.page_scroller.scroll_to_top()
+        if name == "stats":
+            self._refresh_stats()
+
+    # ------------------------------------------------------------------ #
+    # Service availability
+    # ------------------------------------------------------------------ #
+
+    def _service_source(self) -> str:
+        return self.settings.source if self.settings.source in {
+            "api",
+            "database",
+        } else "api"
+
+    def _service_online(self) -> bool:
+        return all_online(self._service_statuses, source=self._service_source())
+
+    def _base_url_for_check(self) -> str:
+        if hasattr(self, "settings_tab"):
+            typed = self.settings_tab.base_url_var.get().strip()
+            if typed:
+                return typed
+        return self.settings.base_url or "https://spansh.co.uk/api"
+
+    def _database_for_check(self) -> Path | None:
+        """The SQLite file the status window should report on.
+
+        A database-mode profile uses the configured file; an API-mode profile
+        may still have a downloaded base lying in the data directory.
+        """
+        if self.settings.source == "database" and self.settings.database:
+            return self.settings.database
+        typed = self.settings.database_path.strip()
+        if typed:
+            return Path(typed)
+        for name in ("spansh.db", "spansh-offline.db"):
+            candidate = self.paths.directory / name
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def _suggest_systems(self, prefix: str) -> list[str]:
+        """Prefix completions for the two system fields, from the active source.
+
+        This runs on a worker thread, so it reads only the saved settings and
+        never touches a Tk variable.  The same disk cache that serves
+        ``find_system`` is reused, which makes repeated prefixes instant.
+        """
+        query = prefix.strip()
+        if len(query) < 2:
+            return []
+        settings = self.settings
+        database = settings.database
+        if settings.source == "database" and database is None:
+            database = self._database_for_check()
+        base_url = (settings.base_url or "").strip() or "https://spansh.co.uk/api"
+        key = (settings.source, str(database or ""), base_url, query.casefold())
+        cached = self._suggestion_cache.get(key)
+        if cached is not None:
+            return list(cached)
+        galaxy: Galaxy | None = None
+        try:
+            if database is None:
+                galaxy = open_galaxy(
+                    database=None,
+                    cache_directory=self.paths.cache,
+                    base_url=base_url,
+                )
+            else:
+                galaxy = open_galaxy(database=database)
+            names = galaxy.suggest_systems(query, limit=8)
+        except Exception:
+            # A suggestion is a convenience: an unreachable API or a broken
+            # base must leave the field usable, not raise into the worker.
+            return []
+        finally:
+            if galaxy is not None:
+                try:
+                    galaxy.close()
+                except Exception:
+                    pass
+        if names:
+            if len(self._suggestion_cache) >= 256:
+                self._suggestion_cache.clear()
+            self._suggestion_cache[key] = tuple(names)
+        return names
+
+    def _refresh_database_status(self) -> None:
+        """Replace only the local-base row, keeping the network results."""
+        others = tuple(
+            item
+            for item in self._service_statuses
+            if item.key != "local_database"
+        )
+        self._service_statuses = others + (
+            check_database(self._database_for_check()),
+        )
+
+    def _on_source_changed(self, source: str) -> None:
+        self.settings.source = "database" if source == "database" else "api"
+        self._refresh_database_status()
+        self._update_service_views()
+        if self.settings.source == "api":
+            self._start_service_check()
+
+    def _on_open_services_window(self) -> None:
+        self._refresh_database_status()
+        window = self.services_window
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+                    window.focus_set()
+                    self._update_service_views()
+                    return
+            except tk.TclError:
+                pass
+        self.services_window = ServicesWindow(
+            self.root,
+            theme=self.theme,
+            statuses=self._service_statuses,
+            online=self._service_online(),
+            source=self._service_source(),
+            on_check=self._start_service_check,
+            on_close=self._on_services_window_closed,
+        )
+        self._update_service_views()
+        if (
+            not any(item.checked for item in self._service_statuses)
+            and not self._service_checking
+        ):
+            self._start_service_check()
+
+    def _on_services_window_closed(self) -> None:
+        self.services_window = None
+
+    def _start_service_check(self) -> None:
+        if self._service_checking:
+            return
+        self._service_checking = True
+        api_url = self._base_url_for_check()
+        downloads_url = SPANSH_DOWNLOADS
+        database_path = self._database_for_check()
+        self._update_service_views()
+
+        def worker() -> None:
+            try:
+                statuses = self._service_checker(
+                    api_url=api_url,
+                    downloads_url=downloads_url,
+                    database_path=database_path,
+                    timeout=6.0,
+                )
+            except Exception as exc:  # defensive: a check must never crash
+                statuses = tuple(
+                    ServiceStatus(
+                        item.key,
+                        item.title,
+                        item.url,
+                        True,
+                        False,
+                        f"{type(exc).__name__}: {exc}",
+                        item.ok_text,
+                        item.bad_text,
+                    )
+                    for item in self._service_statuses
+                )
+            self._post("services", statuses)
+
+        self._service_worker = threading.Thread(target=worker, daemon=True)
+        self._service_worker.start()
+
+    def _apply_service_statuses(
+        self, statuses: tuple[ServiceStatus, ...]
+    ) -> None:
+        self._service_statuses = tuple(statuses)
+        self._service_checking = False
+        self._update_service_views()
+
+    def _update_service_views(self) -> None:
+        online = self._service_online()
+        if self.status_pill is not None:
+            self.status_pill.set_status(
+                online, "Live" if online else "Offline"
+            )
+        window = self.services_window
+        if window is None:
+            return
+        try:
+            if not window.winfo_exists():
+                self.services_window = None
+                return
+            window.set_state(
+                self._service_statuses,
+                online=online,
+                checking=self._service_checking,
+                source=self._service_source(),
+            )
+        except tk.TclError:
+            self.services_window = None
 
     # ------------------------------------------------------------------ #
     # Settings
@@ -221,6 +629,10 @@ class StratumApp:
             return
         self.settings_tab.set_status("Сохранено")
         self.route_tab.set_status("Настройки сохранены")
+        self._refresh_database_status()
+        self._update_service_views()
+        if self.settings.source == "api" and not self._service_checking:
+            self._start_service_check()
         self._refresh_report()
 
     def _on_theme_changed(self, name: str) -> None:
@@ -272,7 +684,9 @@ class StratumApp:
 
     def _on_import_dump(self) -> None:
         if self._busy:
-            messagebox.showinfo("Импорт", "Дождитесь завершения текущего расчёта")
+            messagebox.showinfo(
+                "Импорт", "Дождитесь завершения текущей операции"
+            )
             return
         source = filedialog.askopenfilename(
             title="Дамп Spansh",
@@ -294,8 +708,10 @@ class StratumApp:
         self._start_import(Path(source), Path(target))
 
     def _start_import(self, source: Path, target: Path) -> None:
+        self._cancel.clear()
         self._set_busy(True)
         self.route_tab.set_status(f"Импорт {source.name}...")
+        self.settings_tab.set_status(f"Импорт {source.name}...")
 
         def worker() -> None:
             try:
@@ -303,8 +719,11 @@ class StratumApp:
                     source,
                     target,
                     progress=lambda _read, message: self._post("progress", message),
+                    cancel=self._cancel,
                 )
                 self._post("import_done", (str(target), stats.summary()))
+            except ImportCancelled:
+                self._post("import_cancelled", None)
             except (DumpError, OSError) as exc:
                 self._post("error", f"Импорт не удался: {exc}")
             except Exception as exc:  # pragma: no cover - defensive
@@ -314,6 +733,468 @@ class StratumApp:
 
         self._worker = threading.Thread(target=worker, daemon=True)
         self._worker.start()
+
+    # ------------------------------------------------------------------ #
+    # Optional offline database download
+    # ------------------------------------------------------------------ #
+
+    def _on_download_database(self) -> None:
+        if self._busy:
+            messagebox.showinfo("Офлайн-база", "Дождитесь завершения текущей операции")
+            return
+        url = simpledialog.askstring(
+            "Скачать базу для офлайна",
+            "Адрес дампа Spansh (galaxy.json.gz) или готовой базы SQLite:",
+            initialvalue="https://downloads.spansh.co.uk/galaxy.json.gz",
+            parent=self.root,
+        )
+        if not url:
+            return
+        target = filedialog.asksaveasfilename(
+            title="Куда сохранить локальную базу",
+            defaultextension=".db",
+            filetypes=[("SQLite", "*.db"), ("Все файлы", "*.*")],
+            initialfile="spansh-offline.db",
+            initialdir=str(self.paths.directory),
+        )
+        if not target:
+            return
+        self._start_download(url.strip(), Path(target))
+
+    def _start_download(self, url: str, target: Path) -> None:
+        self._cancel.clear()
+        self._set_busy(True, downloading=True)
+        self.settings_tab.set_download_progress("Подключение к серверу...")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        suffix = Path(urlparse(url).path).suffix.casefold()
+        direct_database = suffix in {".db", ".sqlite", ".sqlite3"}
+        dump_path = (
+            target
+            if direct_database
+            else target.with_name("spansh-dump" + (suffix or ".json.gz"))
+        )
+
+        def worker() -> None:
+            try:
+                downloaded = download(
+                    url,
+                    dump_path,
+                    progress=lambda _read, _total, message: self._post(
+                        "download_progress", message
+                    ),
+                    cancel=self._cancel,
+                )
+                if direct_database:
+                    summary = "Готовая база SQLite скачана"
+                else:
+                    self._post(
+                        "download_progress",
+                        f"{downloaded.name} скачан. Собираю базу...",
+                    )
+                    stats = import_dump(
+                        downloaded,
+                        target,
+                        progress=lambda _read, message: self._post(
+                            "download_progress", message
+                        ),
+                        cancel=self._cancel,
+                    )
+                    summary = stats.summary()
+                self._post("import_done", (str(target), summary))
+            except DownloadCancelled:
+                self._post("download_cancelled", None)
+            except ImportCancelled:
+                self._post("download_cancelled", None)
+            except (DownloadError, DumpError, OSError) as exc:
+                self._post("download_error", str(exc))
+            except Exception as exc:  # pragma: no cover - defensive
+                self._post(
+                    "download_error",
+                    f"{type(exc).__name__}: {exc}",
+                )
+            finally:
+                self._post("finished", None)
+
+        self._worker = threading.Thread(target=worker, daemon=True)
+        self._worker.start()
+
+    def _on_new_session(self) -> None:
+        self.stats_store.start_session()
+        try:
+            self.stats_store.save()
+        except OSError as exc:
+            self.stats_tab.set_status(f"Статистика не сохранена: {exc}")
+            return
+        self._refresh_stats()
+        self.stats_tab.set_status("Новая сессия начата")
+
+    def _on_credits_changed(self, value: int) -> None:
+        self.stats_store.set_credits_per_stratum(value)
+        try:
+            self.stats_store.save()
+        except OSError as exc:
+            self.stats_tab.set_status(f"Статистика не сохранена: {exc}")
+            return
+        self._refresh_stats()
+
+    def _refresh_stats(self) -> None:
+        if not hasattr(self, "stats_tab"):
+            return
+        try:
+            observations = self.observations.load()
+            snapshot = self.stats_store.snapshot(observations)
+        except (OSError, ValueError) as exc:
+            self.stats_tab.set_status(f"Статистика не прочитана: {exc}")
+            return
+        self.stats_tab.set_snapshot(snapshot)
+
+    # ------------------------------------------------------------------ #
+    # Journal polling
+    # ------------------------------------------------------------------ #
+
+    def _journal_file_signature(self) -> tuple[str, int, float] | None:
+        """Cheap check before parsing: the newest journal's path, size and time."""
+        try:
+            path = latest_journal_file(default_journal_directory())
+            if path is None:
+                return None
+            stat = path.stat()
+        except OSError:
+            return None
+        return (str(path), int(stat.st_size), float(stat.st_mtime))
+
+    def _schedule_journal_poll(self) -> None:
+        if self._journal_poll_id is not None:
+            try:
+                self.root.after_cancel(self._journal_poll_id)
+            except tk.TclError:
+                pass
+            self._journal_poll_id = None
+        try:
+            self._journal_poll_id = self.root.after(
+                JOURNAL_POLL_MS, self._poll_journal
+            )
+        except tk.TclError:
+            # The window is closing; no next poll is needed.
+            self._journal_poll_id = None
+
+    def _poll_journal(self) -> None:
+        self._journal_poll_id = None
+        try:
+            self._refresh_journal()
+        except Exception as exc:  # pragma: no cover - defensive UI timer
+            self._journal_error = (
+                f"Журнал не прочитан: {type(exc).__name__}: {exc}"
+            )
+            self.route_tab.set_journal_status(self._journal_error)
+        try:
+            alive = bool(self.root.winfo_exists())
+        except tk.TclError:
+            alive = False
+        if alive:
+            self._schedule_journal_poll()
+
+    def _refresh_journal(
+        self, *, force: bool = False, reapply: bool = False
+    ) -> JournalSnapshot | None:
+        """Read the newest journal only when its file changed.
+
+        ``force`` is for the reload button and for a theme rebuild.  ``reapply``
+        pushes the cached confirmations into the freshly built route table
+        without re-reading the file.
+        """
+        signature = self._journal_file_signature()
+        if not force and signature == self._journal_signature:
+            if reapply and self._journal_snapshot is not None:
+                self._apply_journal(self._journal_snapshot, reapply=True)
+            return self._journal_snapshot
+
+        try:
+            snapshot = read_snapshot()
+            error = ""
+        except OSError as exc:
+            snapshot = None
+            error = f"Журнал не прочитан: {exc}"
+
+        changed = snapshot != self._journal_snapshot
+        self._journal_snapshot = snapshot
+        self._journal_error = error
+        if snapshot is None:
+            self._journal_signature = signature
+            if changed or force:
+                self.route_tab.set_journal_status(
+                    error or "Журнал: не найден — отметки вводятся вручную"
+                )
+                self._refresh_ship_panel()
+            return None
+
+        self._journal_signature = (
+            snapshot.journal_file,
+            snapshot.journal_size,
+            snapshot.journal_mtime,
+        )
+        self._remember_journal_ship(snapshot.ship)
+        self._apply_journal(snapshot, reapply=reapply or force)
+        if changed or force:
+            self._refresh_ship_panel()
+        return snapshot
+
+    def _apply_journal(
+        self, snapshot: JournalSnapshot, *, reapply: bool = False
+    ) -> None:
+        """Move the marker, count confirmations and write the training labels."""
+        if snapshot.system:
+            self.route_tab.follow_system(
+                snapshot.system, snapshot.system_id64
+            )
+
+        bodies: dict[int, set[str]] = {}
+        names: dict[int, dict[str, str]] = {}
+        new_confirmations = 0
+        for scan in snapshot.organic_targets:
+            confirmation = Confirmation(
+                key=scan.key,
+                system_id64=scan.system_id64,
+                system_name=scan.system_name,
+                observed_at=scan.timestamp,
+            )
+            if self.stats_store.confirm(confirmation):
+                new_confirmations += 1
+            key = confirmation.system_key
+            marker = (
+                scan.body_name.casefold()
+                if scan.body_name
+                else f"#{scan.body_id}"
+            )
+            bodies.setdefault(key, set()).add(marker)
+            if scan.body_name:
+                names.setdefault(key, {})[
+                    scan.body_name.casefold()
+                ] = scan.body_name
+
+        route_confirmations = {
+            key: (
+                len(markers),
+                tuple(names.get(key, {}).values()),
+            )
+            for key, markers in bodies.items()
+        }
+        if reapply or route_confirmations != self._journal_confirmations:
+            self._journal_confirmations = route_confirmations
+            self.route_tab.set_confirmations(route_confirmations)
+
+        if new_confirmations:
+            try:
+                self.stats_store.save()
+            except OSError as exc:
+                if hasattr(self, "stats_tab"):
+                    self.stats_tab.set_status(
+                        f"Статистика не сохранена: {exc}"
+                    )
+            self._refresh_stats()
+
+        self._record_journal_observations(snapshot)
+        self.route_tab.set_journal_status(self._journal_status(snapshot))
+
+    def _journal_status(self, snapshot: JournalSnapshot) -> str:
+        parts = [f"Журнал: {snapshot.system or 'система не определена'}"]
+        targets = snapshot.organic_targets
+        if not targets:
+            parts.append("подтверждённых находок нет")
+            return " · ".join(parts)
+        systems = {
+            scan.system_name or str(scan.system_id64) for scan in targets
+        }
+        parts.append(
+            f"Stratum Tectonicas: {len(targets)} в {len(systems)} сист."
+        )
+        return " · ".join(parts)
+
+    def _matching_result(
+        self, system_id64: int, system_name: str
+    ) -> SystemCandidates | None:
+        folded = system_name.strip().casefold()
+        for system in self.results:
+            if system_id64 and system.system.id64 == system_id64:
+                return system
+            if (
+                not system_id64
+                and folded
+                and system.system.name.strip().casefold() == folded
+            ):
+                return system
+        return None
+
+    def _record_journal_observations(
+        self, snapshot: JournalSnapshot
+    ) -> None:
+        """Exact journal labels become training observations.
+
+        A find is written once: a repeated poll with the same names and count is
+        a no-op.  The route body list is attached when the system is on screen,
+        so the journal body name can be matched to its features.  An unmatched
+        name is filtered out later by :func:`observation_training_rows` instead
+        of guessing a different body.
+        """
+        groups: dict[str, _JournalGroup] = {}
+        for scan in snapshot.organic_targets:
+            key = (
+                str(scan.system_id64)
+                if scan.system_id64
+                else scan.system_name.strip().casefold()
+            )
+            if not key:
+                continue
+            group = groups.setdefault(
+                key,
+                _JournalGroup(
+                    system_id64=scan.system_id64,
+                    system_name=scan.system_name,
+                ),
+            )
+            marker = (
+                scan.body_name.casefold()
+                if scan.body_name
+                else f"#{scan.body_id}"
+            )
+            group.markers.add(marker)
+            if scan.body_name:
+                group.names[scan.body_name.casefold()] = scan.body_name
+            if scan.timestamp > group.observed_at:
+                group.observed_at = scan.timestamp
+        if not groups:
+            return
+
+        try:
+            observations = self.observations.load()
+        except OSError as exc:
+            self.route_tab.set_journal_status(
+                f"Журнал: находки не прочитаны из обучения ({exc})"
+            )
+            return
+        existing = {observation_key(item): item for item in observations}
+        added: list[SystemObservation] = []
+        for group in groups.values():
+            matched = self._matching_result(
+                group.system_id64, group.system_name
+            )
+            confirmed = tuple(group.names.values())
+            observation = SystemObservation(
+                system_id64=(
+                    group.system_id64
+                    or (matched.system.id64 if matched else 0)
+                ),
+                system_name=(
+                    group.system_name
+                    or (matched.system.name if matched else "")
+                ),
+                found=len(group.markers),
+                bodies=(
+                    [scored.body for scored in matched.bodies]
+                    if matched
+                    else []
+                ),
+                probabilities=(
+                    [scored.probability for scored in matched.bodies]
+                    if matched
+                    else []
+                ),
+                observed_at=group.observed_at,
+                scorer_kind="journal",
+                confirmed_bodies=list(confirmed),
+            )
+            current = existing.get(observation_key(observation))
+            if current is not None:
+                current_names = {
+                    name.casefold() for name in current.confirmed_bodies
+                }
+                new_names = {name.casefold() for name in confirmed}
+                if (
+                    new_names <= current_names
+                    and current.found >= observation.found
+                ):
+                    continue
+            added.append(observation)
+        if not added:
+            return
+
+        try:
+            self.observations.replace(
+                merge_observations(observations, added)
+            )
+        except OSError as exc:
+            self.route_tab.set_journal_status(
+                f"Журнал: находки не записаны в обучение ({exc})"
+            )
+            return
+        self._refresh_report()
+        self._refresh_stats()
+
+    # ------------------------------------------------------------------ #
+    # Ship card
+    # ------------------------------------------------------------------ #
+
+    def _on_ship_picked(self, key: str) -> None:
+        self.manual_ship = key
+        self._refresh_ship_panel()
+
+    def _on_reload_journal(self) -> None:
+        self.manual_ship = None
+        self._refresh_journal(force=True)
+        self._refresh_ship_panel()
+
+    def _on_route_progress(self, _name: str, _leg_ly: float | None) -> None:
+        self._refresh_ship_panel()
+
+    def _remember_journal_ship(self, identifier: str) -> None:
+        """Add a hull seen in the journal to the roster and the manual list."""
+        if not identifier:
+            return
+        before = len(self.ship_store.warnings)
+        result = self.ship_store.remember(identifier)
+        if result is None:
+            return
+        _profile, created = result
+        if created:
+            self.route_tab.ship_panel.refresh_choices()
+        warnings = self.ship_store.warnings
+        if len(warnings) > before:
+            self._ship_store_error = warnings[-1]
+
+    def _refresh_ship_panel(self) -> None:
+        """Refresh the ship card that shares the route page."""
+        self.route_tab.set_ship_context(self._ship_context())
+
+    def _ship_context(self) -> ShipContext:
+        note = self._journal_error or self._ship_store_error
+        snapshot = self._journal_snapshot
+        if self.manual_ship is not None:
+            profile = ship_profile(self.manual_ship)
+            source = "Корабль выбран вручную"
+        elif snapshot is not None and snapshot.ship:
+            profile = ship_profile(snapshot.ship)
+            source = "Из журнала Elite Dangerous"
+        else:
+            profile = ship_profile(None)
+            source = "Журнал не найден — выберите корабль вручную"
+        jump_range = self.settings.jump_range
+        if snapshot is not None and snapshot.max_jump_range is not None:
+            jump_range = snapshot.max_jump_range
+        system = self.route_tab.current_system_name()
+        if snapshot is not None and snapshot.system:
+            system = snapshot.system
+        return ShipContext(
+            profile=profile,
+            custom_name=snapshot.ship_name if snapshot is not None else "",
+            system=system,
+            jump_range=jump_range,
+            fuel=snapshot.fuel if snapshot is not None else None,
+            fuel_capacity=(
+                snapshot.fuel_capacity if snapshot is not None else None
+            ),
+            next_leg_ly=self.route_tab.next_leg_ly(),
+            source=source if not note else note,
+        )
 
     # ------------------------------------------------------------------ #
     # Calculation
@@ -362,7 +1243,9 @@ class StratumApp:
 
         self._cancel.clear()
         self._set_busy(True)
-        self.route_tab.set_status("Соединение с источником данных...")
+        self._run_started = time.monotonic()
+        self._elapsed_shown = -1
+        self.route_tab.set_progress(None, "Соединение с источником данных…")
         self.plan = None
         self.results = []
         self.picks = []
@@ -375,6 +1258,66 @@ class StratumApp:
             daemon=True,
         )
         self._worker.start()
+
+    def _build_plan(
+        self,
+        galaxy: Galaxy,
+        settings: Settings,
+        start: SystemRef,
+        end: SystemRef,
+        jump: float,
+    ) -> tuple[RoutePlan, list[RouteWaypoint] | None]:
+        """The route to fly: Spansh's neutron plot, or a plain march.
+
+        The plotter is the difference between 75 jumps and 170: it routes through
+        neutron stars and white dwarfs, where a charged FSD covers three to four
+        times the ship's range, and it answers in one request.  It is still a
+        remote service, so any failure falls back to the march, which asks the
+        galaxy itself.
+        """
+        plotter = getattr(galaxy, "plot_route", None)
+        if callable(plotter):
+            self._post(
+                "progress",
+                (None, "Spansh строит маршрут по нейтронным звёздам…"),
+            )
+            try:
+                waypoints = plotter(start.name, end.name, jump, cancel=self._cancel)
+            except GalaxyError as exc:
+                self._post(
+                    "progress",
+                    (None, f"Маршрутизатор недоступен ({exc}), строю обычный маршрут"),
+                )
+                waypoints = None
+            if waypoints:
+                return (
+                    plan_from_waypoints(
+                        galaxy,
+                        waypoints,
+                        corridor=settings.corridor,
+                        progress=self._progress,
+                        cancel=self._cancel,
+                    ),
+                    list(waypoints),
+                )
+            if self._cancel.is_set():
+                raise PlanCancelled("Расчёт отменён")
+        self._post(
+            "progress",
+            (None, f"{start.name} → {end.name}: строю маршрут по {jump:g} св. лет"),
+        )
+        return (
+            plan_route(
+                galaxy,
+                start,
+                end,
+                jump,
+                corridor=settings.corridor,
+                progress=self._progress,
+                cancel=self._cancel,
+            ),
+            None,
+        )
 
     def _calculate_worker(
         self,
@@ -391,7 +1334,7 @@ class StratumApp:
                 cache_directory=self.paths.cache,
                 base_url=settings.base_url,
             )
-            self._post("progress", f"Источник: {galaxy.describe()}")
+            self._post("progress", (None, f"Источник: {galaxy.describe()}"))
             start = galaxy.find_system(start_name)
             if start is None:
                 raise PlannerError(f"Система «{start_name}» не найдена")
@@ -408,22 +1351,20 @@ class StratumApp:
             # A fuzzy match is fine, but the commander must know the route was
             # built to a different system than the one typed.
             ensure_target_beyond_bubble(end)
+            plan, waypoints = self._build_plan(
+                galaxy, settings, start, end, jump
+            )
+            neutron_note = ""
+            if waypoints:
+                neutron = sum(1 for item in waypoints if item.neutron_star)
+                neutron_note = f", точек подкачки FSD: {neutron}"
             self._post(
                 "progress",
-                f"{start.name} → {end.name}: строю маршрут по {jump:g} св. лет",
-            )
-            plan = plan_route(
-                galaxy,
-                start,
-                end,
-                jump,
-                corridor=settings.corridor,
-                progress=self._progress,
-                cancel=self._cancel,
-            )
-            self._post(
-                "progress",
-                f"Маршрут: {plan.total_jumps} прыжков, {len(plan.systems)} систем в коридоре",
+                (
+                    None,
+                    f"Маршрут: {plan.total_jumps} прыжков, "
+                    f"{len(plan.systems)} систем в коридоре{neutron_note}",
+                ),
             )
             results, notes = collect_candidates(
                 galaxy,
@@ -459,13 +1400,14 @@ class StratumApp:
             self._post("finished", None)
 
     def _progress(self, done: int, total: int, message: str) -> None:
-        suffix = f" ({done}/{total})" if total else ""
-        self._post("progress", f"{message}{suffix}")
+        fraction = (done / total) if total > 0 else None
+        self._post("progress", (fraction, message))
 
     def _on_cancel(self) -> None:
         if self._busy:
             self._cancel.set()
             self.route_tab.set_status("Останавливаюсь...")
+            self.settings_tab.set_status("Останавливаюсь...")
 
     # ------------------------------------------------------------------ #
     # Learning
@@ -497,6 +1439,9 @@ class StratumApp:
         kind = "learned" if isinstance(self.scorer, LogisticScorer) else "prior"
         reported: list[SystemObservation] = []
         for system, count in entries:
+            confirmed = self._journal_confirmations.get(
+                system.system.id64, (0, ())
+            )[1]
             reported.append(
                 SystemObservation(
                     system_id64=system.system.id64,
@@ -505,6 +1450,7 @@ class StratumApp:
                     bodies=[scored.body for scored in system.bodies],
                     probabilities=[scored.probability for scored in system.bodies],
                     scorer_kind=kind,
+                    confirmed_bodies=list(confirmed),
                 )
             )
 
@@ -515,6 +1461,13 @@ class StratumApp:
         except OSError as exc:
             messagebox.showerror("Донастроить", f"Не удалось записать журнал: {exc}")
             return
+        # Session statistics are a separate file: a failure here must not lose
+        # the observation that was just written.
+        try:
+            self.stats_store.record_report(reported)
+            self.stats_store.save()
+        except OSError as exc:
+            self.startup_warnings.append(f"статистика не сохранена: {exc}")
 
         rows, used = build_training_rows(self.seed, merged)
         result = refit(self.model_store, rows)
@@ -555,6 +1508,7 @@ class StratumApp:
                 "модель включится, когда данных хватит.",
             )
         self._refresh_report()
+        self._refresh_stats()
 
     def _rescore(self) -> None:
         """Apply the current scorer to the results already on screen."""
@@ -571,7 +1525,6 @@ class StratumApp:
         self.results.sort(key=lambda item: -item.system_probability)
         self.picks = top_planets(self.results, limit=10)
         self.route_tab.rescore(self.results, self.picks)
-        self.route_tab.set_probability_caption(self._probability_caption())
 
     def _on_reset_model(self) -> None:
         if self._busy:
@@ -663,7 +1616,6 @@ class StratumApp:
             ]
         )
         self.training_tab.set_report(report(self.scorer, extra="\n".join(extra)))
-        self.route_tab.set_probability_caption(self._probability_caption())
 
     # ------------------------------------------------------------------ #
     # Export
@@ -778,13 +1730,33 @@ class StratumApp:
             except queue.Empty:
                 break
             if kind == "progress":
-                self.route_tab.set_status(str(payload))
+                # Import reports a bare string (its own progress bar lives on
+                # the settings tab); the route worker reports (fraction, text).
+                if isinstance(payload, tuple):
+                    fraction, message = payload
+                    self.route_tab.set_progress(fraction, str(message))
+                else:
+                    self.route_tab.set_status(str(payload))
+            elif kind == "services":
+                self._apply_service_statuses(payload)
+            elif kind == "download_progress":
+                self.settings_tab.set_download_progress(str(payload))
             elif kind == "results":
                 plan, results, picks, note = payload
                 self._show_results(plan, results, picks, note)
             elif kind == "cancelled":
                 self._set_busy(False)
                 self.route_tab.clear_results("Расчёт отменён — таблица очищена")
+            elif kind == "import_cancelled":
+                self._set_busy(False)
+                self.settings_tab.set_status("Импорт отменён, база не изменена")
+            elif kind == "download_cancelled":
+                self._set_busy(False)
+                self.settings_tab.set_status("Загрузка отменена, частичный файл удалён")
+            elif kind == "download_error":
+                self._set_busy(False)
+                self.settings_tab.set_status(f"Офлайн-база не скачана: {payload}")
+                messagebox.showerror("Офлайн-база", str(payload))
             elif kind == "import_done":
                 path, summary = payload
                 self._after_import(path, summary)
@@ -796,7 +1768,18 @@ class StratumApp:
                 messagebox.showerror("Ошибка", str(payload))
             elif kind == "finished":
                 self._set_busy(False)
+        self._tick_elapsed()
         self.root.after(120, self._drain_queue)
+
+    def _tick_elapsed(self) -> None:
+        """Keep the seconds moving while a stage has no estimate yet."""
+        if not self._busy or self._run_started is None:
+            return
+        half = int((time.monotonic() - self._run_started) * 2)
+        if half == self._elapsed_shown:
+            return
+        self._elapsed_shown = half
+        self.route_tab.set_progress_elapsed(half / 2)
 
     def _show_results(
         self,
@@ -824,9 +1807,12 @@ class StratumApp:
             status += " " + " ".join(plan.notes[:2])
         self._last_note = status
         self.route_tab.show_results(plan, results, picks, note=status)
-        self.route_tab.set_probability_caption(self._probability_caption())
+        if self._journal_snapshot is not None:
+            # The new route has fresh body lists; attach them to journal finds
+            # that were recorded while the table was still empty.
+            self._apply_journal(self._journal_snapshot)
         if results:
-            self.notebook.select(self.route_tab)
+            self.show_page("route")
             self.route_tab.systems_table.focus_first_entry()
 
     def _after_import(self, path: str, summary: str) -> None:
@@ -834,15 +1820,19 @@ class StratumApp:
         self.settings_tab.source_var.set("database")
         self.settings_tab._sync_state()
         self._on_save_settings()
+        self.settings_tab.set_status(f"База готова: {summary}")
         self.route_tab.set_status(f"База собрана: {summary}")
         messagebox.showinfo(
             "База готова",
             f"{summary}\n\nИсточник переключён на локальную базу:\n{path}",
         )
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, *, downloading: bool = False) -> None:
         self._busy = busy
+        if not busy:
+            self._run_started = None
         self.route_tab.set_busy(busy)
+        self.settings_tab.set_busy(busy, downloading=downloading)
 
     def _on_close(self) -> None:
         try:
@@ -850,6 +1840,12 @@ class StratumApp:
             self.settings_store.save(self.settings)
         except Exception:
             pass
+        if self._journal_poll_id is not None:
+            try:
+                self.root.after_cancel(self._journal_poll_id)
+            except tk.TclError:
+                pass
+            self._journal_poll_id = None
         self._cancel.set()
         self.root.destroy()
 

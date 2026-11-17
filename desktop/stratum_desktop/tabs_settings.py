@@ -7,7 +7,8 @@ from tkinter import ttk
 from typing import Callable
 
 from .settings import Settings
-from .theme import THEMES
+from .theme import THEMES, Theme, get_theme
+from .widgets import Card, add_backdrop
 
 SOURCE_API = "api"
 SOURCE_DATABASE = "database"
@@ -23,11 +24,27 @@ class SettingsTab(ttk.Frame):
         on_open_data_directory: Callable[[], None],
         on_save: Callable[[], None],
         on_theme_changed: Callable[[str], None] | None = None,
+        on_download_database: Callable[[], None] | None = None,
+        on_cancel_download: Callable[[], None] | None = None,
+        on_open_services: Callable[[], None] | None = None,
+        on_source_changed: Callable[[str], None] | None = None,
         data_directory: str,
+        theme: Theme | None = None,
     ) -> None:
-        super().__init__(master, padding=14)
+        super().__init__(master, padding=10)
+        self.theme = theme or get_theme(Settings().theme)
         self._on_save = on_save
+        self._on_browse_database = on_browse_database
+        self._on_import_dump = on_import_dump
+        self._on_open_data_directory = on_open_data_directory
         self._on_theme_changed = on_theme_changed
+        self._on_download_database = on_download_database
+        self._on_cancel_download = on_cancel_download
+        self._on_open_services = on_open_services
+        self._on_source_changed = on_source_changed
+        self._data_directory = data_directory
+        self._busy = False
+        self._downloading = False
         self.source_var = tk.StringVar(value=SOURCE_API)
         self.database_var = tk.StringVar()
         self.corridor_var = tk.StringVar(value="0")
@@ -36,123 +53,216 @@ class SettingsTab(ttk.Frame):
         self.min_probability_var = tk.StringVar(value="0")
         self.theme_var = tk.StringVar(value=Settings().theme)
         self.status_var = tk.StringVar(value="")
+        self.database_var.trace_add("write", lambda *_args: self._sync_state())
 
-        self.columnconfigure(1, weight=1)
+        self._build()
+        self._sync_state()
+        add_backdrop(self, self.theme)
+
+    # ------------------------------------------------------------------ #
+    # Construction
+    # ------------------------------------------------------------------ #
+
+    def _build(self) -> None:
+        """Lay the settings out as cards, the same grammar as the route page."""
+        self.columnconfigure(0, weight=1, uniform="settings-column")
+        self.columnconfigure(1, weight=1, uniform="settings-column")
+
+        source_card = Card(
+            self,
+            title="Источник данных",
+            note=(
+                "Spansh API отвечает сразу, локальная база работает без сети. "
+                "Дамп Spansh собирается в SQLite и переживает пропажу интернета."
+            ),
+            theme=self.theme,
+        )
+        source_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        source = source_card.body
+        source.columnconfigure(1, weight=1)
 
         row = 0
-        ttk.Label(self, text="Источник данных", style="Section.TLabel").grid(
-            row=row, column=0, columnspan=3, sticky="w"
-        )
-        row += 1
         ttk.Radiobutton(
-            self,
+            source,
             text="Spansh API (по умолчанию, интернет нужен)",
             variable=self.source_var,
             value=SOURCE_API,
-            command=self._sync_state,
-        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            command=self._source_selected,
+            style="Card.TRadiobutton",
+        ).grid(row=row, column=0, columnspan=3, sticky="w")
         row += 1
         ttk.Radiobutton(
-            self,
+            source,
             text="Локальная база SQLite (скачанный дамп Spansh)",
             variable=self.source_var,
             value=SOURCE_DATABASE,
-            command=self._sync_state,
+            command=self._source_selected,
+            style="Card.TRadiobutton",
         ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(4, 0))
         row += 1
-        ttk.Label(self, text="Файл базы").grid(
-            row=row, column=0, sticky="w", pady=(8, 0)
+        # The path field starts at the left edge of the card, the way the
+        # radios above it do, and its caption goes on the line below: a label
+        # in the first column used to squeeze the field into the middle.
+        self._database_entry = ttk.Entry(
+            source,
+            textvariable=self.database_var,
+            style="Card.TEntry",
+            width=52,
         )
-        self._database_entry = ttk.Entry(self, textvariable=self.database_var)
-        self._database_entry.grid(
-            row=row, column=1, sticky="ew", padx=(8, 4), pady=(8, 0)
-        )
+        self._database_entry.grid(row=row, column=0, sticky="w", pady=(8, 0))
         self._database_button = ttk.Button(
-            self, text="Обзор...", command=on_browse_database
+            source, text="Обзор...", command=self._on_browse_database
         )
-        self._database_button.grid(row=row, column=2, pady=(8, 0))
+        self._database_button.grid(
+            row=row, column=1, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+        row += 1
+        ttk.Label(source, text="Файл базы", style="CardHint.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(4, 0)
+        )
         row += 1
         ttk.Button(
-            self,
+            source,
             text="Собрать базу из дампа Spansh...",
-            command=on_import_dump,
+            command=self._on_import_dump,
         ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
         row += 1
         ttk.Label(
-            self,
+            source,
             text=(
                 "Дамп: galaxy.json.gz / systems.json.gz из Spansh. "
                 "Импорт потоковый, файл базы создаётся заново."
             ),
-            style="Hint.TLabel",
+            style="CardHint.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        row += 1
+        offline = ttk.Frame(source, style="Card.TFrame")
+        offline.grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self._download_button = ttk.Button(
+            offline,
+            text="Скачать базу для офлайна...",
+            command=self._download_clicked,
+        )
+        self._download_button.grid(row=0, column=0)
+        self._cancel_download_button = ttk.Button(
+            offline,
+            text="Отменить загрузку",
+            command=self._cancel_download,
+            state="disabled",
+        )
+        self._cancel_download_button.grid(row=0, column=1, padx=(8, 0))
+        row += 1
+        ttk.Label(
+            source,
+            text=(
+                "Необязательно: скачать дамп по указанному адресу и сразу "
+                "собрать локальную базу. Нужно, если интернет пропадает в "
+                "полёте; загрузку можно отменить, частичный файл удаляется."
+            ),
+            style="CardHint.TLabel",
+            wraplength=420,
+            justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        row += 1
-        ttk.Separator(self).grid(
-            row=row, column=0, columnspan=3, sticky="ew", pady=(16, 10)
-        )
-        row += 1
-        ttk.Label(self, text="Поиск", style="Section.TLabel").grid(
-            row=row, column=0, columnspan=3, sticky="w"
-        )
-        row += 1
-        ttk.Label(self, text="Ширина коридора, св. лет").grid(
-            row=row, column=0, sticky="w", pady=(6, 0)
-        )
-        ttk.Entry(self, textvariable=self.corridor_var, width=10).grid(
-            row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0)
-        )
-        ttk.Label(
-            self, text="0 — взять равной дистанции прыжка", style="Hint.TLabel"
-        ).grid(row=row, column=2, sticky="w", pady=(6, 0))
-        row += 1
-        ttk.Label(self, text="Максимум систем в расчёте").grid(
-            row=row, column=0, sticky="w", pady=(6, 0)
-        )
-        ttk.Entry(self, textvariable=self.max_systems_var, width=10).grid(
-            row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0)
-        )
-        ttk.Label(
+        search_card = Card(
             self,
-            text="Больше систем — дольше расчёт; на API особенно",
-            style="Hint.TLabel",
-        ).grid(row=row, column=2, sticky="w", pady=(6, 0))
-        row += 1
-        ttk.Label(self, text="Минимальная вероятность").grid(
-            row=row, column=0, sticky="w", pady=(6, 0)
-        )
-        ttk.Entry(self, textvariable=self.min_probability_var, width=10).grid(
-            row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0)
-        )
-        ttk.Label(
-            self,
-            text=(
-                "Планеты ниже этого порога в таблицы не попадают; "
-                "0 — показывать все, 0.5 — только половину и выше"
+            title="Поиск",
+            note=(
+                "Коридор, потолок систем и порог вероятности. "
+                "Значения применяются после сохранения."
             ),
-            style="Hint.TLabel",
-            wraplength=560,
-            justify="left",
-        ).grid(row=row, column=2, sticky="w", pady=(6, 0))
+            theme=self.theme,
+        )
+        search_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        search = search_card.body
+        search.columnconfigure(1, weight=1)
+
+        row = 0
+        ttk.Label(search, text="Ширина коридора, св. лет", style="Card.TLabel").grid(
+            row=row, column=0, sticky="w"
+        )
+        ttk.Entry(
+            search,
+            textvariable=self.corridor_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=row, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(
+            search,
+            text="0 — взять равной дистанции прыжка",
+            style="CardHint.TLabel",
+        ).grid(row=row, column=2, sticky="w", padx=(10, 0))
         row += 1
-        ttk.Label(self, text="Адрес API").grid(
+        ttk.Label(search, text="Максимум систем в расчёте", style="Card.TLabel").grid(
             row=row, column=0, sticky="w", pady=(6, 0)
         )
-        ttk.Entry(self, textvariable=self.base_url_var).grid(
+        ttk.Entry(
+            search,
+            textvariable=self.max_systems_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            search,
+            text="Больше систем — дольше расчёт; на API особенно",
+            style="CardHint.TLabel",
+        ).grid(row=row, column=2, sticky="w", padx=(10, 0), pady=(6, 0))
+        row += 1
+        ttk.Label(search, text="Минимальная вероятность", style="Card.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0)
+        )
+        ttk.Entry(
+            search,
+            textvariable=self.min_probability_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            search,
+            text="0 — все планеты, 0.5 — только половина и выше",
+            style="CardHint.TLabel",
+            wraplength=230,
+            justify="left",
+        ).grid(row=row, column=2, sticky="w", padx=(10, 0), pady=(6, 0))
+        row += 1
+        ttk.Label(search, text="Адрес API", style="Card.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0)
+        )
+        ttk.Entry(
+            search,
+            textvariable=self.base_url_var,
+            style="Card.TEntry",
+        ).grid(
             row=row, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=(6, 0)
         )
+        row += 1
+        checks = ttk.Frame(search, style="Card.TFrame")
+        checks.grid(row=row, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        ttk.Button(
+            checks,
+            text="Статусы сервисов...",
+            command=self._open_services,
+        ).grid(row=0, column=0)
+        ttk.Label(
+            checks,
+            text="Индикатор Live/Offline — в шапке окна.",
+            style="CardHint.TLabel",
+        ).grid(row=0, column=1, padx=(10, 0))
 
-        row += 1
-        ttk.Separator(self).grid(
-            row=row, column=0, columnspan=3, sticky="ew", pady=(16, 10)
+        interface_card = Card(
+            self,
+            title="Интерфейс",
+            note="Тема применяется сразу, окно перерисовывается целиком.",
+            theme=self.theme,
         )
-        row += 1
-        ttk.Label(self, text="Интерфейс", style="Section.TLabel").grid(
-            row=row, column=0, columnspan=3, sticky="w"
+        interface_card.grid(
+            row=1, column=0, sticky="nsew", padx=(0, 6), pady=(10, 0)
         )
-        row += 1
-        theme_row = ttk.Frame(self)
-        theme_row.grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        interface = interface_card.body
+        theme_row = ttk.Frame(interface, style="Card.TFrame")
+        theme_row.grid(row=0, column=0, sticky="w")
         for index, theme in enumerate(THEMES.values()):
             ttk.Radiobutton(
                 theme_row,
@@ -160,47 +270,59 @@ class SettingsTab(ttk.Frame):
                 variable=self.theme_var,
                 value=theme.name,
                 command=self._theme_selected,
+                style="Card.TRadiobutton",
             ).grid(row=0, column=index, sticky="w", padx=(0, 18))
-        row += 1
         ttk.Label(
-            self,
+            interface,
             text=(
-                "Тёмная тема — тёплый уголь, кремовый текст и оранжевые "
-                "акценты, как на live-дашборде. Тема применяется сразу, "
-                "окно перерисовывается целиком."
+                "Тёмная тема — почти чёрное полотно с синим свечением в углах, "
+                "ярко-зелёные заголовки и обводки."
             ),
-            style="Hint.TLabel",
-            wraplength=760,
+            style="CardHint.TLabel",
+            wraplength=420,
             justify="left",
-        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
 
-        row += 1
-        ttk.Separator(self).grid(
-            row=row, column=0, columnspan=3, sticky="ew", pady=(16, 10)
-        )
-        row += 1
-        ttk.Label(self, text="Данные приложения").grid(
-            row=row, column=0, sticky="w"
-        )
-        ttk.Label(
+        data_card = Card(
             self,
-            text=data_directory,
-            style="Hint.TLabel",
-        ).grid(row=row, column=1, columnspan=2, sticky="w", padx=(8, 0))
-        row += 1
+            title="Данные приложения",
+            note="База, статистика и настройки лежат в одной папке.",
+            theme=self.theme,
+        )
+        data_card.grid(
+            row=1, column=1, sticky="nsew", padx=(6, 0), pady=(10, 0)
+        )
+        data = data_card.body
+        data.columnconfigure(0, weight=1)
+        ttk.Label(
+            data,
+            text=self._data_directory,
+            style="CardHint.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
         ttk.Button(
-            self, text="Открыть папку", command=on_open_data_directory
-        ).grid(row=row, column=0, sticky="w", pady=(6, 0))
+            data, text="Открыть папку", command=self._on_open_data_directory
+        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
 
-        row += 1
-        ttk.Button(self, text="Сохранить настройки", command=self._on_save).grid(
-            row=row, column=0, sticky="w", pady=(18, 0)
-        )
-        ttk.Label(self, textvariable=self.status_var, style="Hint.TLabel").grid(
-            row=row, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(18, 0)
-        )
-
-        self._sync_state()
+        # The save action sits on the card surface, the same way the result
+        # tabs sit on the results card: no full-width strip of its own, and
+        # no plate floating over the board.
+        data_actions = ttk.Frame(data, style="Card.TFrame")
+        data_actions.grid(row=2, column=0, sticky="w", pady=(12, 0))
+        ttk.Button(
+            data_actions,
+            text="Сохранить настройки",
+            style="Accent.TButton",
+            command=self._on_save,
+        ).pack(side="left")
+        ttk.Label(
+            data_actions,
+            textvariable=self.status_var,
+            style="CardHint.TLabel",
+            wraplength=240,
+            justify="left",
+        ).pack(side="left", padx=(10, 0))
 
     # ------------------------------------------------------------------ #
 
@@ -237,10 +359,46 @@ class SettingsTab(ttk.Frame):
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
 
+    def set_busy(self, busy: bool, *, downloading: bool = False) -> None:
+        self._busy = busy
+        self._downloading = downloading
+        self._cancel_download_button.configure(
+            state="normal" if busy and downloading else "disabled"
+        )
+        self._sync_state()
+
+    def set_download_progress(self, text: str) -> None:
+        self.status_var.set(text)
+
+    def _download_clicked(self) -> None:
+        if self._on_download_database is not None and not self._busy:
+            self._on_download_database()
+
+    def _cancel_download(self) -> None:
+        if self._on_cancel_download is not None and self._busy:
+            self._on_cancel_download()
+
     def _sync_state(self) -> None:
         enabled = "normal" if self.source_var.get() == SOURCE_DATABASE else "disabled"
         self._database_entry.configure(state=enabled)
         self._database_button.configure(state=enabled)
+        # The download action exists for one situation: no local database has
+        # been selected yet.  Once there is one, the settings point at it and
+        # the extra button would only invite a surprise replacement.
+        have_database = bool(self.database_var.get().strip())
+        download_enabled = not self._busy and not have_database
+        self._download_button.configure(
+            state="normal" if download_enabled else "disabled"
+        )
+
+    def _source_selected(self) -> None:
+        self._sync_state()
+        if self._on_source_changed is not None:
+            self._on_source_changed(self.source_var.get())
+
+    def _open_services(self) -> None:
+        if self._on_open_services is not None:
+            self._on_open_services()
 
     def _theme_selected(self) -> None:
         if self._on_theme_changed is not None:

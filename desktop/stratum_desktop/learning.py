@@ -19,13 +19,18 @@ project already had.  The raw dataset has 208 finds; the bundled file holds the
 subtype or a missing field drops a record).  All 204 are landable HMC worlds, so
 the model has a real positive class from the first run and only has to collect
 negatives.  See ``docs/seed-provenance.md`` for the audit trail.
+
+Journal confirmations upgrade the weak count label to exact ones.  When
+``confirmed_bodies`` is present, those body names -- and only those -- become
+positives.  If a name cannot be matched to a body in the system, the
+observation is skipped for training instead of guessing a different body.
 """
 
 from __future__ import annotations
 
 import json
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -59,6 +64,9 @@ class SystemObservation:
     #: positives were picked by the model's own ranking, so the label confirms
     #: that ranking instead of correcting it.
     scorer_kind: str = ""
+    #: Exact body names confirmed by ``ScanOrganic``.  When set, training uses
+    #: these names instead of the top-``found`` ranking.
+    confirmed_bodies: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -69,6 +77,7 @@ class SystemObservation:
             "probabilities": self.probabilities,
             "observed_at": self.observed_at,
             "scorer_kind": self.scorer_kind,
+            "confirmed_bodies": self.confirmed_bodies,
         }
 
     @classmethod
@@ -86,6 +95,7 @@ class SystemObservation:
             probabilities=_as_floats(payload.get("probabilities")),
             observed_at=str(payload.get("observed_at") or ""),
             scorer_kind=str(payload.get("scorer_kind") or ""),
+            confirmed_bodies=_as_names(payload.get("confirmed_bodies")),
         )
 
 
@@ -225,6 +235,28 @@ def observation_training_rows(
         bodies = observation.bodies
         if not bodies:
             continue
+        if observation.scorer_kind == "journal" and not observation.confirmed_bodies:
+            # A journal find whose body name could not be resolved is still a
+            # real find for statistics, but it cannot label a planet; falling
+            # back to the top-N ranking would invent a label.
+            continue
+        if observation.confirmed_bodies:
+            matched = confirmed_positives(bodies, observation.confirmed_bodies)
+            if not matched:
+                # Exact labels were supplied but none of them names a body in
+                # this system; guessing the top-ranked bodies would poison the
+                # dataset with labels the journal never confirmed.
+                continue
+            used += 1
+            for body in matched:
+                rows.append(
+                    TrainingRow(
+                        features=extract_features(body),
+                        label=1,
+                        group=observation.system_id64 or _group_from_name(body.name),
+                    )
+                )
+            continue
         used += 1
         if observation.found <= 0:
             for body in bodies:
@@ -249,6 +281,35 @@ def observation_training_rows(
                 )
             )
     return rows, used
+
+
+def confirmed_positives(
+    bodies: list[Body], names: list[str]
+) -> list[Body]:
+    """Bodies whose name matches a journal-confirmed find, without duplicates."""
+    matched: list[Body] = []
+    seen: set[object] = set()
+    for body in bodies:
+        if not any(_body_name_matches(body.name, name) for name in names):
+            continue
+        marker: object = body.id64 if body.id64 else body.name.casefold()
+        if marker in seen:
+            continue
+        seen.add(marker)
+        matched.append(body)
+    return matched
+
+
+def _body_name_matches(left: str, right: str) -> bool:
+    first = left.strip().casefold()
+    second = right.strip().casefold()
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    # Spansh sometimes stores the short name ("4 a"); the journal uses the
+    # full one ("Synuefe XX-X 4 a").  A whole-token suffix is the same body.
+    return first.endswith(" " + second) or second.endswith(" " + first)
 
 
 def _rank(bodies: list[Body], probabilities: list[float]) -> list[Body]:
@@ -279,11 +340,16 @@ def _observation_key(observation: SystemObservation) -> int:
 def merge_observations(
     existing: list[SystemObservation], added: list[SystemObservation]
 ) -> list[SystemObservation]:
-    """Last write wins per system.
+    """Last write wins per system, except for facts the journal confirmed.
 
     Pressing "Донастроить" twice with different numbers for the same system
     used to leave two contradicting rows behind: the same features labelled both
     positive and negative.  A repeated report now replaces the earlier one.
+
+    Journal confirmations are history, not a report: the union of
+    ``confirmed_bodies`` survives every merge, and ``found`` is raised to at
+    least that many bodies.  A journal observation that was written before the
+    route results existed keeps the earlier body list instead of wiping it.
     """
     merged: dict[int, SystemObservation] = {}
     order: list[int] = []
@@ -291,8 +357,50 @@ def merge_observations(
         key = _observation_key(observation)
         if key not in merged:
             order.append(key)
-        merged[key] = observation
+            merged[key] = observation
+            continue
+        previous = merged[key]
+        confirmed = _union_names(
+            previous.confirmed_bodies, observation.confirmed_bodies
+        )
+        merged_observation = observation
+        if not merged_observation.bodies and previous.bodies:
+            merged_observation = replace(
+                merged_observation,
+                bodies=previous.bodies,
+                probabilities=previous.probabilities,
+            )
+        if not merged_observation.observed_at:
+            merged_observation = replace(
+                merged_observation,
+                observed_at=previous.observed_at,
+            )
+        if confirmed:
+            merged_observation = replace(
+                merged_observation,
+                confirmed_bodies=confirmed,
+                found=max(merged_observation.found, len(confirmed)),
+            )
+        else:
+            merged_observation = replace(
+                merged_observation,
+                confirmed_bodies=[],
+            )
+        merged[key] = merged_observation
     return [merged[key] for key in order]
+
+
+def _union_names(left: list[str], right: list[str]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for name in [*left, *right]:
+        text = name.strip()
+        key = text.casefold()
+        if not text or key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+    return result
 
 
 def _group_from_name(name: str) -> int:
@@ -320,10 +428,17 @@ def _as_floats(value: Any) -> list[float]:
     return result
 
 
+def _as_names(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 __all__ = [
     "ObservationStore",
     "SystemObservation",
     "build_training_rows",
+    "confirmed_positives",
     "load_seed",
     "merge_observations",
     "observation_training_rows",

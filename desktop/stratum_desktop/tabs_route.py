@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Sequence
 
 from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
-from .theme import Theme
-from .widgets import Card, Column, ProgressCard, RowSpec, ScrollTable
+from .ships import ShipContext
+from .tabs_ship import ShipPanel
+from .theme import Theme, get_theme
+from .widgets import (
+    Card,
+    CardTabs,
+    Column,
+    ProgressCard,
+    ProgressLine,
+    RowSpec,
+    ScrollTable,
+    SuggestEntry,
+    add_backdrop,
+)
 
 SYSTEM_COLUMNS: tuple[Column, ...] = (
     Column("index", "№", 40, "center"),
@@ -47,6 +61,12 @@ SORT_OPTIONS = {
     "Сначала близко к старту": "distance",
 }
 
+#: How many route systems the table shows.  The marshal flies a handful of the
+#: most promising stops, not two hundred: the route is long, the session is
+#: short, and a table nobody can read helps nobody.  Every scored system stays in
+#: ``_results`` for learning and export -- only the view is cut.
+TOP_SYSTEMS = 10
+
 
 class RouteTab(ttk.Frame):
     def __init__(
@@ -59,6 +79,10 @@ class RouteTab(ttk.Frame):
         on_export: Callable[[], None],
         on_copy_planets: Callable[[], None],
         theme: Theme | None = None,
+        on_progress_changed: Callable[[str, float | None], None] | None = None,
+        on_ship_reload: Callable[[], None] | None = None,
+        on_ship_pick: Callable[[str], None] | None = None,
+        on_suggest: Callable[[str], list[str]] | None = None,
     ) -> None:
         super().__init__(master, padding=10)
         self.theme = theme
@@ -67,6 +91,15 @@ class RouteTab(ttk.Frame):
         self._on_learn = on_learn
         self._on_export = on_export
         self._on_copy_planets = on_copy_planets
+        self._on_progress_changed = on_progress_changed
+        self._ship_reload = on_ship_reload
+        self._ship_pick = on_ship_pick
+        self._suggest = on_suggest
+        self._suggest_queue: queue.Queue[tuple[int, list[str]]] = queue.Queue()
+        self._suggest_pending = 0
+        self._suggest_job: str | None = None
+        #: Last name actually put on the clipboard, for tests and for the hint.
+        self.last_copied = ""
         self._results: list[SystemCandidates] = []
         self._picks: list[PlanetPick] = []
         #: What the commander typed, keyed by system id64.  It lives here, not
@@ -75,6 +108,8 @@ class RouteTab(ttk.Frame):
         self._found_text: dict[int, str] = {}
         self._render_variables: list[dict[str, tk.StringVar]] = []
         self._plan: RoutePlan | None = None
+        #: Journal-confirmed finds per system id64: ``(count, body names)``.
+        self._confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
 
         self.start_var = tk.StringVar()
         self.end_var = tk.StringVar()
@@ -82,10 +117,13 @@ class RouteTab(ttk.Frame):
         self.sort_var = tk.StringVar(value=next(iter(SORT_OPTIONS)))
         self.status_var = tk.StringVar(value="Готово к расчёту")
         self.summary_var = tk.StringVar(value="")
-        self.model_var = tk.StringVar(value="")
         self.progress_var = tk.StringVar(value="")
+        self.copy_hint_var = tk.StringVar(value="")
+        self.journal_var = tk.StringVar(value="Журнал: —")
 
         self._build()
+        add_backdrop(self, self.theme or get_theme(None))
+        self.bind("<Destroy>", self._on_destroy)
 
     # ------------------------------------------------------------------ #
     # Construction
@@ -93,47 +131,78 @@ class RouteTab(ttk.Frame):
 
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(2, weight=1)
+
+        # The ship card shares the top row with the route inputs: the hull and
+        # the route it flies must not live on two separate screens.
+        top = ttk.Frame(self)
+        top.grid(row=0, column=0, sticky="ew")
+        # The ship card takes the right half of the page: its left edge sits on
+        # the page's middle line, the route form owns the other half.  The
+        # uniform group keeps the two columns exactly equal instead of letting
+        # the longer form win the row.
+        top.columnconfigure(0, weight=1, uniform="route-top")
+        top.columnconfigure(1, weight=1, uniform="route-top")
+        # Both cards share the row height, so the route panel does not end in
+        # mid-air next to the taller ship panel.  The row is as tall as the
+        # taller card and each card stretches to it.
+        top.rowconfigure(0, weight=1)
+
+        left = ttk.Frame(top)
+        left.grid(row=0, column=0, sticky="nsew")
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(0, weight=1)
 
         form_card = Card(
-            self,
+            left,
             title="Маршрут",
             note="Цель — дальше 3000 св. лет от Солнца; проценты — гипотезы, не гарантия.",
             theme=self.theme,
         )
-        form_card.grid(row=0, column=0, sticky="ew")
+        form_card.grid(row=0, column=0, sticky="nsew")
         header = ttk.Frame(form_card.body, style="Card.TFrame")
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
-        header.columnconfigure(4, weight=1)
 
         ttk.Label(header, text="Начальная система", style="Card.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 6)
+            row=0, column=0, sticky="w", padx=(0, 8)
         )
-        ttk.Entry(header, textvariable=self.start_var, width=28).grid(
-            row=0, column=1, sticky="ew", padx=(0, 16)
+        self.start_entry = SuggestEntry(
+            header,
+            textvariable=self.start_var,
+            theme=self.theme or get_theme(None),
+            on_query=self._on_suggest_query,
+            width=24,
         )
+        self.start_entry.grid(row=0, column=1, sticky="ew")
         ttk.Label(header, text="Конечная система", style="Card.TLabel").grid(
-            row=0, column=2, sticky="w", padx=(0, 6)
+            row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
         )
-        ttk.Entry(header, textvariable=self.end_var, width=28).grid(
-            row=0, column=3, columnspan=2, sticky="ew"
+        self.end_entry = SuggestEntry(
+            header,
+            textvariable=self.end_var,
+            theme=self.theme or get_theme(None),
+            on_query=self._on_suggest_query,
+            width=24,
         )
+        self.end_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
 
         ttk.Label(
             header, text="Дистанция прыжка, св. лет", style="Card.TLabel"
-        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
         ttk.Entry(header, textvariable=self.jump_var, width=10).grid(
-            row=1, column=1, sticky="w", pady=(8, 0)
+            row=2, column=1, sticky="w", pady=(6, 0)
         )
         ttk.Label(
             header,
             text="Корабль прыгает не дальше, чем это значение",
             style="CardHint.TLabel",
-        ).grid(row=1, column=2, columnspan=3, sticky="w", pady=(8, 0))
+        ).grid(row=3, column=1, sticky="w", pady=(2, 0))
 
-        actions = ttk.Frame(self)
-        actions.grid(row=1, column=0, sticky="ew", pady=(10, 6))
+        # The actions belong to the route card: pressing "Рассчитать" is part
+        # of filling the route, not a separate strip under the panel.
+        actions = ttk.Frame(form_card.body, style="Card.TFrame")
+        actions.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         actions.columnconfigure(3, weight=1)
         self._calculate_button = ttk.Button(
             actions,
@@ -146,19 +215,38 @@ class RouteTab(ttk.Frame):
             actions, text="Отмена", command=self._on_cancel, state="disabled"
         )
         self._cancel_button.grid(row=0, column=1, padx=(8, 0))
-        ttk.Label(actions, text="Порядок:").grid(row=0, column=2, padx=(18, 4))
+        ttk.Label(actions, text="Порядок:", style="Card.TLabel").grid(
+            row=0, column=2, padx=(18, 4)
+        )
         self._sort_box = ttk.Combobox(
             actions,
             textvariable=self.sort_var,
             values=list(SORT_OPTIONS),
             state="readonly",
             width=30,
+            style="Card.TCombobox",
         )
         self._sort_box.grid(row=0, column=3, sticky="w")
         self._sort_box.bind("<<ComboboxSelected>>", lambda _e: self._render_systems())
 
+        # The calculation status belongs here, under the button that starts it:
+        # the footer of the results card sits below the fold, so a status put
+        # there is a status nobody sees.
+        self.progress_line = ProgressLine(form_card.body, theme=self.theme)
+        self.progress_line.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        self.progress_line.reset()
+
+        self.ship_panel = ShipPanel(
+            top,
+            theme=self.theme,
+            on_reload=self._on_ship_reload,
+            on_pick=self._on_ship_pick,
+        )
+        self.ship_panel.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        self.ship_panel.configure(width=430)
+
         self.progress_card = ProgressCard(self, theme=self.theme)
-        self.progress_card.grid(row=2, column=0, sticky="ew", pady=(4, 8))
+        self.progress_card.grid(row=1, column=0, sticky="ew", pady=(8, 8))
         controls = self.progress_card.controls
         ttk.Label(controls, text="Сейчас в:", style="CardHint.TLabel").grid(
             row=0, column=0, padx=(0, 6)
@@ -178,37 +266,40 @@ class RouteTab(ttk.Frame):
         )
         self._next_button.grid(row=0, column=2, padx=(6, 0))
         self._next_button.configure(state="disabled")
+        ttk.Label(
+            controls,
+            textvariable=self.copy_hint_var,
+            style="CopyHint.TLabel",
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(
+            controls,
+            textvariable=self.journal_var,
+            style="CardHint.TLabel",
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         results_card = Card(
             self,
             title="Результаты",
-            note="Кандидаты в коридоре; топ-10 — порядок облёта, если времени мало.",
+            note="10 самых выгодных систем маршрута; топ-10 планет — порядок облёта.",
             theme=self.theme,
         )
-        results_card.grid(row=3, column=0, sticky="nsew")
+        results_card.grid(row=2, column=0, sticky="nsew")
         results_card.body.rowconfigure(0, weight=1)
         results_card.body.columnconfigure(0, weight=1)
-        notebook = ttk.Notebook(results_card.body, style="Card.TNotebook")
+        notebook = CardTabs(results_card.body, theme=self.theme)
         notebook.grid(row=0, column=0, sticky="nsew")
 
         systems_frame = ttk.Frame(
             notebook, style="Card.TFrame", padding=(0, 8, 0, 0)
         )
         systems_frame.columnconfigure(0, weight=1)
-        systems_frame.rowconfigure(1, weight=1)
-        systems_frame.grid_propagate(False)
-        ttk.Label(
-            systems_frame,
-            text=(
-                "Системы на маршруте. В последнем столбце укажите, сколько "
-                "Stratum Tectonicas вы нашли в системе (0 — осмотрели, пусто)."
-            ),
-            style="CardHint.TLabel",
-        ).grid(row=0, column=0, sticky="w")
+        # The find counts come from the journal (DSS scan results), so there is
+        # no instruction row above the table: the table gets the whole frame.
+        systems_frame.rowconfigure(0, weight=1)
         self.systems_table = ScrollTable(
-            systems_frame, SYSTEM_COLUMNS, height=300, theme=self.theme
+            systems_frame, SYSTEM_COLUMNS, height=320, theme=self.theme
         )
-        self.systems_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+        self.systems_table.grid(row=0, column=0, sticky="nsew")
         notebook.add(systems_frame, text="Системы")
 
         planets_frame = ttk.Frame(
@@ -216,7 +307,6 @@ class RouteTab(ttk.Frame):
         )
         planets_frame.columnconfigure(0, weight=1)
         planets_frame.rowconfigure(1, weight=1)
-        planets_frame.grid_propagate(False)
         ttk.Label(
             planets_frame,
             text=(
@@ -226,35 +316,33 @@ class RouteTab(ttk.Frame):
             style="CardHint.TLabel",
         ).grid(row=0, column=0, sticky="w")
         self.planets_table = ScrollTable(
-            planets_frame, PLANET_COLUMNS, height=300, theme=self.theme
+            planets_frame, PLANET_COLUMNS, height=320, theme=self.theme
         )
         self.planets_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(planets_frame, text="Топ-10 планет")
 
-        footer = ttk.Frame(self)
-        footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        footer.columnconfigure(3, weight=1)
+        # The export controls belong to the results: they act on the table
+        # right above them, so they sit inside that card instead of a strip
+        # of their own underneath it.
+        results_actions = ttk.Frame(results_card.body, style="Card.TFrame")
+        results_actions.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        results_actions.columnconfigure(3, weight=1)
         self._learn_button = ttk.Button(
-            footer, text="Донастроить", command=self._on_learn, state="disabled"
+            results_actions, text="Донастроить", command=self._on_learn, state="disabled"
         )
         self._learn_button.grid(row=0, column=0)
         ttk.Button(
-            footer, text="Экспорт CSV", command=self._on_export
+            results_actions, text="Экспорт CSV", command=self._on_export
         ).grid(row=0, column=1, padx=(8, 0))
         ttk.Button(
-            footer, text="Скопировать топ-10", command=self._on_copy_planets
+            results_actions, text="Скопировать топ-10", command=self._on_copy_planets
         ).grid(row=0, column=2, padx=(8, 0))
-        ttk.Label(footer, textvariable=self.summary_var, style="Hint.TLabel").grid(
-            row=0, column=3, sticky="e"
-        )
-        self._model_label = ttk.Label(
-            self, textvariable=self.model_var, style="Hint.TLabel", wraplength=1200
-        )
-        self._model_label.grid(row=5, column=0, sticky="ew", pady=(6, 0))
-
-        ttk.Label(self, textvariable=self.status_var).grid(
-            row=6, column=0, sticky="ew", pady=(4, 0)
-        )
+        ttk.Label(
+            results_actions, textvariable=self.summary_var, style="CardHint.TLabel"
+        ).grid(row=0, column=3, sticky="e")
+        ttk.Label(
+            results_actions, textvariable=self.status_var, style="CardHint.TLabel"
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     # ------------------------------------------------------------------ #
     # State
@@ -278,12 +366,47 @@ class RouteTab(ttk.Frame):
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
 
-    def set_probability_caption(self, text: str) -> None:
-        """Say what the numbers in the probability column actually are."""
-        self.model_var.set(text)
+    def set_progress(self, fraction: float | None, text: str) -> None:
+        """Show calculation progress next to the button that started it."""
+        self.status_var.set(text)
+        self.progress_line.ensure_visible()
+        self.progress_line.show(fraction, text)
+
+    def set_progress_elapsed(self, seconds: float) -> None:
+        """Tick the "…, 12 с" part while a stage has no estimate yet."""
+        self.progress_line.tick(seconds)
+
+    def clear_progress(self) -> None:
+        self.progress_line.reset()
+
+    def set_ship_context(self, context: ShipContext) -> None:
+        """Fill the ship card that shares the route page."""
+        self.ship_panel.set_context(context)
+
+    def _on_ship_reload(self) -> None:
+        if self._ship_reload is not None:
+            self._ship_reload()
+
+    def _on_ship_pick(self, key: str) -> None:
+        if self._ship_pick is not None:
+            self._ship_pick(key)
+
+    def set_journal_status(self, text: str) -> None:
+        """A separate line, so polling never overwrites a calculation status."""
+        self.journal_var.set(text)
+
+    def set_confirmations(
+        self, confirmations: dict[int, tuple[int, tuple[str, ...]]]
+    ) -> None:
+        """Show journal-confirmed finds; they always win over an empty field."""
+        self._confirmations = dict(confirmations)
+        self._render_systems()
 
     def set_busy(self, busy: bool) -> None:
-        self._calculate_button.configure(state="disabled" if busy else "normal")
+        self._calculate_button.configure(
+            state="disabled" if busy else "normal",
+            text="Считаю…" if busy else "Рассчитать",
+        )
         self._cancel_button.configure(state="normal" if busy else "disabled")
         if busy:
             self._learn_button.configure(state="disabled")
@@ -291,6 +414,7 @@ class RouteTab(ttk.Frame):
             self._learn_button.configure(
                 state="normal" if self._results else "disabled"
             )
+            self.progress_line.reset()
 
     # ------------------------------------------------------------------ #
     # Route progress
@@ -311,6 +435,8 @@ class RouteTab(ttk.Frame):
             self.progress_card.clear(
                 "Маршрут из одной системы — следить не за чем"
             )
+            self.copy_hint_var.set("")
+            self._set_next_system("", None)
             return
         self._progress_box.configure(state="readonly")
         self._progress_box.current(0)
@@ -336,6 +462,7 @@ class RouteTab(ttk.Frame):
             self.progress_card.clear(
                 "Маршрут из одной системы — следить не за чем"
             )
+            self._set_next_system("", None)
             return
         self.progress_card.show(
             fraction=progress.fraction,
@@ -352,20 +479,102 @@ class RouteTab(ttk.Frame):
         self._next_button.configure(
             state="normal" if progress.leg < progress.legs else "disabled"
         )
+        if progress.leg < progress.legs:
+            hop = plan.hops[progress.leg + 1]
+            self._set_next_system(hop.system.name, hop.leg_ly)
+        else:
+            self._set_next_system("", None)
+            self.copy_hint_var.set(
+                "Маршрут пройден — следующей системы нет, буфер не менялся"
+            )
+
+    # ------------------------------------------------------------------ #
+    # Clipboard
+    # ------------------------------------------------------------------ #
+
+    def _set_next_system(self, name: str, leg_ly: float | None) -> None:
+        """Copy the next jump target, so the commander can paste it in game."""
+        if name:
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(name)
+                self.last_copied = name
+                self.copy_hint_var.set(
+                    f"В буфере: {name} — вставьте Ctrl+V в игре"
+                )
+            except tk.TclError:
+                self.copy_hint_var.set(
+                    f"Не удалось скопировать «{name}» в буфер"
+                )
+        if self._on_progress_changed is not None:
+            self._on_progress_changed(name, leg_ly)
+
+    def current_leg(self) -> int:
+        if self._plan is None:
+            return 0
+        index = self._progress_box.current()
+        return max(0, min(index, len(self._plan.hops) - 1))
+
+    def current_system_name(self) -> str:
+        if self._plan is None:
+            return ""
+        return self._plan.hops[self.current_leg()].system.name
+
+    def next_leg_ly(self) -> float | None:
+        """Distance of the next waypoint leg, or ``None`` at the destination."""
+        if self._plan is None:
+            return None
+        leg = self.current_leg()
+        if leg + 1 >= len(self._plan.hops):
+            return None
+        return self._plan.hops[leg + 1].leg_ly
+
+    def follow_system(self, name: str, system_id64: int = 0) -> int | None:
+        """Move the marker to the journal's system, forward only.
+
+        Jumping backwards would fight the commander: the journal lags a few
+        seconds behind a manual "Далее", and a poll that arrives in that window
+        must not undo the click.  Returns the matched hop, or ``None`` when the
+        system is not on the route.
+        """
+        if self._plan is None or len(self._plan.hops) < 2:
+            return None
+        target: int | None = None
+        if system_id64:
+            for index, hop in enumerate(self._plan.hops):
+                if hop.system.id64 == system_id64:
+                    target = index
+                    break
+        if target is None and name.strip():
+            folded = name.strip().casefold()
+            for index, hop in enumerate(self._plan.hops):
+                if hop.system.name.strip().casefold() == folded:
+                    target = index
+                    break
+        if target is None:
+            return None
+        if target <= self.current_leg():
+            return target
+        self._progress_box.current(target)
+        self._render_progress(target)
+        return target
 
     def entries(self) -> list[tuple[SystemCandidates, int]]:
-        """``(system, found_count)`` for every row where a number was entered."""
+        """``(system, found_count)`` for every row with a manual or journal count."""
         found: list[tuple[SystemCandidates, int]] = []
-        for system in self._listed_results():
-            text = self._found_text.get(system.system.id64, "").strip()
+        for system in self._ordered_results():
+            key = system.system.id64
+            text = self._found_text.get(key, "").strip()
+            confirmed = self._confirmations.get(key, (0, ()))[0]
             if not text:
+                if confirmed > 0:
+                    found.append((system, confirmed))
                 continue
-            try:
-                count = int(text)
-            except ValueError:
+            count = _parse_count(text)
+            if count is None:
                 raise ValueError(
                     f"{system.system.name}: «{text}» — не целое число"
-                ) from None
+                )
             if count < 0:
                 raise ValueError(
                     f"{system.system.name}: «{text}» — количество находок не может "
@@ -381,9 +590,7 @@ class RouteTab(ttk.Frame):
 
     def clear_entries(self) -> None:
         self._found_text.clear()
-        for variables in self._render_variables:
-            if "found" in variables:
-                variables["found"].set("")
+        self._render_systems()
 
     def found_texts(self) -> dict[int, str]:
         """Typed find counts, for a rebuild that replaces the widgets (theme switch)."""
@@ -427,6 +634,9 @@ class RouteTab(ttk.Frame):
         self._progress_box.configure(values=[], state="disabled")
         self._next_button.configure(state="disabled")
         self.progress_card.clear()
+        self.copy_hint_var.set("")
+        if self._on_progress_changed is not None:
+            self._on_progress_changed("", None)
         self.set_status(note)
 
     def rescore(
@@ -443,7 +653,8 @@ class RouteTab(ttk.Frame):
     # Rendering
     # ------------------------------------------------------------------ #
 
-    def _listed_results(self) -> list[SystemCandidates]:
+    def _ordered_results(self) -> list[SystemCandidates]:
+        """Every scored system, ordered the way the table asks for."""
         ordered = list(self._results)
         mode = SORT_OPTIONS.get(self.sort_var.get(), "probability")
         if mode == "bodies":
@@ -453,6 +664,10 @@ class RouteTab(ttk.Frame):
         else:
             ordered.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
         return ordered
+
+    def _listed_results(self) -> list[SystemCandidates]:
+        """The systems the table shows: the best ``TOP_SYSTEMS`` of the route."""
+        return self._ordered_results()[:TOP_SYSTEMS]
 
     def _render_systems(self) -> None:
         listed = self._listed_results()
@@ -466,12 +681,18 @@ class RouteTab(ttk.Frame):
         render_variables: list[dict[str, tk.StringVar]] = []
         for index, system in enumerate(listed, start=1):
             best = system.best
-            variable = tk.StringVar(
-                value=self._found_text.get(system.system.id64, "")
-            )
+            key = system.system.id64
+            confirmed_count = self._confirmations.get(key, (0, ()))[0]
+            manual_text = self._found_text.get(key, "")
+            shown_text = manual_text
+            readonly: set[str] = set()
+            if not shown_text and confirmed_count > 0:
+                shown_text = str(confirmed_count)
+                readonly.add("found")
+            variable = tk.StringVar(value=shown_text)
             variable.trace_add(
                 "write",
-                lambda *_args, key=system.system.id64, var=variable: self._remember(
+                lambda *_args, key=key, var=variable: self._remember(
                     key, var
                 ),
             )
@@ -497,6 +718,7 @@ class RouteTab(ttk.Frame):
                     },
                     variables=variables,
                     highlight=bool(rank),
+                    readonly=readonly,
                 )
             )
         self._render_variables = render_variables
@@ -536,15 +758,95 @@ class RouteTab(ttk.Frame):
     def _summary(self) -> str:
         bodies = sum(len(system.bodies) for system in self._results)
         expected = sum(system.expected_finds for system in self._results)
-        return (
+        text = (
             f"Систем: {len(self._results)}, планет-кандидатов: {bodies}, "
             f"ожидаемых находок: {expected:.1f}"
         )
+        shown = len(self._listed_results())
+        if shown < len(self._results):
+            text += f" · в таблице {shown} самых выгодных"
+        return text
+
+    # ------------------------------------------------------------------ #
+    # Prefix completions for the two system fields
+    # ------------------------------------------------------------------ #
+
+    def _on_suggest_query(self, text: str, ticket: int) -> None:
+        """Start one background lookup; the answer is polled by the UI thread."""
+        if self._suggest is None:
+            return
+        self._suggest_pending += 1
+        threading.Thread(
+            target=self._fetch_suggestions,
+            args=(text, ticket),
+            daemon=True,
+        ).start()
+        if self._suggest_job is None:
+            self._suggest_job = self.after(80, self._drain_suggestions)
+
+    def _fetch_suggestions(self, text: str, ticket: int) -> None:
+        try:
+            names = self._suggest(text) if self._suggest is not None else []
+        except Exception:
+            # A completion is a convenience; a failed lookup must never turn
+            # into a dialog in the middle of typing.
+            names = []
+        self._suggest_queue.put((ticket, list(names)))
+
+    def _drain_suggestions(self) -> None:
+        self._suggest_job = None
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        while True:
+            try:
+                ticket, names = self._suggest_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._suggest_pending = max(0, self._suggest_pending - 1)
+            for entry in (self.start_entry, self.end_entry):
+                entry.deliver(ticket, names)
+        if self._suggest_pending <= 0:
+            return
+        try:
+            self._suggest_job = self.after(80, self._drain_suggestions)
+        except tk.TclError:
+            self._suggest_job = None
+
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        if self._suggest_job is not None:
+            try:
+                self.after_cancel(self._suggest_job)
+            except tk.TclError:
+                pass
+            self._suggest_job = None
 
 
 def _light_years(value: float) -> str:
     """``1234.5`` -> ``"1 235"``: a grouped number without a locale dependency."""
     return f"{value:,.0f}".replace(",", " ")
+
+
+def _parse_count(text: str) -> int | None:
+    """``"3"``, ``"3.0"`` and ``"3,0"`` all mean 3; anything else means ``None``.
+
+    A count can survive a round trip through JSON as a float, and the journal
+    writes such values back as ``"3.0"``.  ``int()`` refuses that text, which
+    used to surface as a bare ``ValueError``.  A real fraction (``"3.5"``) is
+    still rejected, and the caller words the message.
+    """
+    cleaned = text.replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    try:
+        value = float(cleaned)
+    except ValueError:
+        return None
+    if not value.is_integer():
+        return None
+    return int(value)
 
 
 __all__ = ["RouteTab", "SORT_OPTIONS"]

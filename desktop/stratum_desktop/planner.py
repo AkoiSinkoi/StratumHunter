@@ -15,19 +15,37 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, TypeVar
 
 from . import filter as predicate
-from .galaxy import Body, Galaxy, GalaxyError, SystemRef
+from .galaxy import Body, Galaxy, GalaxyError, RouteWaypoint, SystemRef
 from .model import Scorer
 
 Progress = Callable[[int, int, str], None]
+
+#: Shares of the route-wide progress bar each stage owns.  The march (when the
+#: plotter is unavailable) and the corridor together are the expensive part; the
+#: planet lookups are the tail.  A stage reports its own ``done/total`` and
+#: :func:`_staged` maps it onto its slice of the bar.
+_PLAN_SHARE = (0.0, 0.45)
+_CORRIDOR_SHARE = (0.45, 0.37)
+_BODIES_SHARE = (0.82, 0.18)
+_BAR_SCALE = 1000
 
 #: The corridor is queried with slightly wider spheres than the tube itself,
 #: because the tube is sampled in steps; the exact lateral filter then cuts the
 #: over-fetch back to ``corridor``.
 _QUERY_SLACK = 1.15
+
+#: Spatial queries are independent, so several can be in flight at once.  One
+#: answer takes Spansh a couple of seconds; six hides that latency without
+#: turning the route into a scraper.
+_PARALLEL_WORKERS = 6
+
+_Item = TypeVar("_Item")
+_Result = TypeVar("_Result")
 
 
 class PlannerError(RuntimeError):
@@ -178,6 +196,7 @@ def plan_route(
     path: list[SystemRef] = [start]
     visited = {start.id64}
     hops = [Hop(system=start, leg_ly=0.0)]
+    report = _staged(progress, *_PLAN_SHARE)
 
     while True:
         _check_cancel(cancel)
@@ -191,7 +210,12 @@ def plan_route(
                 "или выберите цель поближе."
             )
         if progress:
-            progress(len(path), len(path) + 1, f"Поиск прыжка из {here.name}")
+            covered = max(0.0, total_ly - remaining)
+            report(
+                int(round(covered)),
+                max(1, int(round(total_ly))),
+                f"Поиск прыжка из {here.name}",
+            )
         reachable = [
             system
             for system in galaxy.systems_within(here.position, jump_range * 1.02)
@@ -227,11 +251,81 @@ def plan_route(
         visited.add(end.id64)
         hops.append(Hop(system=end, leg_ly=leg))
 
+    return _assemble_plan(
+        galaxy,
+        start,
+        end,
+        path=path,
+        hops=hops,
+        corridor=corridor,
+        progress=progress,
+        cancel=cancel,
+        total_ly=total_ly,
+        notes=notes,
+    )
+
+
+def plan_from_waypoints(
+    galaxy: Galaxy,
+    waypoints: Sequence[RouteWaypoint],
+    *,
+    corridor: float,
+    progress: Progress | None = None,
+    cancel: object | None = None,
+) -> RoutePlan:
+    """A plan over a route somebody else already plotted.
+
+    The Spansh plotter answers the hard half of the question -- which stars to
+    charge the FSD at, and how many jumps each long leg takes -- in one request
+    instead of one spatial query per jump.  Its ``jumps`` counts are the real
+    ones, so ``total_jumps`` stays honest even though a leg is 300 ly long.
+
+    Only the corridor systems are looked up here: the plotter says where to fly,
+    not which high-metal worlds sit around the path.
+    """
+    if len(waypoints) < 2:
+        raise PlannerError("Маршрутизатор вернул пустой маршрут")
+    start = waypoints[0].system
+    end = waypoints[-1].system
+    path: list[SystemRef] = [start]
+    hops: list[Hop] = [Hop(system=start, leg_ly=0.0)]
+    for waypoint in waypoints[1:]:
+        leg = math.dist(path[-1].position, waypoint.system.position)
+        hops.append(
+            Hop(system=waypoint.system, leg_ly=leg, jumps=waypoint.jumps)
+        )
+        path.append(waypoint.system)
+    return _assemble_plan(
+        galaxy,
+        start,
+        end,
+        path=path,
+        hops=hops,
+        corridor=corridor,
+        progress=progress,
+        cancel=cancel,
+    )
+
+
+def _assemble_plan(
+    galaxy: Galaxy,
+    start: SystemRef,
+    end: SystemRef,
+    *,
+    path: list[SystemRef],
+    hops: list[Hop],
+    corridor: float,
+    progress: Progress | None,
+    cancel: object | None,
+    total_ly: float | None = None,
+    notes: list[str] | None = None,
+) -> RoutePlan:
+    """Look up the corridor systems for an already known chain of hops."""
     systems = _corridor_systems(
         galaxy,
         path,
         corridor=corridor,
-        progress=progress,
+        progress=_staged(progress, *_CORRIDOR_SHARE),
         cancel=cancel,
     )
     if not systems:
@@ -250,8 +344,8 @@ def plan_route(
         end=end,
         hops=hops,
         systems=systems,
-        total_ly=total_ly,
-        notes=notes,
+        total_ly=total_ly if total_ly is not None else math.dist(start.position, end.position),
+        notes=list(notes or []),
     )
 
 
@@ -275,18 +369,26 @@ def _corridor_systems(
     cumulative = _cumulative_lengths(vertices)
     nodes = _sample_polyline(vertices, corridor)
 
-    collected: dict[int, SystemRef] = {}
-    total = len(nodes)
-    for index, node in enumerate(nodes):
-        _check_cancel(cancel)
-        if progress:
-            progress(index, total, f"Сбор систем у {node.name}")
+    def nearby_systems(node: SystemRef) -> list[SystemRef]:
         try:
-            # The tube is sampled every half corridor, so the query sphere needs
-            # a little slack; the exact lateral filter below cuts it back.
-            nearby = galaxy.systems_within(node.position, corridor * _QUERY_SLACK)
+            # The tube is sampled in steps, so the query sphere needs a little
+            # slack; the exact lateral filter below cuts it back.
+            return galaxy.systems_within(node.position, corridor * _QUERY_SLACK)
         except GalaxyError:
-            continue
+            # One unreachable node must not throw away the whole corridor.
+            return []
+
+    batches = _parallel_map(
+        nodes,
+        nearby_systems,
+        progress=progress,
+        cancel=cancel,
+        message=lambda _index, node: f"Сбор систем у {node.name}",
+        workers=_workers_for(galaxy),
+    )
+
+    collected: dict[int, SystemRef] = {}
+    for nearby in batches:
         for system in nearby:
             if system.id64 <= 0:
                 continue
@@ -330,16 +432,24 @@ def _cumulative_lengths(
 def _sample_polyline(
     vertices: Sequence[tuple[float, float, float]], corridor: float
 ) -> list[SystemRef]:
-    """Query points every half corridor along the route, plus both ends.
+    """Query points along the route, dense enough to cover the whole tube.
 
-    Vertices alone leave gaps: two consecutive hops can be a full corridor
-    apart, and a system in the middle of that leg is farther than a corridor
-    from both ends.  Sampling the legs closes the tube.
+    Two consecutive hops can be a full corridor apart, and a system in the
+    middle of that leg is farther than a corridor from both ends, so the legs
+    are sampled instead of using the vertices alone.
+
+    The spacing is not a guess: a point inside the tube is at most ``corridor``
+    from the line, and at most half a step from the nearest sample along it, so
+    a sphere of radius ``corridor * _QUERY_SLACK`` reaches it while
+    ``step <= 2 * sqrt(radius^2 - corridor^2)``.  Sampling every half corridor
+    (the old step) was more than twice as many queries as the geometry needs.
     """
     if not vertices:
         return []
     nodes = [_query_node("start", vertices[0])]
-    step = max(corridor / 2.0, 1e-6)
+    radius = corridor * _QUERY_SLACK
+    reach = math.sqrt(max(radius * radius - corridor * corridor, 0.0))
+    step = max(2.0 * reach, corridor / 2.0, 1e-6)
     for index in range(len(vertices) - 1):
         first = vertices[index]
         second = vertices[index + 1]
@@ -492,16 +602,12 @@ def collect_candidates(
             f"проверено {len(systems)} систем из {len(plan.systems)} — "
             "сработал лимит «Максимум систем в расчёте», конец маршрута сохранён"
         )
-    total = len(systems)
-    for index, system in enumerate(systems):
-        _check_cancel(cancel)
-        if progress:
-            progress(index, total, f"Планеты {system.name}")
+    def inspect(system: SystemRef) -> tuple[list[BodyScore], str | None]:
+        """Scored candidates of one system, or the reason it failed."""
         try:
             bodies = galaxy.bodies(system.id64)
         except GalaxyError as exc:
-            notes.append(f"{system.name}: {exc}")
-            continue
+            return [], str(exc)
         scored: list[BodyScore] = []
         for body in bodies:
             if not predicate.is_candidate(
@@ -527,9 +633,24 @@ def collect_candidates(
                     ),
                 )
             )
+        scored.sort(key=lambda item: -item.probability)
+        return scored, None
+
+    inspected = _parallel_map(
+        systems,
+        inspect,
+        progress=_staged(progress, *_BODIES_SHARE),
+        cancel=cancel,
+        message=lambda _index, system: f"Планеты {system.name}",
+        workers=_workers_for(galaxy),
+    )
+
+    for system, (scored, error) in zip(systems, inspected):
+        if error is not None:
+            notes.append(f"{system.name}: {error}")
+            continue
         if not scored:
             continue
-        scored.sort(key=lambda item: -item.probability)
         results.append(
             SystemCandidates(
                 system=system,
@@ -566,8 +687,107 @@ def _jumps_to(hops: Sequence[Hop], point: tuple[float, float, float]) -> int:
     return reached + min(leg_jumps, max(1, int(math.ceil(along * leg_jumps - 1e-9))))
 
 
+def _staged(progress: Progress | None, base: float, span: float) -> Progress:
+    """Map one stage's ``done/total`` onto its slice of the route-wide bar.
+
+    Every stage would otherwise start its own bar from zero, and the page's
+    single line would jump back to the left twice per calculation.  The wrapper
+    reports a fraction in thousandths, so the app has one monotone number and
+    the stage's own counters stay private to the planner.
+    """
+
+    def report(done: int, total: int, message: str) -> None:
+        if progress is None:
+            return
+        share = done / total if total > 0 else 0.0
+        progress(int(round((base + span * share) * _BAR_SCALE)), _BAR_SCALE, message)
+
+    return report
+
+
+def _workers_for(galaxy: object) -> int:
+    """How many spatial queries may run at once for this galaxy client.
+
+    Spansh answers in a couple of seconds and each wait is pure latency, so a
+    handful of requests in flight is what makes a 13 000 ly corridor tolerable.
+    The local SQLite fallback shares a single connection, so it stays serial --
+    and so does every test double that does not opt in.
+    """
+    return _PARALLEL_WORKERS if getattr(galaxy, "thread_safe", False) else 1
+
+
+def _parallel_map(
+    items: Sequence[_Item],
+    work: Callable[[_Item], _Result],
+    *,
+    progress: Progress | None,
+    cancel: object | None,
+    message: Callable[[int, _Item], str],
+    workers: int = _PARALLEL_WORKERS,
+) -> list[_Result]:
+    """``work`` over ``items`` with a bounded pool; results keep their order.
+
+    Answers arrive in whatever order the network finishes them, so each one is
+    stored at the index it was asked for: the caller's ordering (route order,
+    and therefore the order of the table) must not depend on latency.
+
+    Only a bounded window is submitted, so cancelling stops quickly and a long
+    corridor never queues hundreds of requests nobody will read.
+    """
+    total = len(items)
+    if workers <= 1 or total <= 1:
+        results: list[_Result] = []
+        for index, item in enumerate(items):
+            _check_cancel(cancel)
+            results.append(work(item))
+            if progress:
+                progress(index + 1, total, message(index, item))
+        return results
+
+    completed: dict[int, _Result] = {}
+    queue = iter(enumerate(items))
+    pending: dict[Future[_Result], int] = {}
+    done = 0
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="stratum")
+    try:
+
+        def fill() -> None:
+            while len(pending) < workers * 2:
+                try:
+                    index, item = next(queue)
+                except StopIteration:
+                    return
+                if _cancel_requested(cancel):
+                    return
+                pending[pool.submit(work, item)] = index
+
+        fill()
+        # ``fill`` gives up on its first look when the run is already cancelled,
+        # and an empty ``pending`` would then leave the loop below unentered.
+        _check_cancel(cancel)
+        while pending:
+            _check_cancel(cancel)
+            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in finished:
+                index = pending.pop(future)
+                completed[index] = future.result()
+                done += 1
+                if progress:
+                    progress(done, total, message(index, items[index]))
+            fill()
+    finally:
+        # In-flight requests cannot be interrupted, but nothing queued behind
+        # them should still start once the run is over.
+        pool.shutdown(wait=True, cancel_futures=True)
+    return [completed[index] for index in range(total)]
+
+
+def _cancel_requested(cancel: object | None) -> bool:
+    return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
+
+
 def _check_cancel(cancel: object | None) -> None:
-    if cancel is not None and getattr(cancel, "is_set", lambda: False)():
+    if _cancel_requested(cancel):
         raise PlanCancelled("Расчёт отменён")
 
 

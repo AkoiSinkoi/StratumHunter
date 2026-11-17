@@ -43,6 +43,16 @@ class FakeGalaxy:
                 return system
         return None
 
+    def suggest_systems(self, prefix: str, limit: int = 8) -> list[str]:
+        folded = prefix.strip().casefold()
+        if len(folded) < 2:
+            return []
+        return [
+            system.name
+            for system in self._systems
+            if system.name.casefold().startswith(folded)
+        ][:limit]
+
     def systems_within(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[SystemRef]:

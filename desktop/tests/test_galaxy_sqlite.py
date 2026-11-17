@@ -3,12 +3,13 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 
 from stratum_desktop.galaxy import GalaxyError, SqliteGalaxy
-from stratum_desktop.importer import DumpError, import_dump
+from stratum_desktop.importer import DumpError, ImportCancelled, import_dump
 
 
 def _system(
@@ -107,6 +108,55 @@ def test_import_replaces_an_existing_database(database: Path, tmp_path: Path) ->
     before = database.stat().st_mtime_ns
     import_dump(tmp_path / "galaxy.jsonl", database)
     assert database.stat().st_mtime_ns != before
+
+
+def test_a_cancelled_import_leaves_the_old_database_intact(
+    database: Path, tmp_path: Path
+) -> None:
+    cancel = threading.Event()
+
+    def stop_after_the_first_batch(_read: int, _message: str) -> None:
+        cancel.set()
+
+    with pytest.raises(ImportCancelled):
+        import_dump(
+            tmp_path / "galaxy.jsonl",
+            database,
+            batch_size=1,
+            progress=stop_after_the_first_batch,
+            cancel=cancel,
+        )
+
+    assert not database.with_name(database.name + ".part").exists()
+    galaxy = SqliteGalaxy(database)
+    try:
+        assert galaxy.find_system("Alpha") is not None
+        assert galaxy.find_system("Beta") is not None
+    finally:
+        galaxy.close()
+
+
+def test_a_cancelled_import_does_not_create_a_new_database(
+    tmp_path: Path,
+) -> None:
+    source = write_dump(
+        tmp_path / "cancel.jsonl",
+        [_system(1, "Alpha", 0.0), _system(2, "Beta", 1.0)],
+    )
+    target = tmp_path / "new.db"
+    cancel = threading.Event()
+
+    with pytest.raises(ImportCancelled):
+        import_dump(
+            source,
+            target,
+            batch_size=1,
+            progress=lambda _read, _message: cancel.set(),
+            cancel=cancel,
+        )
+
+    assert not target.exists()
+    assert not target.with_name(target.name + ".part").exists()
 
 
 def test_import_reads_gzip(tmp_path: Path) -> None:

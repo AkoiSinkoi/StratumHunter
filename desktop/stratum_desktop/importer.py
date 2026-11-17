@@ -24,6 +24,7 @@ import bz2
 import gzip
 import json
 import sqlite3
+import threading
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,10 @@ class DumpError(RuntimeError):
     """The dump could not be read."""
 
 
+class ImportCancelled(RuntimeError):
+    """The user stopped the import."""
+
+
 @dataclass
 class ImportStats:
     systems: int = 0
@@ -101,8 +106,13 @@ def import_dump(
     *,
     progress: Progress | None = None,
     batch_size: int = 5000,
+    cancel: threading.Event | None = None,
 ) -> ImportStats:
-    """Stream ``source`` into a fresh SQLite database at ``target``."""
+    """Stream ``source`` into a fresh SQLite database at ``target``.
+
+    The database is built as ``<target>.part`` and renamed on success, so an
+    interrupted import never destroys the database the app is already using.
+    """
     source_path = Path(source)
     target_path = Path(target)
     if not source_path.is_file():
@@ -110,11 +120,12 @@ def import_dump(
     if target_path.resolve() == source_path.resolve():
         raise DumpError("Файл базы не может совпадать с файлом дампа")
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    if target_path.exists():
-        target_path.unlink()
+    partial = target_path.with_name(target_path.name + ".part")
+    if partial.exists():
+        partial.unlink()
 
     stats = ImportStats()
-    connection = sqlite3.connect(target_path)
+    connection = sqlite3.connect(partial)
     try:
         connection.executescript(SCHEMA)
         connection.execute("PRAGMA journal_mode=OFF")
@@ -123,6 +134,8 @@ def import_dump(
         body_rows: list[tuple[Any, ...]] = []
         with _open_text(source_path) as handle:
             for record in _iter_records(handle):
+                if cancel is not None and cancel.is_set():
+                    raise ImportCancelled("Импорт отменён")
                 stats.bytes_read = handle.tell() if _tellable(handle) else 0
                 id64 = _as_int(record.get("id64"))
                 name = _as_text(record.get("name"))
@@ -162,11 +175,27 @@ def import_dump(
             _flush(connection, system_rows, body_rows, stats)
         connection.executescript(INDEXES)
         connection.commit()
-    finally:
+    except BaseException:
         connection.close()
+        _remove_partial(partial)
+        raise
+    else:
+        connection.close()
+    if cancel is not None and cancel.is_set():
+        _remove_partial(partial)
+        raise ImportCancelled("Импорт отменён")
+    partial.replace(target_path)
     if progress:
         progress(stats.bytes_read, stats.summary())
     return stats
+
+
+def _remove_partial(path: Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
 
 
 def _flush(

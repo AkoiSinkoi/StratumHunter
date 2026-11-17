@@ -7,7 +7,7 @@ from tkinter import ttk
 from typing import Callable
 
 from .theme import Theme, get_theme
-from .widgets import Card
+from .widgets import Card, add_backdrop
 
 
 class TrainingTab(ttk.Frame):
@@ -28,15 +28,13 @@ class TrainingTab(ttk.Frame):
         header = ttk.Frame(self)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         header.columnconfigure(1, weight=1)
+        add_backdrop(header, self.theme)
         ttk.Button(
             header, text="Пересчитать отчёт", command=on_refresh
-        ).grid(row=0, column=0)
+        ).grid(row=0, column=0, sticky="w")
         ttk.Button(
             header, text="Показать журнал наблюдений", command=on_open_observations
         ).grid(row=0, column=1, sticky="w", padx=(8, 0))
-        ttk.Button(
-            header, text="Сбросить обучение", command=on_reset
-        ).grid(row=0, column=2, sticky="e")
 
         report_card = Card(
             self,
@@ -69,21 +67,32 @@ class TrainingTab(ttk.Frame):
         )
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.text.configure(yscrollcommand=scrollbar.set, state="disabled")
+        ttk.Button(
+            report_card.body, text="Сбросить обучение", command=on_reset
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
-        ttk.Label(
+        hint = Card(
             self,
+            title="Как читать отчёт",
+            theme=self.theme,
+        )
+        hint.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        ttk.Label(
+            hint.body,
             text=(
-                "Как читать отчёт: до появления проверенных пустых систем "
+                "До появления проверенных пустых систем "
                 "приложение показывает приор — это приоритет, а не вероятность. "
                 "После первого вылета с нулями включается обученная модель. "
                 "Калибровка — отдельный слой: она появляется только если "
                 "отложенная выборка подтверждает улучшение, и строка "
                 "«Калибровка» в отчёте говорит, применена ли она."
             ),
-            style="Hint.TLabel",
+            style="CardHint.TLabel",
             wraplength=900,
             justify="left",
-        ).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ).grid(row=0, column=0, sticky="w")
+
+        add_backdrop(self, self.theme)
 
     def set_report(self, text: str) -> None:
         self.text.configure(state="normal")
