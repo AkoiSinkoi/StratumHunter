@@ -30,12 +30,12 @@ from .galaxy import Galaxy, GalaxyError, RouteWaypoint, SystemRef, open_galaxy
 from .importer import DumpError, ImportCancelled, import_dump
 from .journal import (
     JournalProbe,
+    JournalReadResult,
+    JournalReader,
     JournalSnapshot,
     default_journal_directory,
     journal_candidates,
-    latest_journal_file,
     probe_directory,
-    read_snapshot,
 )
 from .learning import (
     ObservationStore,
@@ -101,6 +101,11 @@ STREAM_IDLE_BLINK_MS = 650
 #: it.  Hold the fast pulse briefly so the event is actually visible.
 STREAM_READ_HOLD_MS = 1200
 
+#: Above this many bytes a read runs on a worker thread.  Incremental deltas
+#: are normally a few kilobytes; the first read of an existing journal, or a
+#: rotation to a full one, is the case that must not freeze the window.
+JOURNAL_ASYNC_BYTES = 1024 * 1024
+
 
 @dataclass
 class _JournalGroup:
@@ -160,9 +165,11 @@ class StratumApp:
         root: tk.Tk,
         *,
         service_checker: Callable[..., tuple[ServiceStatus, ...]] = check_services,
+        journal_reader: JournalReader | None = None,
     ) -> None:
         self.root = root
         self._service_checker = service_checker
+        self._journal_reader = journal_reader or JournalReader()
         self.paths = AppPaths(default_data_directory()).ensure()
         self.settings_store = SettingsStore(self.paths.directory)
         self.settings = self.settings_store.load()
@@ -217,12 +224,15 @@ class StratumApp:
         #: Prefix completions already fetched, keyed by source and prefix.
         self._suggestion_cache: dict[tuple[str, str, str, str], tuple[str, ...]] = {}
 
-        # Journal state.  The snapshot is kept so the ship window and a theme
-        # rebuild do not re-read a multi-megabyte file, and so a poll that sees
-        # the same file size and mtime can skip parsing entirely.
+        # Journal state.  The reader keeps a byte offset, so a poll parses only
+        # what the game appended; the snapshot is kept so the ship card and a
+        # theme rebuild do not touch the file at all.
         self._journal_snapshot: JournalSnapshot | None = None
-        self._journal_signature: tuple[str, int, float] | None = None
         self._journal_error = ""
+        self._journal_announced = False
+        self._journal_reading = False
+        self._journal_refresh_pending = False
+        self._journal_worker: threading.Thread | None = None
         self._journal_poll_id: str | None = None
         self._stream_idle_id: str | None = None
         self.stream_pill: StatusPill | None = None
@@ -982,40 +992,38 @@ class StratumApp:
             f"Журнал: {Path(probe.journal).name} — обновлён {stamp}"
         )
 
-    def _journal_file_signature(self) -> tuple[str, int, float] | None:
-        """Cheap check before parsing: the newest journal's path, size and time."""
-        try:
-            path = latest_journal_file(self._journal_directory())
-            if path is None:
-                return None
-            stat = path.stat()
-        except OSError:
-            return None
-        return (str(path), int(stat.st_size), float(stat.st_mtime))
-
     def _set_stream_status(
-        self, connected: bool, *, reading: bool = False
+        self,
+        connected: bool,
+        *,
+        reading: bool = False,
+        hold: bool = True,
     ) -> None:
         """Paint the journal-stream lamp and pick its pulse rate.
 
         ``connected`` means a journal snapshot is available; ``reading`` is set
-        for the short pulse after a fresh read.  The lamp is green only while
+        while an actual read is in progress.  The lamp is green only while
         connected, and the fast rhythm is used only for a read, never for an
-        idle stream.
+        idle stream.  ``hold`` keeps the fast pulse briefly after a quick read;
+        a long worker read passes ``hold=False`` so the pulse stays fast for as
+        long as the parse takes.
         """
         pill = self.stream_pill
         if pill is None:
             return
         pill.set_status(connected, "OnStream")
-        if connected and reading:
+        if reading:
             pill.set_blink_interval(STREAM_BLINK_MS)
-            self._hold_stream_blink()
+            if hold:
+                self._hold_stream_blink()
+            else:
+                self._cancel_stream_hold()
             return
         self._cancel_stream_hold()
         pill.set_blink_interval(STREAM_IDLE_BLINK_MS)
 
     def _hold_stream_blink(self) -> None:
-        """Keep the fast pulse visible after the synchronous read finishes."""
+        """Keep the fast pulse visible after a read finishes."""
         self._cancel_stream_hold()
         try:
             self._stream_idle_id = self.root.after(
@@ -1074,62 +1082,155 @@ class StratumApp:
     def _refresh_journal(
         self, *, force: bool = False, reapply: bool = False
     ) -> JournalSnapshot | None:
-        """Read the newest journal only when its file changed.
+        """Apply newly appended journal lines to the cached snapshot.
 
-        ``force`` is for the reload button and for a theme rebuild.  ``reapply``
-        pushes the cached confirmations into the freshly built route table
-        without re-reading the file.
+        The reader keeps a byte offset, so an idle poll costs one ``stat`` and
+        an active game only parses the lines it has just written.  ``force``
+        re-reads the whole file (reload button, theme rebuild, settings save).
+        A big re-read runs on a worker thread; the delta polls are small enough
+        to stay on the window thread and keep the callers synchronous.
+
+        ``reapply`` pushes the cached confirmations into a freshly built route
+        table without touching the file.
         """
-        signature = self._journal_file_signature()
-        self._set_journal_status(probe_directory(self._journal_directory()))
-        if not force and signature == self._journal_signature:
+        directory = self._journal_directory()
+        self._set_journal_status(probe_directory(directory))
+
+        if self._journal_reading:
+            # One read at a time: the reader's offset must not be advanced by
+            # two workers, and probing it while a worker mutates the offset
+            # would race.  A reload asked for meanwhile runs right after.
+            if force:
+                self._journal_refresh_pending = True
+            if reapply and self._journal_snapshot is not None:
+                self._apply_journal(self._journal_snapshot, reapply=True)
+            return self._journal_snapshot
+
+        scan = self._journal_reader.probe(directory, force=force)
+
+        if (
+            not force
+            and not scan.error
+            and scan.path
+            and not scan.reload
+            and scan.pending_bytes == 0
+        ):
             self._set_stream_status(self._journal_snapshot is not None)
             if reapply and self._journal_snapshot is not None:
                 self._apply_journal(self._journal_snapshot, reapply=True)
             return self._journal_snapshot
 
-        previous_jump_range = self._ship_jump_range()
-        try:
-            snapshot = read_snapshot(self._journal_directory())
-            error = ""
-        except OSError as exc:
-            snapshot = None
-            error = f"Журнал не прочитан: {exc}"
+        if reapply and self._journal_snapshot is not None:
+            self._apply_journal(self._journal_snapshot, reapply=True)
 
+        work = scan.size if scan.reload else scan.pending_bytes
+        if work > JOURNAL_ASYNC_BYTES:
+            self._start_journal_read(directory, force=force, reapply=reapply)
+            return self._journal_snapshot
+
+        # The fast pulse marks an actual read.  The hold keeps it visible even
+        # though a delta parse is a few hundred microseconds long.
+        self._set_stream_status(self._journal_snapshot is not None, reading=True)
+        try:
+            result = self._journal_reader.read(directory, force=force)
+        except OSError as exc:
+            result = JournalReadResult(
+                snapshot=self._journal_snapshot,
+                error=f"Журнал не прочитан: {exc}",
+            )
+        self._apply_journal_result(result, reapply=reapply, force=force)
+        return self._journal_snapshot
+
+    def _start_journal_read(
+        self, directory: Path | None, *, force: bool, reapply: bool
+    ) -> None:
+        """Parse a large journal on a worker thread."""
+        if self._journal_reading:
+            if force:
+                self._journal_refresh_pending = True
+            return
+        self._journal_reading = True
+        self._set_stream_status(
+            self._journal_snapshot is not None, reading=True, hold=False
+        )
+
+        def worker() -> None:
+            try:
+                result = self._journal_reader.read(directory, force=force)
+            except Exception as exc:  # defensive: a poll must not crash
+                result = JournalReadResult(
+                    snapshot=self._journal_reader.snapshot,
+                    error=f"Журнал не прочитан: {type(exc).__name__}: {exc}",
+                )
+            self._post("journal", (result, reapply, force))
+
+        self._journal_worker = threading.Thread(target=worker, daemon=True)
+        self._journal_worker.start()
+
+    def _apply_journal_result(
+        self,
+        result: JournalReadResult,
+        *,
+        reapply: bool = False,
+        force: bool = False,
+    ) -> None:
+        """Install a read result on the window thread."""
+        self._journal_reading = False
+        snapshot = result.snapshot
+        previous_jump_range = self._ship_jump_range()
         changed = snapshot != self._journal_snapshot
+        self._journal_error = result.error
         self._journal_snapshot = snapshot
-        self._journal_error = error
-        jump_range = self._ship_jump_range()
-        if jump_range is not None and (
-            force
-            or previous_jump_range is None
-            or abs(jump_range - previous_jump_range) > 1e-9
-        ):
-            # A journal ship is more trustworthy than the stored default, but
-            # a range the commander typed for this route must survive ordinary
-            # polls: only a new ship/loadout or an explicit reload replaces it.
-            self.route_tab.set_jump_range(jump_range)
+
         if snapshot is None:
-            self._journal_signature = signature
             self._set_stream_status(False)
-            if changed or force:
+            if changed or force or result.error or not self._journal_announced:
                 self.route_tab.set_journal_status(
-                    error or "Журнал: не найден — отметки вводятся вручную"
+                    result.error
+                    or "Журнал: не найден — отметки вводятся вручную"
                 )
                 self._refresh_ship_panel()
-            return None
+            self._journal_announced = True
+        else:
+            jump_range = self._ship_jump_range()
+            if jump_range is not None and (
+                force
+                or previous_jump_range is None
+                or abs(jump_range - previous_jump_range) > 1e-9
+            ):
+                # A journal ship is more trustworthy than the stored default,
+                # but a range the commander typed for this route must survive
+                # ordinary polls: only a new ship/loadout or an explicit reload
+                # replaces it.
+                self.route_tab.set_jump_range(jump_range)
+            if result.error:
+                self.route_tab.set_journal_status(result.error)
+            else:
+                self._remember_journal_ship(snapshot.ship)
+                if (
+                    changed
+                    or result.changed
+                    or result.reloaded
+                    or force
+                    or reapply
+                ):
+                    self._apply_journal(
+                        snapshot, reapply=reapply or force
+                    )
+            if changed or force or result.error:
+                self._refresh_ship_panel()
+            self._set_stream_status(
+                not result.error,
+                reading=not result.error
+                and (result.changed or result.reloaded or force),
+            )
+            self._journal_announced = True
 
-        self._journal_signature = (
-            snapshot.journal_file,
-            snapshot.journal_size,
-            snapshot.journal_mtime,
-        )
-        self._remember_journal_ship(snapshot.ship)
-        self._apply_journal(snapshot, reapply=reapply or force)
-        if changed or force:
-            self._refresh_ship_panel()
-        self._set_stream_status(True, reading=True)
-        return snapshot
+        if self._journal_refresh_pending:
+            self._journal_refresh_pending = False
+            self._start_journal_read(
+                self._journal_directory(), force=True, reapply=False
+            )
 
     def _apply_journal(
         self, snapshot: JournalSnapshot, *, reapply: bool = False
@@ -2041,6 +2142,11 @@ class StratumApp:
                     self.route_tab.set_status(str(payload))
             elif kind == "services":
                 self._apply_service_statuses(payload)
+            elif kind == "journal":
+                result, reapply, force = payload
+                self._apply_journal_result(
+                    result, reapply=reapply, force=force
+                )
             elif kind == "download_progress":
                 self.settings_tab.set_download_progress(str(payload))
             elif kind == "question":

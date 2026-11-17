@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from collections.abc import Iterator
 from dataclasses import replace
@@ -12,12 +13,18 @@ import pytest
 
 from stratum_desktop import tabs_stats
 from stratum_desktop.app import (
+    JOURNAL_ASYNC_BYTES,
     STREAM_BLINK_MS,
     STREAM_IDLE_BLINK_MS,
     StratumApp,
 )
 from stratum_desktop.connectivity import ServiceStatus, default_statuses
-from stratum_desktop.journal import JournalSnapshot, OrganicScan
+from stratum_desktop.journal import (
+    JournalReadResult,
+    JournalScan,
+    JournalSnapshot,
+    OrganicScan,
+)
 from stratum_desktop.settings import Settings
 from stratum_desktop.ships import ship_profile
 from stratum_desktop.stats import DayStat, StatsSnapshot
@@ -36,6 +43,53 @@ class FakeTable:
 
     def render(self, rows: Any) -> None:
         self.rows = list(rows)
+
+
+class FakeJournalReader:
+    """Deterministic stand-in for the incremental journal reader.
+
+    Window tests care about the snapshot's effect, not about reading a real
+    ``Saved Games`` folder.  Every new snapshot makes the next probe look
+    reloadable, so a forced or ordinary refresh applies it exactly once.
+    """
+
+    def __init__(self, snapshot: JournalSnapshot | None = None) -> None:
+        self._snapshot = snapshot
+        self._dirty = True
+
+    def set_snapshot(self, snapshot: JournalSnapshot | None) -> None:
+        self._snapshot = snapshot
+        self._dirty = True
+
+    @property
+    def snapshot(self) -> JournalSnapshot | None:
+        return self._snapshot
+
+    def probe(
+        self, directory: Any = None, *, force: bool = False
+    ) -> JournalScan:
+        snapshot = self._snapshot
+        if snapshot is None:
+            return JournalScan(reload=force or self._dirty)
+        return JournalScan(
+            path=snapshot.journal_file,
+            size=snapshot.journal_size,
+            mtime=snapshot.journal_mtime,
+            reload=force or self._dirty,
+        )
+
+    def read(
+        self, directory: Any = None, *, force: bool = False
+    ) -> JournalReadResult:
+        self._dirty = False
+        return JournalReadResult(
+            snapshot=self._snapshot,
+            changed=True,
+            reloaded=True,
+            bytes_read=(
+                self._snapshot.journal_size if self._snapshot else 0
+            ),
+        )
 
 
 @pytest.fixture()
@@ -330,8 +384,11 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
-    app = StratumApp(root, service_checker=fake_service_checker)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
 
     assert set(app._pages) == {"route", "stats", "settings", "training"}
     assert not hasattr(app, "notebook")
@@ -361,8 +418,11 @@ def test_the_stream_pill_is_green_and_pulses_faster_while_reading(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
-    app = StratumApp(root, service_checker=fake_service_checker)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
 
     assert app.stream_pill is not None
     assert app.stream_pill._text == "OnStream"
@@ -378,6 +438,13 @@ def test_the_stream_pill_is_green_and_pulses_faster_while_reading(
     app._stream_idle()
 
     assert app.stream_pill._blink_ms == STREAM_IDLE_BLINK_MS
+
+    # Reading is an activity even before the first snapshot: fast pulse, but
+    # the colour still tells the truth (offline until data arrives).
+    app._set_stream_status(False, reading=True)
+    assert app.stream_pill._online is False
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
+    app._stream_idle()
 
     app._set_stream_status(False)
 
@@ -396,8 +463,11 @@ def test_the_stream_pill_is_restored_after_a_theme_rebuild(
         journal_size=100,
         journal_mtime=1.0,
     )
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
-    app = StratumApp(root, service_checker=fake_service_checker)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(loaded),
+    )
     first = app.stream_pill
     assert first is not None
     assert first._online is True
@@ -416,6 +486,95 @@ def test_the_stream_pill_is_restored_after_a_theme_rebuild(
     assert app._stream_idle_id is None
 
 
+def test_a_large_journal_read_runs_off_the_window_thread(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    loaded = JournalSnapshot(
+        ship="PythonMkII",
+        system="Brestla",
+        system_id64=123456,
+        journal_file="C:/fake/Journal.2026-11-17T100000.01.log",
+        journal_size=100,
+        journal_mtime=1.0,
+    )
+
+    class SlowReader:
+        """First read is instant; an armed read is large and blocks."""
+
+        def __init__(self) -> None:
+            self.armed = False
+            self.snapshot = loaded
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.thread_name = ""
+
+        def probe(self, directory: Any = None, *, force: bool = False) -> JournalScan:
+            return JournalScan(
+                path=loaded.journal_file,
+                size=JOURNAL_ASYNC_BYTES + 1 if self.armed else 100,
+                mtime=loaded.journal_mtime,
+                reload=force or self.armed,
+            )
+
+        def read(
+            self, directory: Any = None, *, force: bool = False
+        ) -> JournalReadResult:
+            if not self.armed:
+                return JournalReadResult(
+                    snapshot=loaded, changed=True, reloaded=force
+                )
+            self.thread_name = threading.current_thread().name
+            self.started.set()
+            assert self.release.wait(timeout=5)
+            return JournalReadResult(
+                snapshot=self.snapshot,
+                changed=True,
+                reloaded=True,
+                bytes_read=self.snapshot.journal_size,
+            )
+
+    reader = SlowReader()
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=reader,  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(app, "_journal_directory", lambda: tmp_path)
+    app._stream_idle()
+
+    assert app.stream_pill is not None
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_IDLE_BLINK_MS
+
+    # A 1 MiB+ reload must leave the window thread immediately.
+    reader.armed = True
+    app._refresh_journal(force=True)
+
+    assert reader.started.wait(timeout=5)
+    assert reader.thread_name != threading.main_thread().name
+    assert app._journal_reading is True
+    # Existing data keeps the lamp green; an active read uses the fast pulse.
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
+    # The fast pulse must last for the whole parse, not expire after 1.2 s.
+    assert app._stream_idle_id is None
+
+    reader.release.set()
+    kind, payload = app._queue.get(timeout=5)
+    assert kind == "journal"
+    result, reapply, force = payload
+    app._apply_journal_result(result, reapply=reapply, force=force)
+
+    assert app._journal_reading is False
+    assert app._journal_snapshot is not None
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
+    assert app._stream_idle_id is not None
+    app._stream_idle()
+    assert app.stream_pill._blink_ms == STREAM_IDLE_BLINK_MS
+
+
 def test_the_loaded_ship_fills_the_route_jump_range(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -429,9 +588,11 @@ def test_the_loaded_ship_fills_the_route_jump_range(
         journal_size=100,
         journal_mtime=1.0,
     )
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
-
-    app = StratumApp(root, service_checker=fake_service_checker)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(loaded),
+    )
 
     assert app.route_tab.jump_range() == pytest.approx(17.925301)
     assert app._collect_settings().jump_range == pytest.approx(17.925301)
@@ -451,8 +612,12 @@ def test_a_manual_jump_range_survives_a_poll_of_the_same_ship(
         journal_size=100,
         journal_mtime=1.0,
     )
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
-    app = StratumApp(root, service_checker=fake_service_checker)
+    reader = FakeJournalReader(loaded)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=reader,
+    )
     app.route_tab.set_jump_range(25.0)
 
     updated = replace(
@@ -460,7 +625,7 @@ def test_a_manual_jump_range_survives_a_poll_of_the_same_ship(
         updated_at="2026-11-17T10:05:00Z",
         journal_size=200,
     )
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: updated)
+    reader.set_snapshot(updated)
 
     app._refresh_journal()
 
@@ -476,11 +641,14 @@ def test_the_status_window_reports_the_local_database(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
     database = tmp_path / "spansh.db"
     database.write_bytes(b"SQLite format 3\x00" + b"\x00" * 64)
 
-    app = StratumApp(root, service_checker=fake_service_checker)
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
 
     assert app._database_for_check() == database
     app._refresh_database_status()
@@ -512,11 +680,11 @@ def test_app_applies_journal_confirmations_without_double_counting(
         journal_size=100,
         journal_mtime=1.0,
     )
-    monkeypatch.setattr(
-        "stratum_desktop.app.read_snapshot", lambda *_args: snapshot
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(snapshot),
     )
-
-    app = StratumApp(root, service_checker=fake_service_checker)
 
     assert app.stream_pill is not None
     assert app.stream_pill._online is True

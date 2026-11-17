@@ -12,6 +12,7 @@ from stratum_desktop.journal import (
     JOURNAL_PREFIX,
     JOURNAL_SUFFIX,
     STRATUM_TECTONICAS_SPECIES,
+    JournalReader,
     is_stratum_genus,
     is_target_species,
     journal_candidates,
@@ -372,6 +373,297 @@ def test_a_scan_with_was_footfalled_marks_the_body_taken() -> None:
     # Only the body the game flagged is taken; a scan without the flag and a
     # scan with ``false`` are unknown, not visited.
     assert snapshot.footfalled_keys == {(10477373803, "brestla 5")}
+
+
+# --------------------------------------------------------------------------- #
+# Incremental reading
+# --------------------------------------------------------------------------- #
+
+
+def append_raw(path: Path, text: str) -> int:
+    """Append exact UTF-8 bytes (no Windows newline translation)."""
+    encoded = text.encode("utf-8")
+    with path.open("ab") as handle:
+        handle.write(encoded)
+    return len(encoded)
+
+
+def organic_analyse(
+    body: int = 12, system_id: int = 123456
+) -> dict[str, object]:
+    return {
+        "event": "ScanOrganic",
+        "ScanType": "Analyse",
+        "Body": body,
+        "SystemAddress": system_id,
+        "Genus": "$Codex_Ent_Stratum_Genus_Name;",
+        "Species": STRATUM_TECTONICAS_SPECIES,
+        "timestamp": "2026-11-17T10:10:00Z",
+    }
+
+
+def test_the_reader_parses_only_the_appended_bytes(tmp_path: Path) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Sol", "SystemAddress": 1}],
+    )
+    reader = JournalReader()
+
+    first = reader.read(tmp_path)
+
+    assert first.snapshot is not None
+    assert first.snapshot.system == "Sol"
+    assert first.reloaded is True
+    assert first.bytes_read == path.stat().st_size
+    assert reader.offset == path.stat().st_size
+
+    appended = json.dumps(
+        {
+            "event": "FSDJump",
+            "StarSystem": "Alioth",
+            "SystemAddress": 42,
+        }
+    ) + "\n"
+    written = append_raw(path, appended)
+
+    second = reader.read(tmp_path)
+
+    assert second.snapshot is not None
+    assert second.snapshot.system == "Alioth"
+    assert second.snapshot.system_id64 == 42
+    # Only the delta crossed the boundary: the old Location was not re-parsed.
+    assert second.bytes_read == written
+    assert second.changed is True
+    assert second.reloaded is False
+    assert reader.offset == path.stat().st_size
+
+
+def test_probe_reports_pending_bytes_before_parsing(tmp_path: Path) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Sol"}],
+    )
+    reader = JournalReader()
+
+    before = reader.probe(tmp_path)
+    assert before.reload is True
+    assert before.pending_bytes == 0
+
+    reader.read(tmp_path)
+    idle = reader.probe(tmp_path)
+    assert idle.reload is False
+    assert idle.pending_bytes == 0
+
+    written = append_raw(
+        path, json.dumps({"event": "FSDJump", "StarSystem": "Alioth"}) + "\n"
+    )
+    pending = reader.probe(tmp_path)
+    assert pending.reload is False
+    assert pending.pending_bytes == written
+
+
+def test_a_partial_last_line_is_held_until_its_newline_arrives(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / f"{JOURNAL_PREFIX}2026-11-17T100000.01{JOURNAL_SUFFIX}"
+    first_line = (
+        json.dumps(
+            {"event": "Location", "StarSystem": "Sol", "SystemAddress": 1}
+        )
+        + "\n"
+    )
+    second_line = json.dumps(
+        {"event": "FSDJump", "StarSystem": "Alioth", "SystemAddress": 42}
+    )
+    split = 20
+    path.write_text(first_line + second_line[:split], encoding="utf-8")
+    reader = JournalReader()
+
+    first = reader.read(tmp_path)
+
+    assert first.snapshot is not None
+    assert first.snapshot.system == "Sol"
+    # The unfinished line is counted in the offset but not applied.
+    assert reader.offset == path.stat().st_size
+
+    written = append_raw(path, second_line[split:] + "\n")
+    second = reader.read(tmp_path)
+
+    assert second.snapshot is not None
+    assert second.snapshot.system == "Alioth"
+    assert second.snapshot.system_id64 == 42
+    assert second.bytes_read == written
+
+
+def test_a_partial_organic_line_is_parsed_exactly_once(tmp_path: Path) -> None:
+    event = json.dumps(organic_analyse())
+    path = tmp_path / f"{JOURNAL_PREFIX}2026-11-17T100000.01{JOURNAL_SUFFIX}"
+    path.write_text(event[:30], encoding="utf-8")
+    reader = JournalReader()
+
+    assert reader.read(tmp_path).snapshot is not None
+    assert reader.snapshot is not None
+    assert reader.snapshot.organic_targets == ()
+
+    append_raw(path, event[30:] + "\n")
+    result = reader.read(tmp_path)
+
+    assert result.snapshot is not None
+    assert len(result.snapshot.organic_targets) == 1
+
+    # A second poll with nothing new must not add the same find again.
+    again = reader.read(tmp_path)
+    assert again.changed is False
+    assert again.snapshot is not None
+    assert len(again.snapshot.organic_targets) == 1
+
+
+def test_rotation_reloads_the_new_file_without_duplicating(
+    tmp_path: Path,
+) -> None:
+    old = write_journal(
+        tmp_path,
+        "2026-11-16T100000.01",
+        [organic_analyse()],
+    )
+    new = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Alioth"}],
+    )
+    os.utime(old, (2_000_000, 2_000_000))
+    os.utime(new, (1_000_000, 1_000_000))
+    reader = JournalReader()
+
+    first = reader.read(tmp_path)
+    assert first.snapshot is not None
+    assert len(first.snapshot.organic_targets) == 1
+
+    # The game starts a fresh journal: it becomes the newest file.
+    os.utime(new, (3_000_000, 3_000_000))
+    second = reader.read(tmp_path)
+
+    assert second.reloaded is True
+    assert second.snapshot is not None
+    assert second.snapshot.journal_file == str(new)
+    assert second.snapshot.system == "Alioth"
+    # The new journal is a different history: old finds must not leak into it.
+    assert second.snapshot.organic_targets == ()
+    assert second.bytes_read == new.stat().st_size
+
+
+def test_a_truncated_journal_is_read_from_the_start(tmp_path: Path) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {"event": "Location", "StarSystem": "Sol"},
+            {"event": "FSDJump", "StarSystem": "Alioth"},
+        ],
+    )
+    reader = JournalReader()
+    first = reader.read(tmp_path)
+    assert first.snapshot is not None
+    assert first.snapshot.system == "Alioth"
+
+    shorter = json.dumps(
+        {"event": "Location", "StarSystem": "Brestla"}
+    ) + "\n"
+    path.write_text(shorter, encoding="utf-8")
+
+    second = reader.read(tmp_path)
+
+    assert second.reloaded is True
+    assert second.snapshot is not None
+    assert second.snapshot.system == "Brestla"
+    assert reader.offset == path.stat().st_size
+
+
+def test_a_replacement_under_the_same_name_is_detected_by_identity(
+    tmp_path: Path,
+) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Sol"}],
+    )
+    replacement = tmp_path / f"{path.name}.new"
+    replacement.write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in (
+                {"event": "Location", "StarSystem": "Alioth"},
+                {"event": "FSDJump", "StarSystem": "Alioth"},
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # The replacement must be at least as long as the old file, so only the
+    # inode change (not truncation) can trigger a reload.
+    assert replacement.stat().st_size >= path.stat().st_size
+    if replacement.stat().st_ino in (0, path.stat().st_ino):
+        pytest.skip("filesystem does not expose distinct inodes")
+    reader = JournalReader()
+    first = reader.read(tmp_path)
+    assert first.snapshot is not None
+    assert first.snapshot.system == "Sol"
+
+    os.replace(replacement, path)
+
+    second = reader.read(tmp_path)
+    assert second.reloaded is True
+    assert second.snapshot is not None
+    assert second.snapshot.system == "Alioth"
+
+
+def test_a_forced_re_read_keeps_one_copy_of_each_find(
+    tmp_path: Path,
+) -> None:
+    write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {
+                "event": "SAAScanComplete",
+                "SystemAddress": 123456,
+                "BodyName": "Synuefe XX-X 4 a",
+                "BodyID": 12,
+            },
+            organic_analyse(),
+        ],
+    )
+    reader = JournalReader()
+
+    first = reader.read(tmp_path)
+    assert first.snapshot is not None
+    assert len(first.snapshot.organic) == 1
+
+    forced = reader.read(tmp_path, force=True)
+
+    assert forced.reloaded is True
+    assert forced.snapshot is not None
+    assert len(forced.snapshot.organic) == 1
+    assert forced.snapshot.analysed_keys == {(123456, "synuefe xx-x 4 a")}
+
+
+def test_a_missing_journal_clears_the_reader(tmp_path: Path) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Sol"}],
+    )
+    reader = JournalReader()
+    assert reader.read(tmp_path).snapshot is not None
+
+    path.unlink()
+    result = reader.read(tmp_path)
+
+    assert result.snapshot is None
+    assert result.changed is True
+    assert reader.snapshot is None
 
 
 # --------------------------------------------------------------------------- #

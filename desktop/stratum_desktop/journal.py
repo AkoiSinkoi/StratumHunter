@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -308,50 +308,60 @@ def probe_directory(directory: Path | str | None) -> JournalProbe:
         directory=typed, journal=str(journal), updated=float(stamp)
     )
 
+@dataclass
+class _JournalState:
+    """Mutable accumulator for journal events.
 
+    Shared by the one-shot parser and the incremental reader so both apply an
+    event exactly the same way.  Every collection is keyed by a stable identity
+    (system/body/species), which is what keeps a re-read from duplicating a
+    find.
+    """
 
-def parse_journal(handle: TextIO) -> JournalSnapshot:
-    """Apply journal events in order and return the final snapshot."""
-    ship = ""
-    ship_name = ""
-    system = ""
-    system_id = 0
+    ship: str = ""
+    ship_name: str = ""
+    system: str = ""
+    system_id: int = 0
     fuel: float | None = None
     capacity: float | None = None
     jump_range: float | None = None
-    updated_at = ""
-    body_name = ""
-    body_id = 0
+    updated_at: str = ""
+    body_name: str = ""
+    body_id: int = 0
+    system_names: dict[int, str] = field(default_factory=dict)
+    body_names: dict[tuple[str, str], str] = field(default_factory=dict)
+    organic: dict[str, OrganicScan] = field(default_factory=dict)
+    dss: dict[str, DssScan] = field(default_factory=dict)
+    footfalled: dict[tuple[int, str], FootfalledBody] = field(
+        default_factory=dict
+    )
 
-    system_names: dict[int, str] = {}
-    body_names: dict[tuple[str, str], str] = {}
-    organic: dict[str, OrganicScan] = {}
-    dss: dict[str, DssScan] = {}
-    footfalled: dict[tuple[int, str], FootfalledBody] = {}
-
-    for raw_line in handle:
-        line = raw_line.strip()
+    def apply_line(self, line: str) -> None:
+        """Apply one JSON line, ignoring the half-written tail of a journal."""
+        line = line.strip()
         if not line:
-            continue
+            return
         try:
             record = json.loads(line)
         except ValueError:
             # A half-written last line happens while the game is running.
-            continue
-        if not isinstance(record, dict):
-            continue
+            return
+        if isinstance(record, dict):
+            self.apply(record)
+
+    def apply(self, record: dict[str, Any]) -> None:
         event = record.get("event")
         if not isinstance(event, str):
-            continue
+            return
 
         timestamp = _as_text(record.get("timestamp"))
         if timestamp:
-            updated_at = timestamp
+            self.updated_at = timestamp
 
-        record_system_id = _as_int(record.get("SystemAddress")) or system_id
-        record_system_name = _as_text(record.get("StarSystem")) or system
+        record_system_id = _as_int(record.get("SystemAddress")) or self.system_id
+        record_system_name = _as_text(record.get("StarSystem")) or self.system
         if record_system_id and record_system_name:
-            system_names[record_system_id] = record_system_name
+            self.system_names[record_system_id] = record_system_name
 
         event_body_name = _as_text(record.get("BodyName"))
         event_body_id = _as_int(record.get("BodyID"))
@@ -359,7 +369,7 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
             # ScanOrganic carries the numeric id in Body and has no BodyName.
             event_body_id = _as_int(record.get("Body")) or event_body_id
         if event_body_name and event_body_id:
-            body_names[
+            self.body_names[
                 _body_map_key(
                     record_system_id,
                     record_system_name,
@@ -368,54 +378,62 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
             ] = event_body_name
 
         if event == "LoadGame":
-            ship = _as_text(record.get("Ship")) or ship
+            self.ship = _as_text(record.get("Ship")) or self.ship
             # Starting on foot reports the suit as "Ship" and its 1.0 energy
             # cell as fuel.  Carrying that into the ship card would turn a
             # real 16-ton tank into "1.0 / 16.0", so it is not ship fuel.
-            if "suit" not in ship.casefold():
-                fuel = _latest_float(
-                    fuel, record.get("FuelLevel"), record.get("Fuel")
+            if "suit" not in self.ship.casefold():
+                self.fuel = _latest_float(
+                    self.fuel, record.get("FuelLevel"), record.get("Fuel")
                 )
-                capacity = _latest_float(
-                    capacity, _fuel_capacity(record.get("FuelCapacity"))
+                self.capacity = _latest_float(
+                    self.capacity, _fuel_capacity(record.get("FuelCapacity"))
                 )
         elif event == "Loadout":
-            ship = _as_text(record.get("Ship")) or ship
-            ship_name = _as_text(record.get("ShipName")) or ship_name
-            jump_range = _latest_float(jump_range, record.get("MaxJumpRange"))
-            fuel = _latest_float(fuel, record.get("FuelLevel"), record.get("Fuel"))
-            capacity = _latest_float(
-                capacity,
+            self.ship = _as_text(record.get("Ship")) or self.ship
+            self.ship_name = _as_text(record.get("ShipName")) or self.ship_name
+            self.jump_range = _latest_float(
+                self.jump_range, record.get("MaxJumpRange")
+            )
+            self.fuel = _latest_float(
+                self.fuel, record.get("FuelLevel"), record.get("Fuel")
+            )
+            self.capacity = _latest_float(
+                self.capacity,
                 _fuel_capacity(record.get("FuelCapacity")),
                 record.get("MaxFuel"),
             )
         elif event in SYSTEM_EVENTS:
-            system = _as_text(record.get("StarSystem")) or system
-            system_id = _as_int(record.get("SystemAddress")) or system_id
-            fuel = _latest_float(fuel, record.get("FuelLevel"), record.get("Fuel"))
+            self.system = _as_text(record.get("StarSystem")) or self.system
+            self.system_id = (
+                _as_int(record.get("SystemAddress")) or self.system_id
+            )
+            self.fuel = _latest_float(
+                self.fuel, record.get("FuelLevel"), record.get("Fuel")
+            )
         elif event == "ScanOrganic":
             organic_scan = _organic_scan(
                 record,
                 system_name=record_system_name,
                 system_id64=record_system_id,
-                body_names=body_names,
-                current_body_name=body_name,
-                current_body_id=body_id,
+                body_names=self.body_names,
+                current_body_name=self.body_name,
+                current_body_id=self.body_id,
                 timestamp=timestamp,
             )
             if organic_scan is not None:
-                previous = organic.get(organic_scan.key)
+                previous = self.organic.get(organic_scan.key)
                 if previous is not None:
                     organic_scan = replace(
                         organic_scan,
                         body_name=organic_scan.body_name or previous.body_name,
                         timestamp=organic_scan.timestamp or previous.timestamp,
                     )
-                organic[organic_scan.key] = organic_scan
+                self.organic[organic_scan.key] = organic_scan
         elif event == "Scan":
             footfall = _footfalled_body(record)
             if footfall is not None:
-                footfalled[footfall.key] = footfall
+                self.footfalled[footfall.key] = footfall
         elif event == "SAAScanComplete":
             dss_scan = DssScan(
                 system_name=record_system_name,
@@ -426,54 +444,264 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
                 efficiency_target=_as_int(record.get("EfficiencyTarget")),
                 timestamp=timestamp,
             )
-            dss[dss_scan.key] = dss_scan
+            self.dss[dss_scan.key] = dss_scan
 
         if event in JUMP_EVENTS:
-            body_name = ""
-            body_id = 0
+            self.body_name = ""
+            self.body_id = 0
         elif event == "Location" and not event_body_name:
-            body_name = ""
-            body_id = 0
+            self.body_name = ""
+            self.body_id = 0
         elif event_body_name:
-            body_name = event_body_name
-            body_id = event_body_id
+            self.body_name = event_body_name
+            self.body_id = event_body_id
 
-    snapshot = JournalSnapshot(
-        ship=ship,
-        ship_name=ship_name,
-        system=system,
-        fuel=fuel,
-        fuel_capacity=capacity,
-        max_jump_range=jump_range,
-        updated_at=updated_at,
-        system_id64=system_id,
-        body_name=body_name,
-        body_id=body_id,
-        organic=_resolve_organics(organic, body_names, system_names),
-        dss_bodies=tuple(dss.values()),
-        footfalled=tuple(footfalled[key] for key in sorted(footfalled)),
-    )
-    return snapshot
+    def snapshot(self) -> JournalSnapshot:
+        return JournalSnapshot(
+            ship=self.ship,
+            ship_name=self.ship_name,
+            system=self.system,
+            fuel=self.fuel,
+            fuel_capacity=self.capacity,
+            max_jump_range=self.jump_range,
+            updated_at=self.updated_at,
+            system_id64=self.system_id,
+            body_name=self.body_name,
+            body_id=self.body_id,
+            organic=_resolve_organics(
+                self.organic, self.body_names, self.system_names
+            ),
+            dss_bodies=tuple(self.dss.values()),
+            footfalled=tuple(
+                self.footfalled[key] for key in sorted(self.footfalled)
+            ),
+        )
+
+
+def parse_journal(handle: TextIO) -> JournalSnapshot:
+    """Apply journal events in order and return the final snapshot."""
+    state = _JournalState()
+    for raw_line in handle:
+        state.apply_line(raw_line)
+    return state.snapshot()
+
+
+@dataclass(frozen=True)
+class JournalScan:
+    """What a directory offers the incremental reader right now.
+
+    The app uses this to decide whether a read is a no-op and whether the work
+    is large enough to move off the window thread.  ``reload`` means the
+    reader's accumulated state cannot be extended: the journal was rotated,
+    truncated, replaced under the same name, or an explicit reload was asked
+    for.
+    """
+
+    path: str = ""
+    size: int = 0
+    mtime: float = 0.0
+    reload: bool = False
+    pending_bytes: int = 0
+    error: str = ""
+
+    @property
+    def usable(self) -> bool:
+        return bool(self.path) and not self.error
+
+
+@dataclass(frozen=True)
+class JournalReadResult:
+    """The outcome of one incremental read."""
+
+    snapshot: JournalSnapshot | None = None
+    changed: bool = False
+    reloaded: bool = False
+    bytes_read: int = 0
+    error: str = ""
+
+
+class JournalReader:
+    """Incremental, read-only reader for the newest journal file.
+
+    The reader remembers the byte offset of the last complete line and the
+    partial trailing bytes, so a poll parses only what the game appended since
+    the previous call.  The offset advances by exactly the bytes fetched, and a
+    line without its newline is held in ``_tail`` until the rest arrives.
+
+    A different file, a shorter file or a changed inode means the old
+    accumulator cannot be trusted: the state is reset and the whole file is
+    parsed again.  The accumulator is keyed by system/body/species, so a
+    re-read produces the same snapshot instead of duplicate finds.
+    """
+
+    def __init__(self) -> None:
+        self._path = ""
+        self._identity: tuple[int, int] | None = None
+        self._offset = 0
+        self._tail = b""
+        self._state = _JournalState()
+        self._snapshot: JournalSnapshot | None = None
+        self._error = ""
+
+    @property
+    def snapshot(self) -> JournalSnapshot | None:
+        return self._snapshot
+
+    @property
+    def offset(self) -> int:
+        """Byte position after the last complete line already applied."""
+        return self._offset
+
+    @property
+    def error(self) -> str:
+        return self._error
+
+    def reset(self) -> None:
+        """Forget the file and everything parsed from it."""
+        self._path = ""
+        self._identity = None
+        self._offset = 0
+        self._tail = b""
+        self._state = _JournalState()
+        self._snapshot = None
+        self._error = ""
+
+    def probe(
+        self, directory: Path | str | None = None, *, force: bool = False
+    ) -> JournalScan:
+        """Stat the newest journal and say what the next read would do."""
+        journal = latest_journal_file(_journal_root(directory))
+        if journal is None:
+            return JournalScan(reload=bool(self._path or self._snapshot))
+        try:
+            stat = journal.stat()
+        except OSError as exc:
+            return JournalScan(
+                path=str(journal), error=f"журнал не читается: {exc}"
+            )
+        path = str(journal)
+        identity = _file_identity(stat)
+        size = int(stat.st_size)
+        reload_required = (
+            force
+            or path != self._path
+            or identity != self._identity
+            or size < self._offset
+        )
+        return JournalScan(
+            path=path,
+            size=size,
+            mtime=float(stat.st_mtime),
+            reload=reload_required,
+            pending_bytes=(
+                0 if reload_required else max(0, size - self._offset)
+            ),
+        )
+
+    def read(
+        self, directory: Path | str | None = None, *, force: bool = False
+    ) -> JournalReadResult:
+        """Apply bytes appended since the previous call.
+
+        ``force`` always re-reads the whole file.  A missing journal clears the
+        reader; an unreadable one leaves the previous snapshot in place and
+        reports the error, because a transient file lock must not erase the
+        commander's progress.
+        """
+        scan = self.probe(directory, force=force)
+        if scan.error:
+            self._error = f"Журнал не прочитан: {scan.error}"
+            return JournalReadResult(
+                snapshot=self._snapshot, error=self._error
+            )
+        if not scan.path:
+            changed = self._snapshot is not None
+            self.reset()
+            return JournalReadResult(
+                snapshot=None, changed=changed, reloaded=changed
+            )
+
+        journal = Path(scan.path)
+        try:
+            handle = journal.open("rb")
+        except OSError as exc:
+            self._error = f"Журнал не прочитан: {exc}"
+            return JournalReadResult(
+                snapshot=self._snapshot, error=self._error
+            )
+        try:
+            with handle:
+                before = os.fstat(handle.fileno())
+                identity = _file_identity(before)
+                size_before = int(before.st_size)
+                # Decide from the handle we actually opened, not from the
+                # earlier stat: the game may have rotated the file in between.
+                reloaded = (
+                    force
+                    or scan.path != self._path
+                    or identity != self._identity
+                    or size_before < self._offset
+                )
+                handle.seek(0 if reloaded else self._offset)
+                data = handle.read()
+                after = os.fstat(handle.fileno())
+        except OSError as exc:
+            self._error = f"Журнал не прочитан: {exc}"
+            return JournalReadResult(
+                snapshot=self._snapshot, error=self._error
+            )
+
+        if reloaded:
+            self._state = _JournalState()
+            self._tail = b""
+            self._offset = 0
+        self._path = scan.path
+        self._identity = identity
+        self._error = ""
+        if data:
+            self._consume(data)
+
+        snapshot = replace(
+            self._state.snapshot(),
+            journal_file=scan.path,
+            journal_size=int(after.st_size),
+            journal_mtime=float(after.st_mtime),
+        )
+        self._snapshot = snapshot
+        return JournalReadResult(
+            snapshot=snapshot,
+            changed=reloaded or bool(data),
+            reloaded=reloaded,
+            bytes_read=len(data),
+        )
+
+    def _consume(self, data: bytes) -> None:
+        """Apply every complete line in ``data``; keep the unfinished tail."""
+        chunk = self._tail + data
+        lines = chunk.split(b"\n")
+        # The last element has no newline yet: a line the game is still
+        # writing.  Holding it is what lets the next poll parse it exactly
+        # once instead of dropping it or parsing half of it.
+        self._tail = lines.pop()
+        for raw in lines:
+            self._state.apply_line(
+                raw.decode("utf-8-sig", errors="replace")
+            )
+        self._offset += len(data)
 
 
 def read_snapshot(directory: Path | str | None = None) -> JournalSnapshot | None:
     """Snapshot from the newest journal file, or ``None`` when there is none."""
-    root = Path(directory) if directory is not None else default_journal_directory()
-    journal = latest_journal_file(root)
-    if journal is None:
-        return None
-    try:
-        stat = journal.stat()
-        with journal.open("r", encoding="utf-8-sig", errors="replace") as handle:
-            snapshot = parse_journal(handle)
-    except OSError:
-        return None
-    return replace(
-        snapshot,
-        journal_file=str(journal),
-        journal_size=int(stat.st_size),
-        journal_mtime=float(stat.st_mtime),
-    )
+    return JournalReader().read(directory, force=True).snapshot
+
+
+def _journal_root(directory: Path | str | None) -> Path | None:
+    return Path(directory) if directory is not None else default_journal_directory()
+
+
+def _file_identity(stat: os.stat_result) -> tuple[int, int]:
+    """Device and inode, so a replaced journal is not mistaken for growth."""
+    return (int(getattr(stat, "st_dev", 0)), int(getattr(stat, "st_ino", 0)))
 
 
 def is_stratum_genus(genus: str, genus_name: str = "") -> bool:
@@ -646,6 +874,9 @@ __all__ = [
     "DssScan",
     "FootfalledBody",
     "JournalProbe",
+    "JournalReadResult",
+    "JournalReader",
+    "JournalScan",
     "JournalSnapshot",
     "OrganicScan",
     "default_journal_directory",
