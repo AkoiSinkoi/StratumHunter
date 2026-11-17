@@ -106,12 +106,37 @@ class StratumApp:
     def _build(self) -> None:
         apply_styles(self.root, self.theme)
         self.root.title(f"Stratum Hunter {__version__} — поиск Stratum Tectonicas")
-        self.root.geometry("1280x860")
+        self.root.geometry("1280x880")
         self.root.minsize(980, 640)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # The live status board is the visual reference: a quiet charcoal
+        # header, a large orange title, a muted subtitle and a thin accent rule
+        # separating the brand from the working area.
+        header = tk.Frame(self.root, background=self.theme.window_bg)
+        header.pack(fill="x", padx=18, pady=(14, 0))
+        tk.Label(
+            header,
+            text=f"STRATUM HUNTER  {__version__}",
+            background=self.theme.window_bg,
+            foreground=self.theme.accent_fg,
+            font=("Segoe UI", 19, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            header,
+            text="поиск Stratum Tectonicas · модульный монолит · гипотезы с процентами",
+            background=self.theme.window_bg,
+            foreground=self.theme.muted_fg,
+            font=("Segoe UI", 10),
+            anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+        tk.Frame(
+            header, height=2, background=self.theme.accent_fg
+        ).pack(fill="x", pady=(10, 0))
+
         self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
+        self.notebook.pack(fill="both", expand=True, padx=12, pady=(10, 12))
 
         self.route_tab = RouteTab(
             self.notebook,

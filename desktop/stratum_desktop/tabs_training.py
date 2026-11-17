@@ -7,6 +7,7 @@ from tkinter import ttk
 from typing import Callable
 
 from .theme import Theme, get_theme
+from .widgets import Card
 
 
 class TrainingTab(ttk.Frame):
@@ -37,12 +38,21 @@ class TrainingTab(ttk.Frame):
             header, text="Сбросить обучение", command=on_reset
         ).grid(row=0, column=2, sticky="e")
 
-        self.text = tk.Text(
+        report_card = Card(
             self,
+            title="Отчёт по модели",
+            note="Приор, обученная модель и калибровка — отдельные слои; отчёт говорит, что применено.",
+            theme=self.theme,
+        )
+        report_card.grid(row=1, column=0, sticky="nsew")
+        report_card.body.rowconfigure(0, weight=1)
+        report_card.body.columnconfigure(0, weight=1)
+        self.text = tk.Text(
+            report_card.body,
             wrap="word",
             height=26,
-            padx=10,
-            pady=10,
+            padx=12,
+            pady=12,
             background=self.theme.cell_bg,
             foreground=self.theme.text_fg,
             insertbackground=self.theme.insert_fg,
@@ -53,9 +63,11 @@ class TrainingTab(ttk.Frame):
             highlightbackground=self.theme.border_fg,
             font=("Consolas", 10),
         )
-        self.text.grid(row=1, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
-        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            report_card.body, orient="vertical", command=self.text.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
         self.text.configure(yscrollcommand=scrollbar.set, state="disabled")
 
         ttk.Label(

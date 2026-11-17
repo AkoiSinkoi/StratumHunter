@@ -40,6 +40,69 @@ class RowSpec:
     highlight: bool = False
 
 
+class Card(tk.Frame):
+    """A dashboard-style panel: a border, a heading and a padded body.
+
+    Tk has no rounded corners, so the card is a square panel with a one-pixel
+    border, a warm panel background and a small uppercase heading.  That is the
+    same visual grammar as the live status board: section heading above, card
+    content below, orange reserved for headings and numbers.
+
+    ``body`` is where the caller places widgets; it already uses the
+    ``Card.TFrame`` style, so ttk children must use the matching ``Card.*``
+    styles rather than the window-level defaults.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        title: str = "",
+        note: str = "",
+        theme: Theme | None = None,
+        padding: tuple[int, int] = (14, 12),
+    ) -> None:
+        palette = theme or get_theme(None)
+        super().__init__(
+            master,
+            background=palette.panel_bg,
+            highlightthickness=1,
+            highlightbackground=palette.border_fg,
+            highlightcolor=palette.border_fg,
+            borderwidth=0,
+        )
+        self.theme = palette
+        self.columnconfigure(0, weight=1)
+
+        row = 0
+        if title:
+            tk.Label(
+                self,
+                text=title.upper(),
+                background=palette.panel_bg,
+                foreground=palette.accent_fg,
+                font=("Segoe UI", 10, "bold"),
+                anchor="w",
+            ).grid(row=row, column=0, sticky="ew", padx=16, pady=(12, 0))
+            row += 1
+        if note:
+            tk.Label(
+                self,
+                text=note,
+                background=palette.panel_bg,
+                foreground=palette.muted_fg,
+                font=("Segoe UI", 9),
+                anchor="w",
+                justify="left",
+            ).grid(row=row, column=0, sticky="ew", padx=16, pady=(2, 0))
+            row += 1
+
+        self.body = ttk.Frame(self, style="Card.TFrame", padding=padding)
+        self.body.grid(row=row, column=0, sticky="nsew")
+        self.body.columnconfigure(0, weight=1)
+        self.rowconfigure(row, weight=1)
+
+
 class ScrollTable(ttk.Frame):
     """Header plus rows, scrolled vertically, rebuilt on every render."""
 
@@ -116,7 +179,9 @@ class ScrollTable(ttk.Frame):
     # -- internals ------------------------------------------------------- #
 
     def _build_header(self) -> None:
-        self._header_frame = ttk.Frame(self._holder)
+        self._header_frame = tk.Frame(
+            self._holder, background=self.theme.header_bg
+        )
         self._header_frame.grid(row=0, column=0, sticky="ew")
         for column_index, column in enumerate(self._columns):
             label = tk.Label(
@@ -124,17 +189,33 @@ class ScrollTable(ttk.Frame):
                 text=column.title,
                 width=column.width // 7,
                 anchor=column.anchor,
-                background=self.theme.panel_bg,
+                background=self.theme.header_bg,
                 foreground=self.theme.accent_fg,
                 font=("Segoe UI", 9, "bold"),
             )
-            label.grid(row=0, column=column_index, padx=2, pady=3, sticky="ew")
+            label.grid(
+                row=0, column=column_index, padx=6, pady=7, sticky="ew"
+            )
             self._header_frame.columnconfigure(column_index, minsize=column.pixels)
+        rule = tk.Frame(
+            self._header_frame, height=1, background=self.theme.border_fg
+        )
+        rule.grid(
+            row=1,
+            column=0,
+            columnspan=max(1, len(self._columns)),
+            sticky="ew",
+        )
 
     def _build_row(self, index: int, row: RowSpec) -> None:
-        frame = ttk.Frame(self._holder)
+        if row.highlight:
+            cell_bg = self.theme.row_highlight_bg
+        elif index % 2 == 0:
+            cell_bg = self.theme.row_alt_bg
+        else:
+            cell_bg = self.theme.row_bg
+        frame = tk.Frame(self._holder, background=cell_bg)
         frame.grid(row=index, column=0, sticky="ew", pady=(0, 1))
-        cell_bg = self.theme.row_highlight_bg if row.highlight else self.theme.row_bg
         for column_index, column in enumerate(self._columns):
             value = row.values.get(column.key, "")
             widget: tk.Misc
@@ -162,9 +243,10 @@ class ScrollTable(ttk.Frame):
                         self.theme.accent_fg if row.highlight else self.theme.text_fg
                     ),
                     justify="left",
+                    font=("Segoe UI", 9),
                 )
             widget.grid(
-                row=0, column=column_index, padx=2, pady=2, sticky="ew"
+                row=0, column=column_index, padx=6, pady=4, sticky="ew"
             )
             frame.columnconfigure(column_index, minsize=column.pixels)
 
@@ -207,13 +289,13 @@ class ProgressCard(tk.Frame):
             highlightthickness=1,
             highlightbackground=palette.border_fg,
             highlightcolor=palette.border_fg,
-            padx=16,
-            pady=10,
+            padx=18,
+            pady=12,
         )
         self.theme = palette
         self._fraction = 0.0
         self._value = "—"
-        self._bar_height = 10
+        self._bar_height = 12
 
         self.columnconfigure(0, weight=1)
 
@@ -222,7 +304,7 @@ class ProgressCard(tk.Frame):
             text=title.upper(),
             background=palette.panel_bg,
             foreground=palette.muted_fg,
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 9, "bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
@@ -235,7 +317,7 @@ class ProgressCard(tk.Frame):
             text=self._value,
             background=palette.panel_bg,
             foreground=palette.accent_fg,
-            font=("Segoe UI", 24, "bold"),
+            font=("Segoe UI", 30, "bold"),
             anchor="w",
         )
         self._value_label.grid(row=1, column=0, columnspan=2, sticky="w")
@@ -243,7 +325,7 @@ class ProgressCard(tk.Frame):
         self._bar = tk.Canvas(
             self,
             height=self._bar_height,
-            background=palette.entry_bg,
+            background=palette.row_alt_bg,
             highlightthickness=0,
             borderwidth=0,
         )
@@ -356,10 +438,28 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         "TLabelframe.Label", background=palette.window_bg, foreground=palette.accent_fg
     )
     style.configure(
+        "AppTitle.TLabel",
+        background=palette.window_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 20, "bold"),
+    )
+    style.configure(
+        "AppSub.TLabel",
+        background=palette.window_bg,
+        foreground=palette.muted_fg,
+        font=("Segoe UI", 10),
+    )
+    style.configure(
         "Header.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
         font=("Segoe UI", 9, "bold"),
+    )
+    style.configure(
+        "Section.TLabel",
+        background=palette.window_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 10, "bold"),
     )
     style.configure(
         "Title.TLabel",
@@ -370,6 +470,77 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
     style.configure(
         "Hint.TLabel", background=palette.window_bg, foreground=palette.muted_fg
     )
+    # Card surfaces.  Every ttk widget placed inside a Card uses one of these
+    # styles; otherwise clam paints the window background and the card looks
+    # like a window with holes in it.
+    style.configure("Card.TFrame", background=palette.panel_bg)
+    style.configure(
+        "Card.TLabel", background=palette.panel_bg, foreground=palette.text_fg
+    )
+    style.configure(
+        "CardHint.TLabel",
+        background=palette.panel_bg,
+        foreground=palette.muted_fg,
+    )
+    style.configure(
+        "CardTitle.TLabel",
+        background=palette.panel_bg,
+        foreground=palette.accent_fg,
+        font=("Segoe UI", 10, "bold"),
+    )
+    style.configure(
+        "Card.TRadiobutton",
+        background=palette.panel_bg,
+        foreground=palette.text_fg,
+        indicatorcolor=palette.entry_bg,
+    )
+    style.map(
+        "Card.TRadiobutton",
+        background=[("active", palette.panel_bg)],
+        foreground=[("active", palette.accent_fg)],
+    )
+    style.configure(
+        "Card.TCheckbutton",
+        background=palette.panel_bg,
+        foreground=palette.text_fg,
+    )
+    style.configure(
+        "Card.TEntry",
+        fieldbackground=palette.entry_bg,
+        foreground=palette.entry_fg,
+        insertcolor=palette.insert_fg,
+        bordercolor=palette.border_fg,
+    )
+    style.configure(
+        "Card.TCombobox",
+        fieldbackground=palette.entry_bg,
+        background=palette.button_bg,
+        foreground=palette.entry_fg,
+        arrowcolor=palette.accent_fg,
+    )
+    style.map(
+        "Card.TCombobox",
+        fieldbackground=[("readonly", palette.entry_bg)],
+        foreground=[("readonly", palette.entry_fg)],
+        background=[("active", palette.button_active_bg)],
+    )
+    style.configure(
+        "Card.TNotebook",
+        background=palette.panel_bg,
+        bordercolor=palette.border_fg,
+    )
+    style.configure(
+        "Card.TNotebook.Tab",
+        background=palette.header_bg,
+        foreground=palette.muted_fg,
+        padding=(14, 5),
+    )
+    style.map(
+        "Card.TNotebook.Tab",
+        background=[("selected", palette.row_highlight_bg)],
+        foreground=[("selected", palette.accent_fg)],
+    )
+    style.configure("Card.TSeparator", background=palette.border_fg)
     style.configure(
         "TButton",
         background=palette.button_bg,
@@ -450,7 +621,7 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
     )
     style.configure(
         "TNotebook.Tab",
-        background=palette.panel_bg,
+        background=palette.header_bg,
         foreground=palette.muted_fg,
         padding=(14, 5),
     )
@@ -477,4 +648,11 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         root.configure(background=palette.window_bg)
 
 
-__all__ = ["Column", "ProgressCard", "RowSpec", "ScrollTable", "apply_styles"]
+__all__ = [
+    "Card",
+    "Column",
+    "ProgressCard",
+    "RowSpec",
+    "ScrollTable",
+    "apply_styles",
+]

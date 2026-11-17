@@ -8,7 +8,7 @@ from typing import Callable, Sequence
 
 from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
 from .theme import Theme
-from .widgets import Column, ProgressCard, RowSpec, ScrollTable
+from .widgets import Card, Column, ProgressCard, RowSpec, ScrollTable
 
 SYSTEM_COLUMNS: tuple[Column, ...] = (
     Column("index", "№", 40, "center"),
@@ -95,34 +95,41 @@ class RouteTab(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
 
-        header = ttk.Frame(self)
+        form_card = Card(
+            self,
+            title="Маршрут",
+            note="Цель — дальше 3000 св. лет от Солнца; проценты — гипотезы, не гарантия.",
+            theme=self.theme,
+        )
+        form_card.grid(row=0, column=0, sticky="ew")
+        header = ttk.Frame(form_card.body, style="Card.TFrame")
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
         header.columnconfigure(4, weight=1)
 
-        ttk.Label(header, text="Начальная система").grid(
+        ttk.Label(header, text="Начальная система", style="Card.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 6)
         )
         ttk.Entry(header, textvariable=self.start_var, width=28).grid(
             row=0, column=1, sticky="ew", padx=(0, 16)
         )
-        ttk.Label(header, text="Конечная система").grid(
+        ttk.Label(header, text="Конечная система", style="Card.TLabel").grid(
             row=0, column=2, sticky="w", padx=(0, 6)
         )
         ttk.Entry(header, textvariable=self.end_var, width=28).grid(
             row=0, column=3, columnspan=2, sticky="ew"
         )
 
-        ttk.Label(header, text="Дистанция прыжка, св. лет").grid(
-            row=1, column=0, sticky="w", pady=(8, 0)
-        )
+        ttk.Label(
+            header, text="Дистанция прыжка, св. лет", style="Card.TLabel"
+        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(header, textvariable=self.jump_var, width=10).grid(
             row=1, column=1, sticky="w", pady=(8, 0)
         )
         ttk.Label(
             header,
             text="Корабль прыгает не дальше, чем это значение",
-            style="Hint.TLabel",
+            style="CardHint.TLabel",
         ).grid(row=1, column=2, columnspan=3, sticky="w", pady=(8, 0))
 
         actions = ttk.Frame(self)
@@ -153,7 +160,7 @@ class RouteTab(ttk.Frame):
         self.progress_card = ProgressCard(self, theme=self.theme)
         self.progress_card.grid(row=2, column=0, sticky="ew", pady=(4, 8))
         controls = self.progress_card.controls
-        ttk.Label(controls, text="Сейчас в:", style="Hint.TLabel").grid(
+        ttk.Label(controls, text="Сейчас в:", style="CardHint.TLabel").grid(
             row=0, column=0, padx=(0, 6)
         )
         self._progress_box = ttk.Combobox(
@@ -172,10 +179,21 @@ class RouteTab(ttk.Frame):
         self._next_button.grid(row=0, column=2, padx=(6, 0))
         self._next_button.configure(state="disabled")
 
-        notebook = ttk.Notebook(self)
-        notebook.grid(row=3, column=0, sticky="nsew")
+        results_card = Card(
+            self,
+            title="Результаты",
+            note="Кандидаты в коридоре; топ-10 — порядок облёта, если времени мало.",
+            theme=self.theme,
+        )
+        results_card.grid(row=3, column=0, sticky="nsew")
+        results_card.body.rowconfigure(0, weight=1)
+        results_card.body.columnconfigure(0, weight=1)
+        notebook = ttk.Notebook(results_card.body, style="Card.TNotebook")
+        notebook.grid(row=0, column=0, sticky="nsew")
 
-        systems_frame = ttk.Frame(notebook, padding=(0, 6, 0, 0))
+        systems_frame = ttk.Frame(
+            notebook, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
         systems_frame.columnconfigure(0, weight=1)
         systems_frame.rowconfigure(1, weight=1)
         systems_frame.grid_propagate(False)
@@ -185,7 +203,7 @@ class RouteTab(ttk.Frame):
                 "Системы на маршруте. В последнем столбце укажите, сколько "
                 "Stratum Tectonicas вы нашли в системе (0 — осмотрели, пусто)."
             ),
-            style="Hint.TLabel",
+            style="CardHint.TLabel",
         ).grid(row=0, column=0, sticky="w")
         self.systems_table = ScrollTable(
             systems_frame, SYSTEM_COLUMNS, height=300, theme=self.theme
@@ -193,7 +211,9 @@ class RouteTab(ttk.Frame):
         self.systems_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(systems_frame, text="Системы")
 
-        planets_frame = ttk.Frame(notebook, padding=(0, 6, 0, 0))
+        planets_frame = ttk.Frame(
+            notebook, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
         planets_frame.columnconfigure(0, weight=1)
         planets_frame.rowconfigure(1, weight=1)
         planets_frame.grid_propagate(False)
@@ -203,7 +223,7 @@ class RouteTab(ttk.Frame):
                 "Топ-10 планет по вероятности на всём маршруте. "
                 "Это и есть порядок облёта, если времени мало."
             ),
-            style="Hint.TLabel",
+            style="CardHint.TLabel",
         ).grid(row=0, column=0, sticky="w")
         self.planets_table = ScrollTable(
             planets_frame, PLANET_COLUMNS, height=300, theme=self.theme

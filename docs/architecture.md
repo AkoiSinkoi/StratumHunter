@@ -1,7 +1,7 @@
 # Stratum Hunter — архитектура, алгоритмы и карта проверки
 
 **Версия:** desktop 0.1.0, server 0.2.0
-**Состояние:** срез кода — коммит `7bd726b` (ветка `TheFirstProjED_NC`), 141 локальный тест, 27 файлов под mypy, self-test EXE 16/16. Настоящий документ добавлен следующим коммитом и описывает именно этот срез.
+**Состояние:** срез кода после P0-7 и UI-1 (ветка `TheFirstProjED_NC`), 234 локальных теста, 31 файл под mypy, self-test EXE 16/16.
 **Назначение документа:** дать внешней модели (или человеку) достаточно точное описание системы, чтобы найти логические разрывы, проверить математику и предложить другие алгоритмы. Это не пользовательская инструкция; она лежит рядом с `desktop/README.md` и `README.md`.
 
 > Все числа в приложении — гипотезы с вероятностной шкалой, а не гарантия находки. Ни один модуль не читает память игры, не внедряется в процесс и не изменяет клиент: только журналы, публичные API и наложение поверх окна.
@@ -727,7 +727,7 @@ Severity: **H** — влияет на выводы или решения; **M** 
 ```powershell
 cd stratum-hunter\desktop
 ..\..\.venv\Scripts\python.exe -m pytest                 # 141 passed
-..\..\.venv\Scripts\python.exe -m mypy stratum_desktop tests tools   # 27 files, clean
+..\..\.venv\Scripts\python.exe -m mypy stratum_desktop tests tools   # 31 files, clean
 ..\..\.venv\Scripts\python.exe -m stratum_desktop --selftest         # PASS (16/16)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 `
     -Python ..\..\.venv\Scripts\python.exe
@@ -742,7 +742,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 `
 * seed: 204 строки (`seed_positives.jsonl`); исходный датасет проекта — 208 подтверждённых находок, четыре записи отсеяны фильтрами `make_seed.py` (подробно: `docs/seed-provenance.md`, машинный паспорт — `desktop/stratum_desktop/data/seed_provenance.json`);
 * `MIN_POSITIVES=30`, `MIN_NEGATIVES=12`, `DEFAULT_L2=2.0`;
 * self-test: 16 пунктов, включая отказ цели в пузыре, отказ отрицательного числа, переключение темы и сохранение чисел;
-* тесты: 226.
+* тесты: 234;
+* UI-1: тёмная тема повторяет live-дашборд (тёплый уголь, кремовый текст, оранжевые акценты), карточки разделов, зебра таблиц; переключение темы перерисовывает окно целиком.
 
 ---
 

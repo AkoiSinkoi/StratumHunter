@@ -40,7 +40,7 @@ class SettingsTab(ttk.Frame):
         self.columnconfigure(1, weight=1)
 
         row = 0
-        ttk.Label(self, text="Источник данных", style="Title.TLabel").grid(
+        ttk.Label(self, text="Источник данных", style="Section.TLabel").grid(
             row=row, column=0, columnspan=3, sticky="w"
         )
         row += 1
@@ -92,7 +92,7 @@ class SettingsTab(ttk.Frame):
             row=row, column=0, columnspan=3, sticky="ew", pady=(16, 10)
         )
         row += 1
-        ttk.Label(self, text="Поиск", style="Title.TLabel").grid(
+        ttk.Label(self, text="Поиск", style="Section.TLabel").grid(
             row=row, column=0, columnspan=3, sticky="w"
         )
         row += 1
@@ -147,7 +147,7 @@ class SettingsTab(ttk.Frame):
             row=row, column=0, columnspan=3, sticky="ew", pady=(16, 10)
         )
         row += 1
-        ttk.Label(self, text="Интерфейс", style="Title.TLabel").grid(
+        ttk.Label(self, text="Интерфейс", style="Section.TLabel").grid(
             row=row, column=0, columnspan=3, sticky="w"
         )
         row += 1
@@ -165,8 +165,9 @@ class SettingsTab(ttk.Frame):
         ttk.Label(
             self,
             text=(
-                "Тёмная тема — оранжевый текст на почти чёрном фоне. "
-                "Тема применяется сразу, окно перерисовывается."
+                "Тёмная тема — тёплый уголь, кремовый текст и оранжевые "
+                "акценты, как на live-дашборде. Тема применяется сразу, "
+                "окно перерисовывается целиком."
             ),
             style="Hint.TLabel",
             wraplength=760,

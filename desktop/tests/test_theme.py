@@ -26,8 +26,10 @@ DARK_SURFACES = (
     DARK.window_bg,
     DARK.panel_bg,
     DARK.row_bg,
-    DARK.canvas_bg,
+    DARK.row_alt_bg,
     DARK.row_highlight_bg,
+    DARK.header_bg,
+    DARK.canvas_bg,
 )
 
 
@@ -72,6 +74,28 @@ def test_dark_background_is_actually_dark() -> None:
     assert luminance(DARK.window_bg) < 0.02
     assert luminance(DARK.cell_bg) < 0.02
     assert luminance(DARK.window_bg) < luminance(DARK.text_fg)
+
+
+def test_dark_surfaces_are_warm_charcoal_not_neutral_grey() -> None:
+    # The live board's background is warm: red > green > blue on every panel.
+    # A neutral grey would still pass contrast, but it would not be the same
+    # visual language as the dashboard.
+    for surface in (
+        DARK.window_bg,
+        DARK.panel_bg,
+        DARK.header_bg,
+        DARK.row_alt_bg,
+        DARK.row_highlight_bg,
+    ):
+        text = surface.lstrip("#")
+        red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
+        assert red > green > blue, surface
+
+
+def test_table_stripes_and_cards_are_visible_but_quiet() -> None:
+    assert contrast_ratio(DARK.row_alt_bg, DARK.row_bg) > 1.02
+    assert contrast_ratio(DARK.panel_bg, DARK.window_bg) > 1.05
+    assert contrast_ratio(DARK.header_bg, DARK.row_bg) > 1.05
 
 
 def test_orange_text_is_actually_warm() -> None:
