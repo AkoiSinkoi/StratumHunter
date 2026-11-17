@@ -56,9 +56,10 @@ PLANET_COLUMNS: tuple[Column, ...] = (
 )
 
 SORT_OPTIONS = {
-    "Сначала вероятные системы": "probability",
+    "Порядок облёта": "tour",
     "Сначала много планет": "bodies",
     "Сначала близко к старту": "distance",
+    "Сначала вероятные системы": "probability",
 }
 
 #: How many route systems the table shows.  The marshal flies a handful of the
@@ -156,7 +157,7 @@ class RouteTab(ttk.Frame):
         form_card = Card(
             left,
             title="Маршрут",
-            note="Цель — дальше 3000 св. лет от Солнца; проценты — гипотезы, не гарантия.",
+            note="Облёт 10 лучших систем вокруг старта; проценты — гипотезы, не гарантия.",
             theme=self.theme,
         )
         form_card.grid(row=0, column=0, sticky="nsew")
@@ -175,7 +176,7 @@ class RouteTab(ttk.Frame):
             width=24,
         )
         self.start_entry.grid(row=0, column=1, sticky="ew")
-        ttk.Label(header, text="Конечная система", style="Card.TLabel").grid(
+        ttk.Label(header, text="Конечная система (резерв)", style="Card.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
         )
         self.end_entry = SuggestEntry(
@@ -186,18 +187,27 @@ class RouteTab(ttk.Frame):
             width=24,
         )
         self.end_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        # The route is built from the start only; a destination is kept for the
+        # neutron-route and fuel-work that comes later.  A disabled field says
+        # that honestly instead of letting the commander type into a stub.
+        self.end_entry.configure(state="disabled")
+        ttk.Label(
+            header,
+            text="Облёт строится от начальной системы; поле оставлено на будущее",
+            style="CardHint.TLabel",
+        ).grid(row=2, column=1, sticky="w", pady=(2, 0))
 
         ttk.Label(
             header, text="Дистанция прыжка, св. лет", style="Card.TLabel"
-        ).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        ).grid(row=3, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
         ttk.Entry(header, textvariable=self.jump_var, width=10).grid(
-            row=2, column=1, sticky="w", pady=(6, 0)
+            row=3, column=1, sticky="w", pady=(6, 0)
         )
         ttk.Label(
             header,
             text="Корабль прыгает не дальше, чем это значение",
             style="CardHint.TLabel",
-        ).grid(row=3, column=1, sticky="w", pady=(2, 0))
+        ).grid(row=4, column=1, sticky="w", pady=(2, 0))
 
         # The actions belong to the route card: pressing "Рассчитать" is part
         # of filling the route, not a separate strip under the panel.
@@ -656,13 +666,15 @@ class RouteTab(ttk.Frame):
     def _ordered_results(self) -> list[SystemCandidates]:
         """Every scored system, ordered the way the table asks for."""
         ordered = list(self._results)
-        mode = SORT_OPTIONS.get(self.sort_var.get(), "probability")
+        mode = SORT_OPTIONS.get(self.sort_var.get(), "tour")
         if mode == "bodies":
             ordered.sort(key=lambda item: (-len(item.bodies), -item.system_probability))
         elif mode == "distance":
             ordered.sort(key=lambda item: (item.distance_from_start, -item.system_probability))
-        else:
+        elif mode == "probability":
             ordered.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
+        # "tour" keeps the order the planner chose: the stops are already
+        # ranked by expected finds and then arranged into the cheapest walk.
         return ordered
 
     def _listed_results(self) -> list[SystemCandidates]:

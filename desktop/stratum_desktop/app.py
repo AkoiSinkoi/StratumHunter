@@ -42,6 +42,8 @@ from .learning import (
 )
 from .model import LogisticScorer, PriorScorer, Scorer, report
 from .planner import (
+    TOUR_SYSTEMS,
+    TOUR_TIME_BUDGET,
     BodyScore,
     PlanCancelled,
     PlannerError,
@@ -51,6 +53,7 @@ from .planner import (
     collect_candidates,
     plan_from_waypoints,
     plan_route,
+    plan_system_tour,
     top_planets,
 )
 from .services_window import ServicesWindow
@@ -73,9 +76,11 @@ from .widgets import (
     apply_styles,
 )
 
-#: The project hunts Stratum Tectonicas outside the bubble.  3000 ly from Sol
-#: is the agreed lower bound for a *target* system; a route may of course start
-#: inside the bubble.
+#: The bubble's edge, in light years from Sol.  Inside it almost every planet
+#: has already been visited by somebody, so a Stratum found there is a find
+#: without the first-footfall bonus.  The tour promises that bonus at every stop,
+#: so a start inside the bubble is refused with an explanation -- there is no
+#: weaker route on offer.
 MIN_TARGET_DISTANCE_FROM_SOL = 3000.0
 
 #: The journal is a local text file that grows while the game runs.  Polling it
@@ -95,20 +100,45 @@ class _JournalGroup:
     observed_at: str = ""
 
 
-def ensure_target_beyond_bubble(end: SystemRef) -> None:
-    """Refuse a target inside the bubble.
+def bubble_warning(system: SystemRef) -> str:
+    """The refusal text for a start inside the bubble, else ``""``.
 
-    The project only hunts Stratum Tectonicas far out, so a route to a nearby
-    system is a mistake worth stopping: a short route through the bubble would
-    look like a valid answer while testing a region the model was never trained
-    on.  Sol is used as the centre of the bubble.
+    A Stratum inside 3000 ly is nearly always a rediscovery: the region has been
+    mapped by other commanders, so the body was landed on before and the find
+    brings no first-footfall bonus.  The tour promises that every stop still has
+    its first step, and the galaxy-wide footfall flag is a journal field no
+    catalogue publishes -- the distance from Sol is the only guard there is.  A
+    start inside it therefore cannot be routed without a doubt, and a doubtful
+    route is refused outright rather than quietly degraded.
     """
-    if end.distance_from_sol <= MIN_TARGET_DISTANCE_FROM_SOL:
-        raise PlannerError(
-            f"Цель «{end.name}» в {end.distance_from_sol:.0f} св. лет от Солнца. "
-            f"Проект ищет стратумы дальше {MIN_TARGET_DISTANCE_FROM_SOL:.0f} "
-            "св. лет от пузыря — выберите цель дальше от Солнца."
-        )
+    if system.distance_from_sol > MIN_TARGET_DISTANCE_FROM_SOL:
+        return ""
+    return (
+        f"«{system.name}» в {system.distance_from_sol:.0f} св. лет от Солнца.\n\n"
+        f"Маршрут не построен: внутри {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет "
+        "почти все планеты уже кем-то посещены, и первый шаг там не "
+        "подтверждён.  Сомнительные системы отбрасываются сразу, даже "
+        "прибыльные: лучше короткий маршрут со стопроцентной ставкой, чем "
+        "облёт, где часть планет окажется уже посещённой.\n\n"
+        f"Перебазируйтесь за {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет от "
+        "Солнца и повторите расчёт."
+    )
+
+
+@dataclass
+class PendingQuestion:
+    """A modal question a worker asks the window thread and waits for.
+
+    Only the window thread may open a dialog, and the worker's only line to it
+    is the queue, so the two are joined by an event: the worker posts the
+    question and waits, ``_drain_queue`` shows it and fills ``answer``.
+    """
+
+    text: str
+    title: str = "Продолжить поиск"
+    answer: bool = False
+    done: threading.Event = field(default_factory=threading.Event)
+
 
 
 class StratumApp:
@@ -1229,10 +1259,8 @@ class StratumApp:
             return
         start = self.route_tab.start_system()
         end = self.route_tab.end_system()
-        if not start or not end:
-            messagebox.showwarning(
-                "Расчёт", "Укажите начальную и конечную систему"
-            )
+        if not start:
+            messagebox.showwarning("Расчёт", "Укажите начальную систему")
             return
         self.settings = settings
         try:
@@ -1319,6 +1347,73 @@ class StratumApp:
             None,
         )
 
+    def _build_tour(
+        self,
+        galaxy: Galaxy,
+        start: SystemRef,
+        jump: float,
+        scorer: Scorer,
+        settings: Settings,
+    ) -> tuple[RoutePlan, list[SystemCandidates], list[str]]:
+        """The ten best systems around the start, in the cheapest order.
+
+        The tour no longer needs a destination: the commander stays local, so
+        the search itself decides where the route goes.  The planner ranks the
+        systems by how many candidates they hold and orders the stops, and the
+        screenshot-friendly table is just the first ten of that ranking.
+        """
+        self._post(
+            "progress",
+            (
+                None,
+                f"Ищу лучшие системы в двух прыжках от {start.name}…",
+            ),
+        )
+        snapshot = self._journal_snapshot
+        return plan_system_tour(
+            galaxy,
+            start,
+            jump,
+            scorer,
+            min_probability=settings.min_probability,
+            min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
+            footfalled=snapshot.footfalled_keys if snapshot is not None else (),
+            ask_more=self._ask_more_time,
+            progress=self._progress,
+            cancel=self._cancel,
+        )
+
+    def _ask_more_time(self, found: int, wanted: int) -> bool:
+        """Ask for another minute when the walk ran out with a short list.
+
+        The planner calls this from the worker thread, so the question travels
+        the usual way: ``_ask`` posts it, the window shows it, the answer comes
+        back through the event.  A ``yes`` lets the planner read another stretch
+        of rings; a ``no`` ends the walk on what was found.
+        """
+        return self._ask(
+            PendingQuestion(
+                text=(
+                    f"За {TOUR_TIME_BUDGET:.0f} с найдено систем: {found} из "
+                    f"{wanted}.\n\n"
+                    "Продолжить поиск ещё на минуту, чтобы собрать самый "
+                    "прибыльный маршрут?  Отказ оставит найденные системы."
+                ),
+            )
+        )
+
+    def _ask(self, question: PendingQuestion) -> bool:
+        """Show ``question`` on the window thread and wait for the answer.
+
+        The wait is sliced so Cancel still works: a commander who changed their
+        mind must not be stuck behind a dialog the worker is waiting for.
+        """
+        self._post("question", question)
+        while not question.done.wait(0.1):
+            if self._cancel.is_set():
+                raise PlanCancelled("Расчёт отменён")
+        return question.answer
+
     def _calculate_worker(
         self,
         settings: Settings,
@@ -1338,51 +1433,87 @@ class StratumApp:
             start = galaxy.find_system(start_name)
             if start is None:
                 raise PlannerError(f"Система «{start_name}» не найдена")
-            end = galaxy.find_system(end_name)
-            if end is None:
-                raise PlannerError(f"Система «{end_name}» не найдена")
-            substitutions = []
+            notes: list[str] = []
             if start.name.casefold() != start_name.casefold():
-                substitutions.append(
-                    f"«{start_name}» найдена как «{start.name}»"
+                # A fuzzy match is fine, but the commander must know the route
+                # was built from a different system than the one typed.
+                notes.append(f"«{start_name}» найдена как «{start.name}»")
+
+            # Inside the bubble a find is almost always a rediscovery, so the
+            # first step there cannot be promised.  The tour is built only from
+            # stops whose first step is certain, and the bubble is the one place
+            # where it certainly is not: refuse with an explanation instead of
+            # returning a route that will disappoint on arrival.
+            warning = bubble_warning(start)
+            if warning:
+                raise PlannerError(warning)
+
+            # The tour needs the bodies search; the SQLite source has no such
+            # index, so it keeps the old route-to-a-target behaviour.
+            if callable(getattr(galaxy, "search_bodies", None)):
+                plan, results, tour_notes = self._build_tour(
+                    galaxy, start, jump, scorer, settings
                 )
-            if end.name.casefold() != end_name.casefold():
-                substitutions.append(f"«{end_name}» найдена как «{end.name}»")
-            # A fuzzy match is fine, but the commander must know the route was
-            # built to a different system than the one typed.
-            ensure_target_beyond_bubble(end)
-            plan, waypoints = self._build_plan(
-                galaxy, settings, start, end, jump
-            )
-            neutron_note = ""
-            if waypoints:
-                neutron = sum(1 for item in waypoints if item.neutron_star)
-                neutron_note = f", точек подкачки FSD: {neutron}"
-            self._post(
-                "progress",
-                (
-                    None,
-                    f"Маршрут: {plan.total_jumps} прыжков, "
-                    f"{len(plan.systems)} систем в коридоре{neutron_note}",
-                ),
-            )
-            results, notes = collect_candidates(
-                galaxy,
-                plan,
-                scorer,
-                min_probability=settings.min_probability,
-                max_systems=settings.max_systems,
-                progress=self._progress,
-                cancel=self._cancel,
-            )
+                # The plan already carries its own remarks; the loop below adds
+                # the source-side ones to the same list.
+                notes.extend(tour_notes)
+                self._post(
+                    "progress",
+                    (
+                        None,
+                        f"Облёт: {len(plan.systems)} систем, "
+                        f"{plan.total_jumps} прыжков",
+                    ),
+                )
+                if not results:
+                    notes.append(
+                        "Кандидатов не найдено. Увеличьте дистанцию прыжка или "
+                        "снизьте минимальную вероятность."
+                    )
+            else:
+                if not end_name:
+                    raise PlannerError(
+                        "Источник без поиска тел строит маршрут до цели: "
+                        "укажите конечную систему."
+                    )
+                end = galaxy.find_system(end_name)
+                if end is None:
+                    raise PlannerError(f"Система «{end_name}» не найдена")
+                if end.name.casefold() != end_name.casefold():
+                    notes.append(f"«{end_name}» найдена как «{end.name}»")
+                plan, waypoints = self._build_plan(
+                    galaxy, settings, start, end, jump
+                )
+                neutron_note = ""
+                if waypoints:
+                    neutron = sum(1 for item in waypoints if item.neutron_star)
+                    neutron_note = f", точек подкачки FSD: {neutron}"
+                self._post(
+                    "progress",
+                    (
+                        None,
+                        f"Маршрут: {plan.total_jumps} прыжков, "
+                        f"{len(plan.systems)} систем в коридоре{neutron_note}",
+                    ),
+                )
+                results, notes_ = collect_candidates(
+                    galaxy,
+                    plan,
+                    scorer,
+                    min_probability=settings.min_probability,
+                    max_systems=settings.max_systems,
+                    progress=self._progress,
+                    cancel=self._cancel,
+                )
+                notes.extend(notes_)
+                if not results:
+                    notes.append(
+                        "Кандидатов не найдено. Попробуйте расширить коридор, "
+                        "увеличить дистанцию прыжка, снизить минимальную "
+                        "вероятность или выбрать другую цель."
+                    )
+
             picks = top_planets(results, limit=10)
-            if not results:
-                notes.append(
-                    "Кандидатов не найдено. Попробуйте расширить коридор, "
-                    "увеличить дистанцию прыжка, снизить минимальную вероятность "
-                    "или выбрать другую цель."
-                )
-            notes.extend(substitutions)
             notes.extend(getattr(galaxy, "warnings", []))
             note = " ".join(dict.fromkeys(notes))
             if note and results:
@@ -1741,6 +1872,20 @@ class StratumApp:
                 self._apply_service_statuses(payload)
             elif kind == "download_progress":
                 self.settings_tab.set_download_progress(str(payload))
+            elif kind == "question":
+                # A worker asks; the dialog belongs to the window thread, and
+                # the answer travels back through the event the worker waits on.
+                # The only question left is "another minute of searching?", so
+                # the conservative default is "no".
+                question = payload
+                question.answer = messagebox.askyesno(
+                    question.title,
+                    question.text,
+                    icon=messagebox.QUESTION,
+                    default=messagebox.NO,
+                    parent=self.root,
+                )
+                question.done.set()
             elif kind == "results":
                 plan, results, picks, note = payload
                 self._show_results(plan, results, picks, note)
@@ -1797,8 +1942,12 @@ class StratumApp:
             else "приор, без обучения"
         )
         base = (
-            f"{plan.start.name} → {plan.end.name}: {plan.total_jumps} прыжков, "
-            f"{plan.total_ly:.0f} св. лет. Модель: {model_note}."
+            f"Облёт {len(plan.systems)} систем от {plan.start.name}: "
+            f"{plan.total_jumps} прыжков, {plan.total_ly:.0f} св. лет. "
+            f"Модель: {model_note}."
+            if plan.tour
+            else f"{plan.start.name} → {plan.end.name}: {plan.total_jumps} "
+            f"прыжков, {plan.total_ly:.0f} св. лет. Модель: {model_note}."
         )
         status = note or base
         if note and plan.notes and not any(
@@ -1856,6 +2005,7 @@ def _number(value: float | None, digits: int) -> str:
 
 __all__ = [
     "MIN_TARGET_DISTANCE_FROM_SOL",
+    "PendingQuestion",
     "StratumApp",
-    "ensure_target_beyond_bubble",
+    "bubble_warning",
 ]

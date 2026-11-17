@@ -116,6 +116,26 @@ class DssScan:
 
 
 @dataclass(frozen=True)
+class FootfalledBody:
+    """A body the journal says already carries a first footfall.
+
+    ``WasFootfalled`` is the only first-step evidence that exists: the flag is
+    a journal field, and none of the catalogues the app reads (Spansh, EDSM,
+    Inara) publishes it -- the Spansh search endpoint ignores a ``first_footfall``
+    filter and its rows carry no such field.  So this list is what the commander
+    has actually seen, not the galaxy: a body missing from it is *unknown*, and
+    the tour must keep it rather than pretend it is untouched.
+    """
+
+    system_id64: int
+    name: str
+
+    @property
+    def key(self) -> tuple[int, str]:
+        return (self.system_id64, self.name.casefold())
+
+
+@dataclass(frozen=True)
 class JournalSnapshot:
     ship: str = ""
     ship_name: str = ""
@@ -129,6 +149,7 @@ class JournalSnapshot:
     body_id: int = 0
     organic: tuple[OrganicScan, ...] = ()
     dss_bodies: tuple[DssScan, ...] = ()
+    footfalled: tuple[FootfalledBody, ...] = ()
     journal_file: str = ""
     journal_size: int = 0
     journal_mtime: float = 0.0
@@ -146,6 +167,11 @@ class JournalSnapshot:
     def target_bodies(self) -> tuple[str, ...]:
         names = {scan.body_name for scan in self.organic_targets if scan.body_name}
         return tuple(sorted(names))
+
+    @property
+    def footfalled_keys(self) -> set[tuple[int, str]]:
+        """``(system_id64, body name)`` pairs the tour must not route to."""
+        return {body.key for body in self.footfalled}
 
 
 def default_journal_directory() -> Path | None:
@@ -204,6 +230,7 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
     body_names: dict[tuple[str, str], str] = {}
     organic: dict[str, OrganicScan] = {}
     dss: dict[str, DssScan] = {}
+    footfalled: dict[tuple[int, str], FootfalledBody] = {}
 
     for raw_line in handle:
         line = raw_line.strip()
@@ -278,6 +305,10 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
                         timestamp=organic_scan.timestamp or previous.timestamp,
                     )
                 organic[organic_scan.key] = organic_scan
+        elif event == "Scan":
+            footfall = _footfalled_body(record)
+            if footfall is not None:
+                footfalled[footfall.key] = footfall
         elif event == "SAAScanComplete":
             dss_scan = DssScan(
                 system_name=record_system_name,
@@ -313,6 +344,7 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
         body_id=body_id,
         organic=_resolve_organics(organic, body_names, system_names),
         dss_bodies=tuple(dss.values()),
+        footfalled=tuple(footfalled[key] for key in sorted(footfalled)),
     )
     return snapshot
 
@@ -358,6 +390,22 @@ def is_target_species(species: str, species_name: str = "") -> bool:
         return code == _fold(STRATUM_TECTONICAS_SPECIES)
     name = _fold(species_name)
     return "tectonicas" in name or "тектоникас" in name
+
+
+def _footfalled_body(record: dict[str, Any]) -> FootfalledBody | None:
+    """The body of a ``Scan`` event that someone already set foot on.
+
+    ``WasFootfalled`` is set by the game once any commander has landed there;
+    a body the journal has not scanned yet simply does not appear, which is
+    "unknown", not "untouched".
+    """
+    if record.get("WasFootfalled") is not True:
+        return None
+    name = _as_text(record.get("BodyName"))
+    system_id = _as_int(record.get("SystemAddress"))
+    if not name or not system_id:
+        return None
+    return FootfalledBody(system_id64=system_id, name=name)
 
 
 def _organic_scan(
@@ -477,6 +525,7 @@ __all__ = [
     "STRATUM_TECTONICAS_SPECIES",
     "TARGET_SPECIES_NAME",
     "DssScan",
+    "FootfalledBody",
     "JournalSnapshot",
     "OrganicScan",
     "default_journal_directory",

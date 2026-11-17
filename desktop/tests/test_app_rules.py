@@ -1,21 +1,18 @@
-"""The rules the window enforces before it spends the commander's evening.
+"""The rules the window states before it spends the commander's evening.
 
-The hard rule of the project: a *target* system must be more than 3000 ly from
-Sol (the centre of the bubble).  A route through the bubble would produce
-percentages for a region the model was never trained on, so the app refuses it
-instead of quietly answering.
+A *start* system inside 3000 ly of Sol is refused: almost every planet there has
+already been visited, so the find comes without the first-footfall bonus, and the
+tour promises the bonus at every stop.  A doubtful route is not offered at all --
+a short route with a sure bonus beats a long one that lands on taken planets.
 """
 
 from __future__ import annotations
 
-import pytest
-
 from stratum_desktop.app import (
     MIN_TARGET_DISTANCE_FROM_SOL,
-    ensure_target_beyond_bubble,
+    bubble_warning,
 )
 from stratum_desktop.galaxy import SystemRef
-from stratum_desktop.planner import PlannerError
 
 
 def system(name: str, distance: float) -> SystemRef:
@@ -27,24 +24,26 @@ def test_the_rule_is_three_thousand_light_years() -> None:
     assert MIN_TARGET_DISTANCE_FROM_SOL == 3000.0
 
 
-def test_a_near_target_is_refused() -> None:
-    with pytest.raises(PlannerError) as caught:
-        ensure_target_beyond_bubble(system("Sol", 0.0))
+def test_a_near_system_is_refused_with_an_explanation() -> None:
+    warning = bubble_warning(system("Sol", 0.0))
 
-    assert "3000" in str(caught.value)
+    assert "3000" in warning
+    assert "первый шаг" in warning
+    # The refusal has to say what to do instead: move the start outward.
+    assert "Перебазируйтесь" in warning
+    # And why there is no weaker route on offer.
+    assert "не построен" in warning
 
 
-def test_a_target_just_inside_the_limit_is_refused() -> None:
-    with pytest.raises(PlannerError):
-        ensure_target_beyond_bubble(system("Edge", 2999.9))
+def test_a_system_just_inside_the_limit_is_refused() -> None:
+    assert bubble_warning(system("Edge", 2999.9))
 
 
-def test_the_boundary_itself_is_not_enough() -> None:
+def test_the_boundary_itself_is_still_inside() -> None:
     # "More than 3000" is strict; 3000.0 exactly is still the bubble's edge.
-    with pytest.raises(PlannerError):
-        ensure_target_beyond_bubble(system("Exactly", 3000.0))
+    assert bubble_warning(system("Exactly", 3000.0))
 
 
-def test_a_far_target_passes() -> None:
-    ensure_target_beyond_bubble(system("Far", 3000.1))
-    ensure_target_beyond_bubble(system("Sagittarius A*", 25899.0))
+def test_a_far_system_is_silent() -> None:
+    assert bubble_warning(system("Far", 3000.1)) == ""
+    assert bubble_warning(system("Sagittarius A*", 25899.0)) == ""

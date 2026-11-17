@@ -37,6 +37,16 @@ PAGE_SIZE = 100
 #: Hard ceiling on paging, so a tiny radius in a dense cube cannot loop forever.
 #: Hitting it is reported instead of silently shortening the result.
 MAX_PAGES = 10
+#: The bodies endpoint answers 500 rows per page.  One page is 500 landable
+#: high-metal worlds with their system coordinates already attached, which is
+#: what makes a local bubble search a handful of requests instead of one per
+#: system plus one per body.
+SEARCH_PAGE_SIZE = 500
+#: Spansh refuses to page past 10 000 rows ("Only the first 10000 results can be
+#: paged through; narrow the search or change its sort").  A ring that dense
+#: holds far more bodies than the ranking needs, and the rows arrive nearest
+#: first, so the ceiling is the end of the ring rather than a failure to report.
+SEARCH_MAX_RESULTS = 10_000
 USER_AGENT = "StratumHunterDesktop/0.1"
 
 
@@ -152,6 +162,22 @@ class Body:
             terraformable=_as_terraformable(payload.get("terraforming_state")),
             semi_major_axis=_as_float(payload.get("semi_major_axis")),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class BodyHit:
+    """A body found by a radius search, with the system it belongs to.
+
+    The bodies search answers rows that already carry ``system_name`` and
+    ``system_x/y/z``: the system does not have to be resolved separately, and
+    the distance is measured from the reference system the search was anchored
+    at.  That is the whole point of the search: the rings are built on the
+    server, sorted by that distance.
+    """
+
+    body: Body
+    system: SystemRef
+    distance: float
 
 
 class Galaxy(Protocol):
@@ -486,6 +512,89 @@ class ApiGalaxy:
             return record
         return None
 
+    # -- body search ------------------------------------------------------ #
+
+    #: Body search pages are cached under their own category: one page is a
+    #: snapshot of a radius, not a body record, and mixing them would make a
+    #: single changed page look like a changed body.
+    _SEARCH_CACHE = "search1"
+
+    def search_bodies(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> list[BodyHit]:
+        """Landable high-metal worlds within ``radius_ly`` of ``reference``.
+
+        One call is one page of 500 bodies sorted by distance from the
+        reference, so the caller can walk the rings outward instead of asking
+        for every system in the bubble and then for every body of each system.
+        Filtering by subtype and landability happens on the server; the
+        atmosphere and gravity windows are applied locally, because the search
+        endpoint has no range filters for them and every row is already here
+        with the fields the predicate needs.
+
+        ``distance`` in a hit is measured from ``reference``; it is what turns
+        the page into rings.
+        """
+        name = reference.name if isinstance(reference, SystemRef) else str(reference)
+        name = name.strip()
+        if not name:
+            return []
+        radius = max(0.0, float(radius_ly))
+        first = max(0, int(page))
+        if first * size >= SEARCH_MAX_RESULTS:
+            # Past the ceiling the endpoint answers HTTP 400 instead of an empty
+            # page, so the ring is cut here.  Rows come nearest first, so what
+            # is lost is the far tail of a ring that already has thousands of
+            # candidates -- the ranking will never reach it.
+            return []
+        key = "|".join((name.casefold(), f"{radius:g}", str(first), str(size)))
+        cached = self._cache_get(self._SEARCH_CACHE, key)
+        if not isinstance(cached, list):
+            query = {
+                "size": size,
+                "page": first,
+                "reference_system": name,
+                "filters": {
+                    "distance": {"max": f"{radius:.2f}"},
+                    "subtype": {
+                        "value": [HMC_SUBTYPE],
+                        "comparison": "in",
+                    },
+                    "is_landable": {"value": True},
+                },
+                "sort": [{"distance": {"direction": "asc"}}],
+            }
+            try:
+                payload = self._post("/bodies/search", query)
+            except GalaxyError as exc:
+                # The ceiling has a second, server-side face: a page that
+                # starts below it may still be refused if the ring moved while
+                # the pages were being read.  Same answer -- the ring ends here.
+                if "10000 results" in str(exc):
+                    return []
+                raise
+            rows = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                return []
+            cached = [
+                item
+                for row in rows
+                if isinstance(row, dict)
+                if (item := _hit_to_cache(row, radius)) is not None
+            ]
+            self._cache_put(self._SEARCH_CACHE, key, cached)
+        return [
+            hit
+            for item in cached
+            if isinstance(item, dict)
+            and (hit := _hit_from_cache(item)) is not None
+        ]
+
     # -- route ------------------------------------------------------------ #
 
     def plot_route(
@@ -614,7 +723,12 @@ class ApiGalaxy:
                 if isinstance(body, dict) and isinstance(body.get("error"), str):
                     detail = f": {body['error'][:200]}"
             except ValueError:
-                pass
+                # Some refusals are plain text ("Only the first 10000 results can
+                # be paged through...").  Dropping it would leave the caller with
+                # a bare status code and no way to tell a limit from a typo.
+                text = response.text.strip()
+                if text:
+                    detail = f": {text[:200]}"
             raise GalaxyError(f"Spansh вернул HTTP {response.status_code}{detail}")
         try:
             return response.json()
@@ -780,6 +894,72 @@ def _system_from_row(item: dict[str, Any]) -> SystemRef | None:
     if id64 is None or not name or x is None or y is None or z is None:
         return None
     return SystemRef(id64=id64, name=str(name), x=x, y=y, z=z)
+
+
+def _system_from_body_row(item: dict[str, Any]) -> SystemRef | None:
+    """The system of a body-search row.
+
+    Unlike a system-search row, the row's ``id64`` is the *body* id, so the
+    system is read from ``system_id64`` and its coordinates from
+    ``system_x/y/z``.  Using :func:`_system_from_row` here would quietly turn
+    every system id into a body id.
+    """
+    id64 = _as_int(item.get("system_id64"))
+    name = item.get("system_name")
+    x = _as_float(item.get("system_x"))
+    y = _as_float(item.get("system_y"))
+    z = _as_float(item.get("system_z"))
+    if id64 is None or id64 <= 0 or not name or x is None or y is None or z is None:
+        return None
+    return SystemRef(id64=id64, name=str(name).strip(), x=x, y=y, z=z)
+
+
+def _hit_to_cache(item: dict[str, Any], radius_ly: float) -> dict[str, Any] | None:
+    """A body-search row reduced to what the tour needs, ready for JSON."""
+    if item.get("is_landable") is False:
+        return None
+    if not is_hmc_subtype(item.get("subtype")):
+        return None
+    system = _system_from_body_row(item)
+    if system is None:
+        return None
+    body = Body.from_spansh(item, system.id64)
+    if body.id64 <= 0:
+        return None
+    distance = _as_float(item.get("distance"))
+    if distance is None:
+        distance = math.dist(system.position, (0.0, 0.0, 0.0))
+    # The server sorts by distance and filters, but a rounded ``max`` can let a
+    # borderline row through; the ring itself must stay exact.
+    if distance > radius_ly + 1e-6:
+        return None
+    return {
+        "body": body.to_dict(),
+        "system": {
+            "id64": system.id64,
+            "name": system.name,
+            "x": system.x,
+            "y": system.y,
+            "z": system.z,
+        },
+        "distance": distance,
+    }
+
+
+def _hit_from_cache(item: dict[str, Any]) -> BodyHit | None:
+    body_payload = item.get("body")
+    system_payload = item.get("system")
+    if not isinstance(body_payload, dict) or not isinstance(system_payload, dict):
+        return None
+    system = _system_from_row(system_payload)
+    if system is None:
+        return None
+    distance = _as_float(item.get("distance"))
+    return BodyHit(
+        body=Body.from_dict(body_payload),
+        system=system,
+        distance=distance if distance is not None else 0.0,
+    )
 
 
 def _waypoint_system(item: dict[str, Any]) -> SystemRef | None:

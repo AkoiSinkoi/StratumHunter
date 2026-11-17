@@ -281,3 +281,29 @@ def test_snapshot_reports_which_journal_file_was_read(tmp_path: Path) -> None:
     assert snapshot.journal_size == path.stat().st_size
     assert snapshot.journal_mtime == path.stat().st_mtime
     assert snapshot.system_id64 == 0
+
+
+def test_a_scan_with_was_footfalled_marks_the_body_taken() -> None:
+    # ``WasFootfalled`` is the only first-step evidence in existence: no
+    # catalogue publishes it, so the journal is the tour's whole supply of
+    # "somebody already landed here" facts.
+    from io import StringIO
+
+    snapshot = parse_journal(
+        StringIO(
+            "\n".join(
+                [
+                    '{"event": "Scan", "SystemAddress": 10477373803, '
+                    '"BodyID": 5, "BodyName": "Brestla 5", "WasFootfalled": true}',
+                    '{"event": "Scan", "SystemAddress": 10477373803, '
+                    '"BodyID": 6, "BodyName": "Brestla 6", "WasFootfalled": false}',
+                    '{"event": "Scan", "SystemAddress": 10477373803, '
+                    '"BodyID": 7, "BodyName": "Brestla 7"}',
+                ]
+            )
+        )
+    )
+
+    # Only the body the game flagged is taken; a scan without the flag and a
+    # scan with ``false`` are unknown, not visited.
+    assert snapshot.footfalled_keys == {(10477373803, "brestla 5")}

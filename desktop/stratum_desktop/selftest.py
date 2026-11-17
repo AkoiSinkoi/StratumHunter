@@ -202,7 +202,7 @@ def run_selftest(report_path: str | None = None) -> int:
         from .app import (
             MIN_TARGET_DISTANCE_FROM_SOL,
             StratumApp,
-            ensure_target_beyond_bubble,
+            bubble_warning,
         )
 
         app = StratumApp(root)
@@ -210,20 +210,22 @@ def run_selftest(report_path: str | None = None) -> int:
         root.update_idletasks()
         check("window renders results", app.route_tab.summary_var.get() != "")
 
-        # 3.1 -- a target inside the bubble must be refused, not routed to.
+        # 3.1 -- a start inside the bubble is refused: the tour promises the
+        # first step at every stop, and no catalogue can confirm it there.
         near = SystemRef(
             id64=1, name="Bubble", x=MIN_TARGET_DISTANCE_FROM_SOL / 2, y=0.0, z=0.0
         )
-        try:
-            ensure_target_beyond_bubble(near)
-        except Exception as exc:  # noqa: BLE001 - any refusal is the point
-            check(
-                "bubble target refused",
-                MIN_TARGET_DISTANCE_FROM_SOL >= 3000.0 and "3000" in str(exc),
-                type(exc).__name__,
-            )
-        else:
-            check("bubble target refused", False, "near target was accepted")
+        warning = bubble_warning(near)
+        check(
+            "bubble start refused",
+            MIN_TARGET_DISTANCE_FROM_SOL >= 3000.0
+            and "3000" in warning
+            and "первый шаг" in warning
+            and "Перебазируйтесь" in warning,
+            "refusal text",
+        )
+        far = SystemRef(id64=2, name="Far", x=8000.0, y=0.0, z=0.0)
+        check("far start accepted", bubble_warning(far) == "", "no warning")
 
         # 1.4/1.5 -- a bad count is reported, never silently clamped.
         first_count = app.route_tab._render_variables[0]["found"]

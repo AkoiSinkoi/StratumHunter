@@ -1,29 +1,69 @@
-"""Route walking and candidate collection.
+"""Route building and candidate collection.
 
-The route is a greedy march towards the target: from the current system, look
-at everything inside the jump range, step to whatever is closest to the target,
-repeat.  It is not a fuel-aware plotter -- the app is not replacing the in-game
-route planner; it only needs enough systems along the corridor to say which
-stops pay off.
+Two route shapes live here.
 
-Candidate collection then visits every system the march touched (plus the
-midpoint of long legs), keeps the landable HMC worlds inside the static window,
-scores them, and groups them back by system.
+The *tour* is the default one: the commander stays near the start, the app asks
+the galaxy for landable high-metal worlds inside a ring two jumps wide, ranks
+the systems by the summed probability of their planets, keeps the ten best and
+orders them so the whole trip costs as few jumps as possible.  The bodies search
+does the ring work on the server, so the search is a handful of pages instead of
+thousands of spatial queries.
+
+The *march* is the fallback for a source without a body search: a greedy walk
+towards a target, collecting the corridor systems along the way.  It is kept so
+the SQLite source and old saved routes still work.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import time
+from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from . import filter as predicate
-from .galaxy import Body, Galaxy, GalaxyError, RouteWaypoint, SystemRef
+from .galaxy import (
+    SEARCH_PAGE_SIZE,
+    Body,
+    BodyHit,
+    Galaxy,
+    GalaxyError,
+    RouteWaypoint,
+    SystemRef,
+)
 from .model import Scorer
 
 Progress = Callable[[int, int, str], None]
+
+#: Shares of the tour's progress bar.  The body search owns the first part: it
+#: is the only stage that talks to the network for a long time.  The jump counts
+#: between the chosen stops are one greedy march per leg.
+_SEARCH_SHARE = (0.0, 0.62)
+_TOUR_SHARE = (0.62, 0.38)
+
+#: Width of the searched bubble, in jumps.  Two jumps is what the commander can
+#: actually fly out and back without a carrier, and it keeps the trip local.
+RING_JUMPS = 2.0
+
+#: How many systems the tour visits.
+TOUR_SYSTEMS = 10
+
+#: Safety valves: a bubble can hold thousands of landable worlds, and neither
+#: the download nor the ring walk may run forever.
+_MAX_SEARCH_PAGES = 60
+_MAX_RINGS = 8
+
+#: Wall-clock budget for the ring walk.  Quality is the point, so the budget is
+#: generous: a minute of searching is fine, and the walk normally finishes far
+#: sooner.  It exists so a pathological ring cannot turn the calculation into
+#: the old 153 000-system crawl.
+TOUR_TIME_BUDGET = 60.0
+
+#: A leg that does not fit into one jump is counted by a greedy march through
+#: the actual stars; above this many jumps the estimate is used instead.
+_MARCH_LIMIT = 80
 
 #: Shares of the route-wide progress bar each stage owns.  The march (when the
 #: plotter is unavailable) and the corridor together are the expensive part; the
@@ -87,6 +127,9 @@ class RoutePlan:
     systems: list[SystemRef]
     total_ly: float
     notes: list[str] = field(default_factory=list)
+    #: True for a tour of the best systems around the start: ``end`` is the
+    #: last stop, and the hops are the stops, not the intermediate FSD jumps.
+    tour: bool = False
 
     @property
     def total_jumps(self) -> int:
@@ -164,6 +207,567 @@ class SystemCandidates:
     @property
     def best(self) -> BodyScore | None:
         return self.bodies[0] if self.bodies else None
+
+
+# --------------------------------------------------------------------------- #
+# Tour: the best systems around the start
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class RingResult:
+    """One search ring, before scoring.
+
+    ``complete`` says the ring was read to its edge; a truncated ring still
+    yields systems, but the caller has to know that more were left unread.
+    """
+
+    systems: dict[int, SystemRef]
+    bodies: dict[int, list[Body]]
+    complete: bool
+
+
+def plan_system_tour(
+    galaxy: Galaxy,
+    start: SystemRef,
+    jump_range: float,
+    scorer: Scorer,
+    *,
+    min_probability: float = 0.0,
+    max_systems: int = TOUR_SYSTEMS,
+    ring_jumps: float = RING_JUMPS,
+    max_rings: int = _MAX_RINGS,
+    max_pages: int = _MAX_SEARCH_PAGES,
+    min_sol_distance: float = 0.0,
+    footfalled: Collection[tuple[int, str]] = (),
+    time_budget: float = TOUR_TIME_BUDGET,
+    ask_more: Callable[[int, int], bool] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    progress: Progress | None = None,
+    cancel: object | None = None,
+) -> tuple[RoutePlan, list[SystemCandidates], list[str]]:
+    """The best ``max_systems`` systems around ``start`` and the tour to fly.
+
+    The anchor starts at the commander and walks outward: one ring is
+    ``ring_jumps`` jump ranges wide, and when it yields fewer than
+    ``max_systems`` systems worth visiting, the anchor moves to the farthest
+    *newly found* system from the start and the next ring is built from there.
+    The anchor therefore only ever moves away, and only through ground it has
+    not screened yet: a ring around it reaches back as well as forward, so
+    picking the farthest hit instead would walk the search back and forth
+    between neighbours and never leave.
+
+    Every system is screened once.  Rings overlap, so the same system is found
+    again and again -- sometimes with more planets read than the first time --
+    and a system that already lost its place in the ten must not climb back in
+    on the second reading: its body list is frozen when it enters the pool.
+
+    A system is only a stop when the first step is certain.  The galaxy-wide
+    footfall flag is a journal field, not a catalogue field: Spansh rows do not
+    carry it and the search endpoint ignores a ``first_footfall`` filter, so the
+    only two facts available are "the commander's own journal says somebody
+    already landed here" (``footfalled``) and "the system sits inside the bubble,
+    where almost everything has been visited" (``min_sol_distance``).  Both mean
+    a doubtful stop, and a doubtful stop is dropped even when it is the most
+    profitable system found: a route that promises a bonus and lands on a taken
+    planet is worse than a shorter route.  Bodies absent from both are *unknown*
+    rather than untouched, which is why the bubble gate exists at all.
+
+    ``time_budget`` bounds one stretch of the walk, not the quality.  When it
+    runs out before ``max_systems`` systems are known, ``ask_more`` is called
+    with ``(found, wanted)`` and a ``True`` answer buys another
+    ``time_budget`` seconds and another ``max_rings`` rings of ground; the
+    search then continues from where it stopped instead of ending on a short
+    list.  Only a refusal (or the absence of ``ask_more``) ends the walk, and
+    then the note says the budget stopped it.  A minute is the intended scale,
+    and the walk normally ends long before that because it runs out of new
+    systems.
+
+    Systems are ranked by the sum of their planets' probabilities: four
+    candidates beat one, even if that one planet is the single best of the two.
+    The start itself is never a stop -- the commander is already there, and a
+    zero-jump leg would only take one of the ten slots.
+    The visit order is a nearest-neighbour tour polished by 2-opt, so the ten
+    stops cost as few jumps as the geometry allows.
+    """
+    if jump_range <= 0:
+        raise PlannerError("Дистанция прыжка должна быть больше нуля")
+    if max_systems <= 0:
+        raise PlannerError("Маршрут должен содержать хотя бы одну систему")
+    if not callable(getattr(galaxy, "search_bodies", None)):
+        raise PlannerError(
+            "Источник данных не умеет искать тела по радиусу: облёт лучших "
+            "систем строится только через Spansh API."
+        )
+
+    radius = max(1.0, ring_jumps * jump_range)
+    search_stage = _staged(progress, *_SEARCH_SHARE)
+    notes: list[str] = []
+    systems: dict[int, SystemRef] = {}
+    bodies: dict[int, list[Body]] = {}
+    #: Systems the pool already holds.  The rings overlap by construction -- each
+    #: one is built around the previous edge -- so a system arrives again and
+    #: again, and sometimes with more planets read than the first time.  Merging
+    #: those rows would let a system that lost its place in the ten climb back in
+    #: on the second reading, so a system enters the pool exactly once and its
+    #: body list is frozen from then on.  The same set keeps the anchor honest:
+    #: the search only advances through systems it has not screened yet.
+    seen: set[int] = set()
+    ranked: list[SystemCandidates] = []
+    anchor = start
+    rings = 0
+    #: Bodies the journal already reported as footfalled: a known taken planet.
+    taken = {(system_id, name.casefold()) for system_id, name in footfalled}
+    #: Counts for the report: why the list is shorter than the bubble suggests.
+    doubtful = 0
+    taken_bodies = 0
+    deadline = clock() + time_budget if time_budget > 0 else math.inf
+    timed_out = False
+    #: How many rings the walk may still open.  Granting another minute also
+    #: grants another stretch of ground: without it the extra time would have
+    #: nothing left to read.
+    ring_limit = max_rings
+
+    while rings < ring_limit:
+        rings += 1
+        ring = rings
+        _check_cancel(cancel)
+        if clock() >= deadline:
+            # Out of time with a short list.  The walk is not cut there: the
+            # caller is asked whether the commander wants another minute, and a
+            # yes buys one more stretch of rings.  The question is the caller's
+            # business -- the planner only knows the numbers.
+            if len(ranked) >= max_systems or ask_more is None:
+                timed_out = True
+                break
+            if not ask_more(len(ranked), max_systems):
+                timed_out = True
+                break
+            deadline = clock() + time_budget
+            ring_limit = rings + max_rings
+
+        def report(
+            done: int, total: int, message: str, index: int = rings
+        ) -> None:
+            # The bar is shared by every ring, so a ring's own page counter is
+            # shifted into its slice; otherwise it would restart from zero on
+            # every anchor move.
+            search_stage(
+                (index - 1) * max_pages + done,
+                ring_limit * max_pages,
+                message,
+            )
+
+        found = _search_ring(
+            galaxy,
+            anchor,
+            radius,
+            max_pages=max_pages,
+            report=report,
+            cancel=cancel,
+            deadline=deadline,
+            clock=clock,
+        )
+        timed_out = not found.complete and clock() >= deadline
+        fresh: list[SystemRef] = []
+        for system_id, system in found.systems.items():
+            if system_id in seen:
+                continue
+            seen.add(system_id)
+            # A doubtful system may still anchor the walk -- it is new ground --
+            # but it never becomes a stop.
+            fresh.append(system)
+            if min_sol_distance > 0 and system.distance_from_sol <= min_sol_distance:
+                doubtful += 1
+                continue
+            systems[system_id] = system
+            bucket = bodies.setdefault(system_id, [])
+            known = {body.id64 for body in bucket}
+            for body in found.bodies.get(system_id, ()):
+                if body.id64 in known:
+                    continue
+                if (system_id, body.name.casefold()) in taken:
+                    taken_bodies += 1
+                    continue
+                bucket.append(body)
+                known.add(body.id64)
+        ranked = [
+            item
+            for item in rank_systems(
+                systems, bodies, start, scorer, min_probability=min_probability
+            )
+            if item.system.id64 != start.id64
+        ]
+        if len(ranked) >= max_systems:
+            break
+        if not found.complete:
+            notes.append(
+                f"Радиус {radius:.0f} св. лет от {anchor.name} прочитан не "
+                f"полностью (лимит {max_pages} страниц)"
+            )
+        # Only a system screened for the first time may move the anchor: a
+        # re-centring on known ground would search the same space again and add
+        # nothing but the systems already rejected here.
+        outward = _outward(start, fresh)
+        if outward is None or _from_start(start, outward) <= (
+            _from_start(start, anchor) + 1e-9
+        ):
+            notes.append(
+                f"В радиусе {radius:.0f} св. лет от {anchor.name} новых "
+                "подходящих систем нет"
+            )
+            break
+        anchor = outward
+
+    if doubtful:
+        notes.append(
+            f"Отброшено систем: {doubtful} — ближе {min_sol_distance:.0f} св. лет "
+            "от Солнца, первый шаг не подтверждён"
+        )
+    if taken_bodies:
+        notes.append(
+            f"Отброшено планет: {taken_bodies} — первый шаг уже сделан (журнал)"
+        )
+    if timed_out:
+        notes.append(
+            f"Поиск остановлен по лимиту времени ({time_budget:.0f} с): "
+            f"найдено систем {len(ranked)} из {max_systems}"
+        )
+    if not ranked:
+        if doubtful and min_sol_distance > 0:
+            raise PlannerError(
+                f"В радиусе {radius:.0f} св. лет от {start.name} нет систем, где "
+                "первый шаг гарантирован: всё найденное лежит ближе "
+                f"{min_sol_distance:.0f} св. лет от Солнца. Перебазируйтесь за "
+                f"{min_sol_distance:.0f} св. лет и повторите расчёт."
+            )
+        raise PlannerError(
+            f"В радиусе {radius:.0f} св. лет от {start.name} не нашлось систем "
+            "с подходящими планетами. Увеличьте дистанцию прыжка."
+        )
+    chosen = ranked[:max_systems]
+    if len(chosen) < max_systems:
+        notes.append(
+            f"Найдено {len(chosen)} систем из {max_systems} за {rings} "
+            f"{_rings_word(rings)} по {radius:.0f} св. лет"
+        )
+
+    stops = tour_order(start, [item.system for item in chosen])
+    by_id = {item.system.id64: item for item in chosen}
+    legs: list[tuple[SystemRef, SystemRef]] = [(start, stops[0])]
+    legs.extend(zip(stops, stops[1:]))
+    counts = _parallel_map(
+        legs,
+        lambda pair: _leg_jumps(galaxy, pair[0], pair[1], jump_range),
+        progress=_staged(progress, *_TOUR_SHARE),
+        cancel=cancel,
+        message=lambda _index, pair: f"Прыжки до {pair[1].name}",
+        workers=_workers_for(galaxy),
+    )
+
+    hops = [Hop(system=start, leg_ly=0.0)]
+    total_ly = 0.0
+    reached = 0
+    ordered: list[SystemCandidates] = []
+    for (origin, target), jumps in zip(legs, counts):
+        leg = math.dist(origin.position, target.position)
+        total_ly += leg
+        reached += jumps
+        hops.append(Hop(system=target, leg_ly=leg, jumps=jumps))
+        item = by_id[target.id64]
+        # The table shows the jumps needed to reach a stop, and on a tour that
+        # is the distance flown along the stops before it, not a straight line.
+        item.jumps = reached
+        ordered.append(item)
+
+    plan = RoutePlan(
+        start=start,
+        end=ordered[-1].system,
+        hops=hops,
+        systems=[item.system for item in ordered],
+        total_ly=total_ly,
+        notes=notes,
+        tour=True,
+    )
+    return plan, ordered, notes
+
+
+def rank_systems(
+    systems: dict[int, SystemRef],
+    bodies: dict[int, list[Body]],
+    start: SystemRef,
+    scorer: Scorer,
+    *,
+    min_probability: float = 0.0,
+) -> list[SystemCandidates]:
+    """Score every body and sort systems by the sum of their probabilities."""
+    ranked: list[SystemCandidates] = []
+    for system_id, candidates in bodies.items():
+        system = systems.get(system_id)
+        if system is None:
+            continue
+        scored: list[BodyScore] = []
+        for body in candidates:
+            if not predicate.is_candidate(
+                atmosphere=body.atmosphere,
+                gravity=body.gravity,
+                temperature=body.temperature,
+                pressure=body.pressure,
+                subtype=body.subtype or predicate.HMC_SUBTYPE,
+            ):
+                continue
+            probability = scorer.probability(body)
+            if probability < min_probability:
+                continue
+            scored.append(
+                BodyScore(
+                    body=body,
+                    probability=probability,
+                    tier=predicate.tier(
+                        atmosphere=body.atmosphere,
+                        gravity=body.gravity or 0.0,
+                        temperature=body.temperature or 0.0,
+                        pressure=body.pressure or 0.0,
+                    ),
+                )
+            )
+        if not scored:
+            continue
+        scored.sort(key=lambda item: -item.probability)
+        ranked.append(
+            SystemCandidates(
+                system=system,
+                bodies=scored,
+                distance_from_start=math.dist(
+                    start.position, system.position
+                ),
+                jumps=0,
+            )
+        )
+    ranked.sort(
+        key=lambda item: (
+            -item.expected_finds,
+            -item.system_probability,
+            item.distance_from_start,
+        )
+    )
+    return ranked
+
+
+def _from_start(start: SystemRef, system: SystemRef) -> float:
+    return math.dist(start.position, system.position)
+
+
+def _outward(start: SystemRef, systems: Iterable[SystemRef]) -> SystemRef | None:
+    """The system farthest from ``start``: where the next ring is anchored."""
+    return max(
+        systems,
+        key=lambda system: _from_start(start, system),
+        default=None,
+    )
+
+
+def tour_order(
+    start: SystemRef, systems: Sequence[SystemRef]
+) -> list[SystemRef]:
+    """Visit order from ``start``: nearest neighbour, then 2-opt.
+
+    The commander is still sitting at the start when the route is planned, so
+    the order is free to change: a greedy walk is only a first guess, and 2-opt
+    removes the crossings that would otherwise cost jumps.
+
+    Every system is visited once.  The rings overlap by design -- each one is
+    built around the previous edge -- so the same system arrives twice, and a
+    stop listed twice would be flown twice: a duplicate is dropped here, and the
+    start is never a stop because the commander is already there.
+    """
+    remaining = list(
+        {
+            system.id64: system
+            for system in systems
+            if system.id64 != start.id64
+        }.values()
+    )
+    order: list[SystemRef] = []
+    here = start
+    while remaining:
+        index = min(
+            range(len(remaining)),
+            key=lambda item: math.dist(
+                here.position, remaining[item].position
+            ),
+        )
+        here = remaining.pop(index)
+        order.append(here)
+    return _two_opt(start, order)
+
+
+def _two_opt(start: SystemRef, order: list[SystemRef]) -> list[SystemRef]:
+    """Reverse segments while the path gets shorter; the start stays first."""
+    nodes = [start, *order]
+    best = _path_length(nodes)
+    improved = True
+    while improved:
+        improved = False
+        for first in range(len(nodes) - 2):
+            for last in range(first + 2, len(nodes)):
+                candidate = (
+                    nodes[: first + 1]
+                    + list(reversed(nodes[first + 1 : last + 1]))
+                    + nodes[last + 1 :]
+                )
+                length = _path_length(candidate)
+                if length + 1e-9 < best:
+                    nodes = candidate
+                    best = length
+                    improved = True
+    return nodes[1:]
+
+
+def _path_length(nodes: Sequence[SystemRef]) -> float:
+    return sum(
+        math.dist(first.position, second.position)
+        for first, second in zip(nodes, nodes[1:])
+    )
+
+
+def _leg_jumps(
+    galaxy: Galaxy, start: SystemRef, end: SystemRef, jump_range: float
+) -> int:
+    """Jumps from ``start`` to ``end``: one, or a greedy march through stars."""
+    distance = math.dist(start.position, end.position)
+    if distance <= 0.0:
+        return 0
+    if distance <= jump_range:
+        return 1
+    estimate = max(1, int(math.ceil(distance / jump_range)))
+    try:
+        marched = _march_jumps(galaxy, start, end, jump_range)
+    except GalaxyError:
+        return estimate
+    return estimate if marched is None else marched
+
+
+def _march_jumps(
+    galaxy: Galaxy, start: SystemRef, end: SystemRef, jump_range: float
+) -> int | None:
+    """Greedy jump count, or ``None`` when the march cannot reach ``end``."""
+    here = start
+    visited = {start.id64}
+    jumps = 0
+    while math.dist(here.position, end.position) > jump_range:
+        if jumps >= _MARCH_LIMIT:
+            return None
+        reachable = [
+            system
+            for system in galaxy.systems_within(
+                here.position, jump_range * 1.02
+            )
+            if system.id64 not in visited
+            and math.dist(here.position, system.position)
+            <= jump_range + 1e-9
+        ]
+        if not reachable:
+            return None
+        remaining = math.dist(here.position, end.position)
+        best = min(
+            reachable,
+            key=lambda system: (
+                math.dist(system.position, end.position),
+                math.dist(here.position, system.position),
+            ),
+        )
+        if math.dist(best.position, end.position) >= remaining - 1e-9:
+            return None
+        here = best
+        visited.add(best.id64)
+        jumps += 1
+    return jumps + 1
+
+
+def _rings_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "кольцо"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "кольца"
+    return "колец"
+
+
+def _search_ring(
+    galaxy: Galaxy,
+    anchor: SystemRef,
+    radius: float,
+    *,
+    max_pages: int,
+    report: Callable[[int, int, str], None],
+    cancel: object | None,
+    deadline: float = math.inf,
+    clock: Callable[[], float] = time.monotonic,
+) -> RingResult:
+    """Read one ring around ``anchor``, page by page, nearest bodies first.
+
+    Pages are requested in batches of the same width as the rest of the
+    planner's pool: the network latency dominates, and the pages are
+    independent.  A short page means the ring is exhausted, so the batch after
+    it is never sent.  Past ``deadline`` the ring stops where it is and reports
+    itself incomplete, so one slow ring cannot eat the whole budget.
+    """
+    search = getattr(galaxy, "search_bodies", None)
+    if not callable(search):
+        raise PlannerError("Источник данных не умеет искать тела по радиусу")
+
+    def fetch(page: int) -> list[Any]:
+        _check_cancel(cancel)
+        return list(search(anchor, radius, page=page, size=SEARCH_PAGE_SIZE))
+
+    hits: list[BodyHit] = []
+    page = 0
+    complete = False
+    while page < max_pages:
+        if clock() >= deadline:
+            break
+        batch = list(range(page, min(page + _PARALLEL_WORKERS, max_pages)))
+        chunks = _parallel_map(
+            batch,
+            fetch,
+            progress=None,
+            cancel=cancel,
+            message=lambda _index, number: (
+                f"Поиск тел от {anchor.name}: страница {number + 1}"
+            ),
+            workers=_workers_for(galaxy),
+        )
+        short = False
+        for chunk in chunks:
+            hits.extend(chunk)
+            if len(chunk) < SEARCH_PAGE_SIZE:
+                short = True
+        page += len(batch)
+        report(
+            min(page, max_pages),
+            max_pages,
+            f"Поиск тел от {anchor.name}: {len(hits)} планет",
+        )
+        if short:
+            complete = True
+            break
+
+    systems: dict[int, SystemRef] = {}
+    bodies: dict[int, list[Body]] = {}
+    seen: set[int] = set()
+    for hit in hits:
+        system = hit.system
+        if system.id64 <= 0:
+            continue
+        distance = math.dist(anchor.position, system.position)
+        if distance > radius + 1e-6:
+            continue
+        systems.setdefault(system.id64, system)
+        if hit.body.id64 in seen:
+            continue
+        seen.add(hit.body.id64)
+        bodies.setdefault(system.id64, []).append(hit.body)
+    return RingResult(systems=systems, bodies=bodies, complete=complete)
 
 
 def plan_route(
@@ -849,16 +1453,23 @@ def top_planets(
 
 
 __all__ = [
+    "RING_JUMPS",
+    "TOUR_SYSTEMS",
+    "TOUR_TIME_BUDGET",
     "BodyScore",
     "Hop",
     "PlanCancelled",
     "PlanetPick",
     "PlannerError",
+    "RingResult",
     "RoutePlan",
     "RouteProgress",
     "SystemCandidates",
     "collect_candidates",
     "plan_route",
+    "plan_system_tour",
+    "rank_systems",
     "route_progress",
     "top_planets",
+    "tour_order",
 ]
