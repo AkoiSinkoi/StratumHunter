@@ -76,6 +76,66 @@ def test_events_are_applied_in_order_and_the_last_value_wins(
     assert path.read_text(encoding="utf-8")  # still there, untouched
 
 
+def test_loadgame_and_loadout_fuel_shapes_are_both_understood(
+    tmp_path: Path,
+) -> None:
+    write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {
+                "event": "LoadGame",
+                "Ship": "PythonMkII",
+                "FuelLevel": 16.0,
+                "FuelCapacity": 16.0,
+            },
+            {
+                "event": "Loadout",
+                "Ship": "python_nx",
+                "MaxJumpRange": 17.949036,
+                "FuelCapacity": {"Main": 16.0, "Reserve": 0.83},
+            },
+        ],
+    )
+
+    snapshot = read_snapshot(tmp_path)
+
+    assert snapshot is not None
+    assert snapshot.ship == "python_nx"
+    assert snapshot.max_jump_range == pytest.approx(17.949036)
+    assert snapshot.fuel == pytest.approx(16.0)
+    assert snapshot.fuel_capacity == pytest.approx(16.0)
+
+
+def test_suit_energy_is_not_mistaken_for_ship_fuel(tmp_path: Path) -> None:
+    write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {
+                "event": "LoadGame",
+                "Ship": "ExplorationSuit_Class1",
+                "FuelLevel": 1.0,
+                "FuelCapacity": 1.0,
+            },
+            {
+                "event": "Loadout",
+                "Ship": "python_nx",
+                "MaxJumpRange": 17.949036,
+                "FuelCapacity": {"Main": 16.0, "Reserve": 0.83},
+            },
+        ],
+    )
+
+    snapshot = read_snapshot(tmp_path)
+
+    assert snapshot is not None
+    assert snapshot.ship == "python_nx"
+    assert snapshot.max_jump_range == pytest.approx(17.949036)
+    assert snapshot.fuel is None
+    assert snapshot.fuel_capacity == pytest.approx(16.0)
+
+
 def test_a_half_written_last_line_is_ignored(tmp_path: Path) -> None:
     path = tmp_path / f"{JOURNAL_PREFIX}2026-11-17T100000.01{JOURNAL_SUFFIX}"
     path.write_text(
@@ -232,6 +292,7 @@ def test_only_completed_samples_become_finds_and_duplicates_collapse(
     assert snapshot.system == "Synuefe XX-X"
     assert len(snapshot.organic) == 1
     assert len(snapshot.organic_targets) == 1
+    assert snapshot.analysed_keys == {(123456, "synuefe xx-x 4 a")}
     find = snapshot.organic_targets[0]
     assert find.body_name == "Synuefe XX-X 4 a"
     assert find.display_name == "Stratum Tectonicas"

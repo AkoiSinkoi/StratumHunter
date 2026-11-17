@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from stratum_desktop import tabs_stats
-from stratum_desktop.app import StratumApp
+from stratum_desktop.app import (
+    STREAM_BLINK_MS,
+    STREAM_IDLE_BLINK_MS,
+    StratumApp,
+)
 from stratum_desktop.connectivity import ServiceStatus, default_statuses
 from stratum_desktop.journal import JournalSnapshot, OrganicScan
 from stratum_desktop.settings import Settings
@@ -352,6 +357,121 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
     assert app.route_tab.ship_panel.winfo_manager() != ""
 
 
+def test_the_stream_pill_is_green_and_pulses_faster_while_reading(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
+    app = StratumApp(root, service_checker=fake_service_checker)
+
+    assert app.stream_pill is not None
+    assert app.stream_pill._text == "OnStream"
+    assert app.stream_pill._online is False
+    assert app.stream_pill._blink_ms == STREAM_IDLE_BLINK_MS
+
+    app._set_stream_status(True, reading=True)
+
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
+    assert app._stream_idle_id is not None
+
+    app._stream_idle()
+
+    assert app.stream_pill._blink_ms == STREAM_IDLE_BLINK_MS
+
+    app._set_stream_status(False)
+
+    assert app.stream_pill._online is False
+
+
+def test_the_stream_pill_is_restored_after_a_theme_rebuild(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    loaded = JournalSnapshot(
+        ship="PythonMkII",
+        system="Brestla",
+        system_id64=123456,
+        journal_file="C:/fake/Journal.2026-11-17T100000.01.log",
+        journal_size=100,
+        journal_mtime=1.0,
+    )
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
+    app = StratumApp(root, service_checker=fake_service_checker)
+    first = app.stream_pill
+    assert first is not None
+    assert first._online is True
+    assert first._blink_ms == STREAM_BLINK_MS
+
+    app._rebuild_ui()
+
+    assert app.stream_pill is not first
+    assert app.stream_pill is not None
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
+
+    # Closing the window cancels the same hold timer.
+    assert app._stream_idle_id is not None
+    app._cancel_stream_hold()
+    assert app._stream_idle_id is None
+
+
+def test_the_loaded_ship_fills_the_route_jump_range(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    loaded = JournalSnapshot(
+        ship="PythonMkII",
+        system="Brestla",
+        system_id64=123456,
+        max_jump_range=17.925301,
+        journal_file="C:/fake/Journal.2026-11-17T100000.01.log",
+        journal_size=100,
+        journal_mtime=1.0,
+    )
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
+
+    app = StratumApp(root, service_checker=fake_service_checker)
+
+    assert app.route_tab.jump_range() == pytest.approx(17.925301)
+    assert app._collect_settings().jump_range == pytest.approx(17.925301)
+    assert app.route_tab.ship_panel.jump_var.get() == "17.9 св. лет"
+
+
+def test_a_manual_jump_range_survives_a_poll_of_the_same_ship(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    loaded = JournalSnapshot(
+        ship="PythonMkII",
+        system="Brestla",
+        system_id64=123456,
+        max_jump_range=17.925301,
+        journal_file="C:/fake/Journal.2026-11-17T100000.01.log",
+        journal_size=100,
+        journal_mtime=1.0,
+    )
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: loaded)
+    app = StratumApp(root, service_checker=fake_service_checker)
+    app.route_tab.set_jump_range(25.0)
+
+    updated = replace(
+        loaded,
+        updated_at="2026-11-17T10:05:00Z",
+        journal_size=200,
+    )
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: updated)
+
+    app._refresh_journal()
+
+    assert app.route_tab.jump_range() == pytest.approx(25.0)
+
+    # The explicit "from journal" action is allowed to replace the override.
+    app._refresh_journal(force=True)
+
+    assert app.route_tab.jump_range() == pytest.approx(17.925301)
+
+
 def test_the_status_window_reports_the_local_database(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -398,6 +518,9 @@ def test_app_applies_journal_confirmations_without_double_counting(
 
     app = StratumApp(root, service_checker=fake_service_checker)
 
+    assert app.stream_pill is not None
+    assert app.stream_pill._online is True
+    assert app.stream_pill._blink_ms == STREAM_BLINK_MS
     assert "Stratum Tectonicas: 1" in app.route_tab.journal_var.get()
     assert scan.key in app.stats_store.state.confirmed
     observations = app.observations.load()

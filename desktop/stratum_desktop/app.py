@@ -92,6 +92,15 @@ MIN_TARGET_DISTANCE_FROM_SOL = 3000.0
 #: ``status.json`` on a slower five-second timer.
 JOURNAL_POLL_MS = 3000
 
+#: The Live/Offline pill blinks at 650 ms.  The journal stream lamp uses the
+#: same rhythm while connected and twice as fast while a read is in progress.
+STREAM_BLINK_MS = 325
+STREAM_IDLE_BLINK_MS = 650
+
+#: Reading the file is synchronous and finishes long before the eye can see
+#: it.  Hold the fast pulse briefly so the event is actually visible.
+STREAM_READ_HOLD_MS = 1200
+
 
 @dataclass
 class _JournalGroup:
@@ -215,6 +224,8 @@ class StratumApp:
         self._journal_signature: tuple[str, int, float] | None = None
         self._journal_error = ""
         self._journal_poll_id: str | None = None
+        self._stream_idle_id: str | None = None
+        self.stream_pill: StatusPill | None = None
         #: ``system id -> (confirmed count, body names)`` for the route table.
         self._journal_confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
 
@@ -253,7 +264,7 @@ class StratumApp:
 
         # The header sits directly on that backdrop: there is no opaque frame
         # around it, so the glow runs all the way to the window edge.  The
-        # brand sits on the dark diagonal, the status pill on the bright
+        # brand sits on the dark diagonal, the status pills on the bright
         # top-right corner.
         top = GradientCanvas(
             self.root, theme=self.theme, height=44, window_aligned=True
@@ -286,6 +297,21 @@ class StratumApp:
             transparent=True,
         )
         self.status_pill.pack(side="right", pady=(5, 0), padx=(0, 12))
+
+        # Packed after the Live/Offline pill, so it lands immediately to its
+        # left.  It is green while a journal snapshot is available and pulses
+        # twice as fast while that journal is being read.
+        self.stream_pill = StatusPill(
+            top,
+            theme=self.theme,
+            online=False,
+            text="OnStream",
+            width=132,
+            glow=True,
+            transparent=True,
+            blink_ms=STREAM_IDLE_BLINK_MS,
+        )
+        self.stream_pill.pack(side="right", pady=(5, 0), padx=(0, 8))
 
         tk.Label(
             top,
@@ -967,6 +993,52 @@ class StratumApp:
             return None
         return (str(path), int(stat.st_size), float(stat.st_mtime))
 
+    def _set_stream_status(
+        self, connected: bool, *, reading: bool = False
+    ) -> None:
+        """Paint the journal-stream lamp and pick its pulse rate.
+
+        ``connected`` means a journal snapshot is available; ``reading`` is set
+        for the short pulse after a fresh read.  The lamp is green only while
+        connected, and the fast rhythm is used only for a read, never for an
+        idle stream.
+        """
+        pill = self.stream_pill
+        if pill is None:
+            return
+        pill.set_status(connected, "OnStream")
+        if connected and reading:
+            pill.set_blink_interval(STREAM_BLINK_MS)
+            self._hold_stream_blink()
+            return
+        self._cancel_stream_hold()
+        pill.set_blink_interval(STREAM_IDLE_BLINK_MS)
+
+    def _hold_stream_blink(self) -> None:
+        """Keep the fast pulse visible after the synchronous read finishes."""
+        self._cancel_stream_hold()
+        try:
+            self._stream_idle_id = self.root.after(
+                STREAM_READ_HOLD_MS, self._stream_idle
+            )
+        except tk.TclError:
+            self._stream_idle_id = None
+
+    def _cancel_stream_hold(self) -> None:
+        if self._stream_idle_id is None:
+            return
+        try:
+            self.root.after_cancel(self._stream_idle_id)
+        except tk.TclError:
+            pass
+        self._stream_idle_id = None
+
+    def _stream_idle(self) -> None:
+        self._stream_idle_id = None
+        pill = self.stream_pill
+        if pill is not None:
+            pill.set_blink_interval(STREAM_IDLE_BLINK_MS)
+
     def _schedule_journal_poll(self) -> None:
         if self._journal_poll_id is not None:
             try:
@@ -990,6 +1062,7 @@ class StratumApp:
             self._journal_error = (
                 f"Журнал не прочитан: {type(exc).__name__}: {exc}"
             )
+            self._set_stream_status(False)
             self.route_tab.set_journal_status(self._journal_error)
         try:
             alive = bool(self.root.winfo_exists())
@@ -1010,10 +1083,12 @@ class StratumApp:
         signature = self._journal_file_signature()
         self._set_journal_status(probe_directory(self._journal_directory()))
         if not force and signature == self._journal_signature:
+            self._set_stream_status(self._journal_snapshot is not None)
             if reapply and self._journal_snapshot is not None:
                 self._apply_journal(self._journal_snapshot, reapply=True)
             return self._journal_snapshot
 
+        previous_jump_range = self._ship_jump_range()
         try:
             snapshot = read_snapshot(self._journal_directory())
             error = ""
@@ -1024,8 +1099,19 @@ class StratumApp:
         changed = snapshot != self._journal_snapshot
         self._journal_snapshot = snapshot
         self._journal_error = error
+        jump_range = self._ship_jump_range()
+        if jump_range is not None and (
+            force
+            or previous_jump_range is None
+            or abs(jump_range - previous_jump_range) > 1e-9
+        ):
+            # A journal ship is more trustworthy than the stored default, but
+            # a range the commander typed for this route must survive ordinary
+            # polls: only a new ship/loadout or an explicit reload replaces it.
+            self.route_tab.set_jump_range(jump_range)
         if snapshot is None:
             self._journal_signature = signature
+            self._set_stream_status(False)
             if changed or force:
                 self.route_tab.set_journal_status(
                     error or "Журнал: не найден — отметки вводятся вручную"
@@ -1042,6 +1128,7 @@ class StratumApp:
         self._apply_journal(snapshot, reapply=reapply or force)
         if changed or force:
             self._refresh_ship_panel()
+        self._set_stream_status(True, reading=True)
         return snapshot
 
     def _apply_journal(
@@ -1270,6 +1357,14 @@ class StratumApp:
         """Refresh the ship card that shares the route page."""
         self.route_tab.set_ship_context(self._ship_context())
 
+    def _ship_jump_range(self) -> float | None:
+        """The current hull's maximum jump from the journal, if it is known."""
+        snapshot = self._journal_snapshot
+        if snapshot is None or snapshot.max_jump_range is None:
+            return None
+        value = snapshot.max_jump_range
+        return value if value > 0 else None
+
     def _ship_context(self) -> ShipContext:
         note = self._journal_error or self._ship_store_error
         snapshot = self._journal_snapshot
@@ -1282,9 +1377,9 @@ class StratumApp:
         else:
             profile = ship_profile(None)
             source = "Журнал не найден — выберите корабль вручную"
-        jump_range = self.settings.jump_range
-        if snapshot is not None and snapshot.max_jump_range is not None:
-            jump_range = snapshot.max_jump_range
+        jump_range = self._ship_jump_range()
+        if jump_range is None:
+            jump_range = self.settings.jump_range
         system = self.route_tab.current_system_name()
         if snapshot is not None and snapshot.system:
             system = snapshot.system
@@ -1453,6 +1548,7 @@ class StratumApp:
             min_probability=settings.min_probability,
             min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
             footfalled=snapshot.footfalled_keys if snapshot is not None else (),
+            analysed=snapshot.analysed_keys if snapshot is not None else (),
             ask_more=self._ask_more_time,
             progress=self._progress,
             cancel=self._cancel,
@@ -2070,6 +2166,7 @@ class StratumApp:
             except tk.TclError:
                 pass
             self._journal_poll_id = None
+        self._cancel_stream_hold()
         self._cancel.set()
         self.root.destroy()
 

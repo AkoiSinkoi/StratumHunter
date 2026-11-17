@@ -240,6 +240,7 @@ def plan_system_tour(
     max_pages: int = _MAX_SEARCH_PAGES,
     min_sol_distance: float = 0.0,
     footfalled: Collection[tuple[int, str]] = (),
+    analysed: Collection[tuple[int, str]] = (),
     time_budget: float = TOUR_TIME_BUDGET,
     ask_more: Callable[[int, int], bool] | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -265,13 +266,15 @@ def plan_system_tour(
     A system is only a stop when the first step is certain.  The galaxy-wide
     footfall flag is a journal field, not a catalogue field: Spansh rows do not
     carry it and the search endpoint ignores a ``first_footfall`` filter, so the
-    only two facts available are "the commander's own journal says somebody
-    already landed here" (``footfalled``) and "the system sits inside the bubble,
-    where almost everything has been visited" (``min_sol_distance``).  Both mean
-    a doubtful stop, and a doubtful stop is dropped even when it is the most
-    profitable system found: a route that promises a bonus and lands on a taken
-    planet is worse than a shorter route.  Bodies absent from both are *unknown*
-    rather than untouched, which is why the bubble gate exists at all.
+    catalogue alone cannot rule a stop out.  Three journal facts can: "somebody
+    already landed here" (``footfalled``), "the commander already completed a
+    target sample here" (``analysed``), and "the system sits inside the bubble,
+    where almost everything has been visited" (``min_sol_distance``).  All three
+    mean a doubtful or finished stop, and such a stop is dropped even when it is
+    the most profitable system found: a route that promises a bonus and lands on
+    a taken planet is worse than a shorter route.  Bodies absent from all three
+    are *unknown* rather than untouched, which is why the bubble gate exists at
+    all.
 
     ``time_budget`` bounds one stretch of the walk, not the quality.  When it
     runs out before ``max_systems`` systems are known, ``ask_more`` is called
@@ -318,9 +321,14 @@ def plan_system_tour(
     rings = 0
     #: Bodies the journal already reported as footfalled: a known taken planet.
     taken = {(system_id, name.casefold()) for system_id, name in footfalled}
+    #: Confirmed target samples: the body is finished, not merely doubtful.
+    analysed_keys = {
+        (system_id, name.casefold()) for system_id, name in analysed
+    }
     #: Counts for the report: why the list is shorter than the bubble suggests.
     doubtful = 0
     taken_bodies = 0
+    analysed_bodies = 0
     deadline = clock() + time_budget if time_budget > 0 else math.inf
     timed_out = False
     #: How many rings the walk may still open.  Granting another minute also
@@ -386,8 +394,12 @@ def plan_system_tour(
             for body in found.bodies.get(system_id, ()):
                 if body.id64 in known:
                     continue
-                if (system_id, body.name.casefold()) in taken:
+                key = (system_id, body.name.casefold())
+                if key in taken:
                     taken_bodies += 1
+                    continue
+                if key in analysed_keys:
+                    analysed_bodies += 1
                     continue
                 bucket.append(body)
                 known.add(body.id64)
@@ -427,6 +439,11 @@ def plan_system_tour(
     if taken_bodies:
         notes.append(
             f"Отброшено планет: {taken_bodies} — первый шаг уже сделан (журнал)"
+        )
+    if analysed_bodies:
+        notes.append(
+            f"Отброшено планет: {analysed_bodies} — "
+            "Stratum Tectonicas уже найден (журнал)"
         )
     if timed_out:
         notes.append(

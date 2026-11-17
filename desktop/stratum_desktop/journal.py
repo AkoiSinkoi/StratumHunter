@@ -119,12 +119,14 @@ class DssScan:
 class FootfalledBody:
     """A body the journal says already carries a first footfall.
 
-    ``WasFootfalled`` is the only first-step evidence that exists: the flag is
+    ``WasFootfalled`` is first-step evidence available at scan time: the flag is
     a journal field, and none of the catalogues the app reads (Spansh, EDSM,
     Inara) publishes it -- the Spansh search endpoint ignores a ``first_footfall``
-    filter and its rows carry no such field.  So this list is what the commander
-    has actually seen, not the galaxy: a body missing from it is *unknown*, and
-    the tour must keep it rather than pretend it is untouched.
+    filter and its rows carry no such field.  It is written before the commander
+    lands, so the commander's own landing does not set it retroactively; a
+    completed target sample is tracked separately in ``organic_targets``.  A
+    body missing from both is *unknown*, not untouched, and the tour must keep
+    it rather than pretend it is clear.
     """
 
     system_id64: int
@@ -172,6 +174,22 @@ class JournalSnapshot:
     def footfalled_keys(self) -> set[tuple[int, str]]:
         """``(system_id64, body name)`` pairs the tour must not route to."""
         return {body.key for body in self.footfalled}
+
+    @property
+    def analysed_keys(self) -> set[tuple[int, str]]:
+        """``(system_id64, body name)`` pairs already confirmed as targets.
+
+        ``WasFootfalled`` is written when a body is first scanned, before the
+        commander lands, so a body the commander has just sampled does not
+        appear in :attr:`footfalled_keys`.  The ``ScanOrganic`` confirmation is
+        the reliable signal that the body is finished and must not be offered
+        again.
+        """
+        return {
+            (scan.system_id64, scan.body_name.casefold())
+            for scan in self.organic_targets
+            if scan.system_id64 and scan.body_name
+        }
 
 
 def default_journal_directory() -> Path | None:
@@ -351,15 +369,25 @@ def parse_journal(handle: TextIO) -> JournalSnapshot:
 
         if event == "LoadGame":
             ship = _as_text(record.get("Ship")) or ship
-            fuel = _latest_float(fuel, record.get("Fuel"))
-            capacity = _latest_float(capacity, record.get("FuelCapacity"))
+            # Starting on foot reports the suit as "Ship" and its 1.0 energy
+            # cell as fuel.  Carrying that into the ship card would turn a
+            # real 16-ton tank into "1.0 / 16.0", so it is not ship fuel.
+            if "suit" not in ship.casefold():
+                fuel = _latest_float(
+                    fuel, record.get("FuelLevel"), record.get("Fuel")
+                )
+                capacity = _latest_float(
+                    capacity, _fuel_capacity(record.get("FuelCapacity"))
+                )
         elif event == "Loadout":
             ship = _as_text(record.get("Ship")) or ship
             ship_name = _as_text(record.get("ShipName")) or ship_name
             jump_range = _latest_float(jump_range, record.get("MaxJumpRange"))
             fuel = _latest_float(fuel, record.get("FuelLevel"), record.get("Fuel"))
             capacity = _latest_float(
-                capacity, record.get("FuelCapacity"), record.get("MaxFuel")
+                capacity,
+                _fuel_capacity(record.get("FuelCapacity")),
+                record.get("MaxFuel"),
             )
         elif event in SYSTEM_EVENTS:
             system = _as_text(record.get("StarSystem")) or system
@@ -570,6 +598,18 @@ def _latest_float(current: float | None, *values: Any) -> float | None:
         if number is not None:
             return number
     return current
+
+
+def _fuel_capacity(value: Any) -> float | None:
+    """Main-tank size from either journal shape.
+
+    ``LoadGame`` writes a plain number, while ``Loadout`` writes
+    ``{"Main": ..., "Reserve": ...}``.  The main tank is the number the fuel
+    gauge and the startup event use; the reserve is a separate small supply.
+    """
+    if isinstance(value, dict):
+        return _as_float(value.get("Main"))
+    return _as_float(value)
 
 
 def _as_float(value: Any) -> float | None:

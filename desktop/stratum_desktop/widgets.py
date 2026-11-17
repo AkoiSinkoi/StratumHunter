@@ -2212,6 +2212,7 @@ class StatusPill(tk.Canvas):
         background: str | None = None,
         glow: bool = False,
         transparent: bool = False,
+        blink_ms: int = 650,
     ) -> None:
         super().__init__(
             master,
@@ -2234,6 +2235,7 @@ class StatusPill(tk.Canvas):
         self._height = height
         self._command = command
         self._blink_on = True
+        self._blink_ms = max(50, int(blink_ms))
         self._after_id: str | None = None
         self.bind("<Configure>", lambda _event: self._redraw())
         self.bind("<Destroy>", self._on_destroy)
@@ -2254,9 +2256,31 @@ class StatusPill(tk.Canvas):
             self._text = text
         self._redraw()
 
+    def set_blink_interval(self, interval_ms: int) -> None:
+        """Change how often the lamp toggles, keeping its current colour.
+
+        The stream indicator uses this to switch to a visibly faster pulse
+        while the journal is being read, then drop back to the normal rate.
+        """
+        interval_ms = max(50, int(interval_ms))
+        if interval_ms == self._blink_ms:
+            return
+        self._blink_ms = interval_ms
+        self._cancel_blink()
+        self._schedule_blink()
+
+    def _cancel_blink(self) -> None:
+        if self._after_id is None:
+            return
+        try:
+            self.after_cancel(self._after_id)
+        except tk.TclError:
+            pass
+        self._after_id = None
+
     def _schedule_blink(self) -> None:
         try:
-            self._after_id = self.after(650, self._blink)
+            self._after_id = self.after(self._blink_ms, self._blink)
         except tk.TclError:
             self._after_id = None
 

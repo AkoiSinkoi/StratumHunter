@@ -566,6 +566,26 @@ def test_a_planet_the_journal_calls_footfalled_is_not_a_candidate() -> None:
     assert any("Отброшено планет: 1" in note for note in notes)
 
 
+def test_a_planet_with_a_completed_target_sample_is_not_a_candidate() -> None:
+    galaxy = dense_galaxy(count=4)
+    start = galaxy.find_system("S0")
+    assert start is not None
+    # The commander already completed a Stratum Tectonicas sample on this body.
+    analysed = {(2, "body 20")}
+
+    _plan, results, notes = plan_system_tour(
+        galaxy,
+        start,
+        10.0,
+        PriorScorer(),
+        max_systems=1,
+        analysed=analysed,
+    )
+
+    assert [item.system.name for item in results] == ["S2"]
+    assert any("Stratum Tectonicas уже найден" in note for note in notes)
+
+
 def test_a_planet_missing_from_the_journal_is_kept() -> None:
     # The journal only knows what the commander has scanned: a body it has never
     # mentioned is unknown, not taken, and the tour must still fly there.
