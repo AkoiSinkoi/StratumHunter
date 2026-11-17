@@ -29,7 +29,7 @@
 ## 2. Карта репозитория и компонентов
 
 ```text
-stratum-hunter/
+StratumHunter/                  корень репозитория
 ├── server/                     FastAPI, PostgreSQL, pre-training, Inara push
 │   ├── app/
 │   │   ├── api/routes/         galaxy.py, routing.py, auth.py, push.py

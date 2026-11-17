@@ -20,18 +20,18 @@ empty database.
 ## 2. Install
 
 ```bash
-git clone https://github.com/AkoiSinkoi/FirstScriptTest.git
-cd FirstScriptTest
+git clone https://github.com/AkoiSinkoi/StratumHunter.git
+cd StratumHunter
 git checkout TheFirstProjED_NC
 python -m venv .venv
-.venv/bin/pip install -r stratum-hunter/server/requirements.txt
+.venv/bin/pip install -r server/requirements.txt
 ```
 
-Run all server commands from `stratum-hunter/server` so the `app` package is
+Run all server commands from `server` so the `app` package is
 importable:
 
 ```bash
-cd stratum-hunter/server
+cd server
 ```
 
 ## 3. Create the database

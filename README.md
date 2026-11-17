@@ -22,7 +22,7 @@ Phases 1 (EV planner), 2 (journal feedback loop), 3 (overlay), 4 (deployment),
 ## Layout
 
 ```text
-stratum-hunter/
+StratumHunter/                  repository root
 ├── server/
 │   ├── app/
 │   │   ├── api/
