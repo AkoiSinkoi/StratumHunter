@@ -13,6 +13,7 @@ from stratum_desktop.model import (
     fit,
 )
 from stratum_desktop.state import AppPaths, ModelStore, refit
+from stratum_desktop.schema import CURRENT_SCHEMA_VERSION
 
 
 def body(temperature: float, gravity: float, pressure: float) -> Body:
@@ -82,6 +83,49 @@ def test_store_does_not_persist_the_prior(tmp_path: Path) -> None:
     store.save(PriorScorer())
 
     assert not store.path.exists()
+
+
+def test_store_writes_the_schema_version(tmp_path: Path) -> None:
+    result = fit(rows())
+    assert result.scorer is not None
+    store = ModelStore(tmp_path / "model.json")
+
+    store.save(result.scorer)
+
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+
+
+def test_store_reads_a_legacy_model_and_restamps_it(tmp_path: Path) -> None:
+    result = fit(rows())
+    assert result.scorer is not None
+    store = ModelStore(tmp_path / "model.json")
+    store.save(result.scorer)
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    payload.pop("schema_version")
+    store.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = store.load()
+
+    assert isinstance(loaded, LogisticScorer)
+    assert store.warnings == []
+    store.save(loaded)
+    assert (
+        json.loads(store.path.read_text(encoding="utf-8"))["schema_version"]
+        == CURRENT_SCHEMA_VERSION
+    )
+
+
+def test_store_refuses_a_newer_schema(tmp_path: Path) -> None:
+    result = fit(rows())
+    assert result.scorer is not None
+    store = ModelStore(tmp_path / "model.json")
+    payload = result.scorer.to_dict()
+    payload["schema_version"] = CURRENT_SCHEMA_VERSION + 1
+    store.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert isinstance(store.load(), PriorScorer)
+    assert any("schema_version" in item for item in store.warnings)
 
 
 def test_store_ignores_a_model_with_other_features(tmp_path: Path) -> None:

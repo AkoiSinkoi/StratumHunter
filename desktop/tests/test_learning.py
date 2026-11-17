@@ -12,6 +12,7 @@ from stratum_desktop.learning import (
     observation_training_rows,
     seed_training_rows,
 )
+from stratum_desktop.schema import CURRENT_SCHEMA_VERSION, stamp
 
 
 def body(body_id: int, system_id: int, **overrides: object) -> Body:
@@ -203,6 +204,50 @@ def test_store_replace_and_clear(tmp_path: Path) -> None:
 
 def test_missing_store_file_is_empty(tmp_path: Path) -> None:
     assert ObservationStore(tmp_path / "absent.jsonl").load() == []
+
+
+def test_appended_line_carries_the_schema_version(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.jsonl")
+    store.append(observation(10, 1, [body(1, 10)]))
+
+    payload = json.loads(store.path.read_text(encoding="utf-8").strip())
+
+    assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+
+
+def test_a_legacy_line_without_a_version_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    path.write_text(
+        json.dumps(observation(10, 1, [body(1, 10)]).to_dict()) + "\n",
+        encoding="utf-8",
+    )
+
+    store = ObservationStore(path)
+    loaded = store.load()
+
+    assert [item.system_id64 for item in loaded] == [10]
+    assert store.warnings == []
+
+
+def test_a_newer_line_is_skipped_but_preserved(tmp_path: Path) -> None:
+    path = tmp_path / "observations.jsonl"
+    good = stamp(observation(10, 1, [body(1, 10)]).to_dict())
+    newer = {"schema_version": CURRENT_SCHEMA_VERSION + 1, "system_id64": 99}
+    path.write_text(
+        json.dumps(good) + "\n" + json.dumps(newer) + "\n",
+        encoding="utf-8",
+    )
+
+    store = ObservationStore(path)
+    loaded = store.load()
+
+    assert [item.system_id64 for item in loaded] == [10]
+    assert any("schema_version" in item for item in store.warnings)
+
+    store.replace(loaded)
+    text = store.path.read_text(encoding="utf-8")
+    assert text.count("\n") == 2
+    assert '"system_id64": 99' in text
 
 
 # --------------------------------------------------------------------------- #

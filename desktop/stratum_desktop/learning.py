@@ -29,6 +29,12 @@ from typing import Any
 
 from .galaxy import Body
 from .model import PriorScorer, TrainingRow, extract_features
+from .schema import (
+    CURRENT_SCHEMA_VERSION,
+    UnsupportedSchema,
+    migrate,
+    stamp,
+)
 from .settings import resource_path
 
 SEED_FILE = "data/seed_positives.jsonl"
@@ -81,19 +87,32 @@ class SystemObservation:
 
 
 class ObservationStore:
-    """Append-only JSONL of reported systems."""
+    """Append-only JSONL of reported systems.
+
+    A line whose ``schema_version`` this build does not understand is skipped
+    but kept verbatim in :attr:`_preserved`, so a later ``replace()`` cannot
+    erase a newer build's history.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        #: Problems found while loading, for the caller to display.
+        self.warnings: list[str] = []
+        self._preserved: list[str] = []
 
     def load(self) -> list[SystemObservation]:
+        self.warnings = []
+        self._preserved = []
         if not self.path.is_file():
             return []
         observations: list[SystemObservation] = []
+        rejected = 0
+        first_version: object = None
         try:
             with self.path.open("r", encoding="utf-8-sig") as handle:
-                for line in handle:
-                    line = line.strip()
+                for raw_line in handle:
+                    original = raw_line.rstrip("\r\n")
+                    line = raw_line.strip()
                     if not line:
                         continue
                     try:
@@ -103,6 +122,16 @@ class ObservationStore:
                     if not isinstance(payload, dict):
                         continue
                     try:
+                        payload = migrate(payload)
+                    except UnsupportedSchema as exc:
+                        # A newer build's line is kept as-is: skipping it is
+                        # recoverable, dropping it on the next rewrite is not.
+                        rejected += 1
+                        if first_version is None:
+                            first_version = exc.version
+                        self._preserved.append(original)
+                        continue
+                    try:
                         observations.append(SystemObservation.from_dict(payload))
                     except (TypeError, ValueError):
                         # A hand-edited or half-written line must not take the
@@ -110,12 +139,20 @@ class ObservationStore:
                         continue
         except OSError:
             return []
+        if rejected:
+            self.warnings.append(
+                f"журнал наблюдений: пропущено строк с неподдерживаемой "
+                f"schema_version={first_version!r} (текущая "
+                f"{CURRENT_SCHEMA_VERSION}): {rejected}; строки сохранены в файле"
+            )
         return observations
 
     def append(self, observation: SystemObservation) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(observation.to_dict(), ensure_ascii=False) + "\n")
+            handle.write(
+                json.dumps(stamp(observation.to_dict()), ensure_ascii=False) + "\n"
+            )
 
     def replace(self, observations: list[SystemObservation]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -123,13 +160,19 @@ class ObservationStore:
         with temporary.open("w", encoding="utf-8") as handle:
             for observation in observations:
                 handle.write(
-                    json.dumps(observation.to_dict(), ensure_ascii=False) + "\n"
+                    json.dumps(
+                        stamp(observation.to_dict()), ensure_ascii=False
+                    )
+                    + "\n"
                 )
+            for line in self._preserved:
+                handle.write(line + "\n")
         temporary.replace(self.path)
 
     def clear(self) -> None:
         if self.path.exists():
             self.path.unlink()
+        self._preserved = []
 
 
 def load_seed(path: Path | None = None) -> list[Body]:

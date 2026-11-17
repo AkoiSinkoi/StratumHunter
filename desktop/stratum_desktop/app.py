@@ -69,12 +69,13 @@ class StratumApp:
         self.paths = AppPaths(default_data_directory()).ensure()
         self.settings_store = SettingsStore(self.paths.directory)
         self.settings = self.settings_store.load()
-        #: Problems found in settings.json before the window existed.
+        #: Problems found in the profile files before the window existed.
         self.startup_warnings = list(self.settings_store.warnings)
         self.theme = get_theme(self.settings.theme)
         self.observations = ObservationStore(self.paths.observations)
         self.model_store = ModelStore(self.paths.model)
         self.scorer: Scorer = self.model_store.load()
+        self.startup_warnings.extend(self.model_store.warnings)
         self.seed = load_seed()
 
         self.plan: RoutePlan | None = None
@@ -616,9 +617,15 @@ class StratumApp:
             )
         if self._last_fit_reason:
             extra.append(f"Последняя попытка обучения: {self._last_fit_reason}")
+        if self.observations.warnings:
+            extra.append(
+                "Замечания к журналу наблюдений: "
+                + "; ".join(self.observations.warnings)
+            )
         if self.startup_warnings:
             extra.append(
-                "Замечания к файлу настроек: " + "; ".join(self.startup_warnings)
+                "Замечания к файлам профиля: "
+                + "; ".join(self.startup_warnings)
             )
         extra.extend(
             [

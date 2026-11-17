@@ -293,12 +293,14 @@ CREATE INDEX bodies_system ON bodies (system_id64);
 
 | Файл | Формат | Содержимое |
 |---|---|---|
-| `settings.json` | JSON-объект, UTF-8 без BOM при записи, чтение `utf-8-sig` | `source` (`api`/`database`), `database_path`, `jump_range`, `corridor_ly`, `min_probability`, `max_systems`, `base_url`, `start_system`, `end_system`, `theme` |
-| `observations.jsonl` | JSONL, по строке на систему | `system_id64`, `system_name`, `found`, `bodies[]`, `probabilities[]`, `observed_at`, `scorer_kind` (`prior`/`learned`) |
-| `model.json` | JSON-объект | `kind="learned"`, `feature_names[17]`, `weights[17]`, `metrics{n_positives,n_negatives,auc,brier,baseline_auc,groups}`, `trained_at` |
+| `settings.json` | JSON-объект, UTF-8 без BOM при записи, чтение `utf-8-sig` | `schema_version`, `source` (`api`/`database`), `database_path`, `jump_range`, `corridor_ly`, `min_probability`, `max_systems`, `base_url`, `start_system`, `end_system`, `theme` |
+| `observations.jsonl` | JSONL, по строке на систему | `schema_version`, `system_id64`, `system_name`, `found`, `bodies[]`, `probabilities[]`, `observed_at`, `scorer_kind` (`prior`/`learned`) |
+| `model.json` | JSON-объект | `schema_version`, `kind="learned"`, `feature_names[17]`, `weights[17]`, `metrics{n_positives,n_negatives,auc,brier,baseline_auc,groups}`, `trained_at`, `calibration` |
 | `cache/` | JSON + метаданные | ответы Spansh; ключ — хеш запроса; TTL и версия формата внутри записи |
 
 Запись `settings.json` и `model.json` — через временный файл и `Path.replace` (атомарно). `observations.jsonl` переписывается целиком после слияния.
+
+Все три артефакта несут `schema_version` (текущая — 1, `schema.py`). Файл без поля читается как версия 0: раскладка та же, поэтому миграция только ставит маркер, а следующая запись сохраняет текущий номер. Файл с версией **новее** текущей не интерпретируется: настройки откатываются к значениям по умолчанию с предупреждением, модель — к приору с предупреждением, строки журнала пропускаются, но остаются в файле дословно, чтобы `replace()` их не стёр. Миграции — явные шаги в `schema.py::_MIGRATIONS` по версии, из которой шаг читает; терпимость читателя к двум раскладкам сразу не допускается.
 
 ---
 
@@ -607,6 +609,7 @@ found > 0  → планеты сортируются по сохранённым
 | INV-19 | `plan.total_jumps == Σ hop.jumps`; нулевая нога (старт) стоит `0`, реальная — не меньше `1`; жадный марш даёт `1` на ногу. |
 | INV-20 | Бюджет систем `max_systems` не срезает маршрут: в выборке есть финиш (если хвост не пуст), `len(sample) <= max_systems`, порядок вдоль маршрута сохранён. |
 | INV-21 | Калибровка версионирована, хранит отпечаток выборки и применяется только к out-of-fold предсказаниям; публикуется лишь при положительном наклоне и улучшении Brier, иначе модель остаётся без неё, а отчёт называет причину. |
+| INV-22 | `schema_version` есть в `settings.json`, `model.json` и каждой строке `observations.jsonl`; файл с версией новее текущей не интерпретируется, отказ виден в предупреждениях, а строки журнала с чужой версией переживают `replace()`. |
 
 ---
 
@@ -641,6 +644,7 @@ Severity: **H** — влияет на выводы или решения; **M** 
 | GAP-23 | L | Подпись под таблицами говорит «вероятность — оценка модели», но в таблице систем показана `system_probability = 1 - Π(1-p_i)`, а `T/g/P` — лучшей планеты; в топ-10 — вероятность тела | Пользователь может прочитать 87 % как шанс конкретной планеты. Подписи стоит разделить: «шанс системы» и «шанс планеты» |
 | GAP-24 | M | `RouteTab._found_text` не очищается при новом расчёте: `clear_results` убирает строки, но словарь остаётся, и для системы, снова попавшей в маршрут, старое число вернётся в поле | Можно невольно отправить в обучение счётчик с прошлого маршрута. Нужен явный сброс или подтверждение при новом расчёте |
 | GAP-25 | L | `tier=high` определён по-разному: desktop дополнительно требует `P > 0`, серверный `v_stratum_candidates` — нет | При `P = 0` сервер покажет `high`, а desktop `standard`. Свести предикаты в один тест-вектор |
+| GAP-26 | L | Реальных миграций пока нет: версии 0 и 1 совпадают по раскладке, `_MIGRATIONS` пуст | Первое изменение полей `settings.json`/`model.json`/строки журнала должно добавить шаг миграции и тест на файл предыдущей версии, иначе старые данные молча получат новый номер |
 
 Отдельно: `system_probability`, `expected_finds` и топ-10 — три разных ответа на три разных вопроса. Их нельзя смешивать в одном рейтинге без явного решения, что максимизируется: шанс найти хоть что-то, ожидаемое число находок или стоимость находки на прыжок.
 

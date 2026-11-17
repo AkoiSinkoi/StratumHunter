@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from stratum_desktop.schema import CURRENT_SCHEMA_VERSION
 from stratum_desktop.settings import (
     Settings,
     SettingsStore,
@@ -162,6 +163,43 @@ def test_store_creates_the_directory_on_save(tmp_path: Path) -> None:
     store.save(Settings())
 
     assert directory.is_dir()
+
+
+def test_store_writes_the_schema_version(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.save(Settings(jump_range=25.0))
+
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+
+    assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+
+
+def test_store_reads_a_legacy_file_and_restamps_it(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.path.write_text(json.dumps({"jump_range": 31}), encoding="utf-8")
+
+    assert store.load().jump_range == 31.0
+    assert store.warnings == []
+
+    store.save(store.load())
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+
+
+def test_store_refuses_a_newer_schema(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.path.write_text(
+        json.dumps(
+            {
+                "schema_version": CURRENT_SCHEMA_VERSION + 1,
+                "jump_range": 31,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert store.load() == Settings()
+    assert any("schema_version" in item for item in store.warnings)
 
 
 def test_seed_data_is_bundled() -> None:

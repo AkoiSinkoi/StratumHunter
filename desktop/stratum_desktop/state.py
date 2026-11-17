@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .model import FitResult, LogisticScorer, PriorScorer, Scorer, TrainingRow, fit
+from .schema import UnsupportedSchema, migrate, refusal, stamp
 from .settings import SettingsStore
 
 
@@ -41,16 +42,20 @@ class AppPaths:
 
 
 class ModelStore:
-    """Serialised weights, versioned by the feature list.
+    """Serialised weights, versioned by the feature list and schema.
 
     A model trained by an older build is ignored rather than silently
-    misinterpreted: the feature order is part of the format.
+    misinterpreted: the feature order is part of the format.  A file written
+    by a **newer** build is refused with a warning for the same reason.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        #: Why a saved model was not used, for the caller to display.
+        self.warnings: list[str] = []
 
     def load(self) -> Scorer:
+        self.warnings = []
         if not self.path.is_file():
             return PriorScorer()
         try:
@@ -58,7 +63,14 @@ class ModelStore:
                 payload = json.load(handle)
         except (OSError, ValueError):
             return PriorScorer()
-        if not isinstance(payload, dict) or payload.get("kind") != "learned":
+        if not isinstance(payload, dict):
+            return PriorScorer()
+        try:
+            payload = migrate(payload)
+        except UnsupportedSchema as exc:
+            self.warnings.append(refusal("файл модели", exc))
+            return PriorScorer()
+        if payload.get("kind") != "learned":
             return PriorScorer()
         try:
             return LogisticScorer.from_dict(payload)
@@ -72,7 +84,7 @@ class ModelStore:
         temporary = self.path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as handle:
             json.dump(
-                scorer.to_dict(), handle, ensure_ascii=False, indent=2
+                stamp(scorer.to_dict()), handle, ensure_ascii=False, indent=2
             )
         temporary.replace(self.path)
 

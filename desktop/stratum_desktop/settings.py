@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .schema import UnsupportedSchema, migrate, refusal, stamp
 from .theme import THEMES, get_theme
 
 APP_DIR_NAME = "StratumHunter"
@@ -180,6 +181,11 @@ class SettingsStore:
                 "файл настроек содержит не объект, взяты значения по умолчанию"
             )
             return Settings()
+        try:
+            payload = migrate(payload)
+        except UnsupportedSchema as exc:
+            self.warnings.append(refusal("файл настроек", exc))
+            return Settings()
         settings, problems = Settings.coerce(payload)
         self.warnings.extend(problems)
         return settings
@@ -188,7 +194,9 @@ class SettingsStore:
         self.ensure_directory()
         temporary = self.path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(settings.to_dict(), handle, ensure_ascii=False, indent=2)
+            json.dump(
+                stamp(settings.to_dict()), handle, ensure_ascii=False, indent=2
+            )
         temporary.replace(self.path)
 
 
