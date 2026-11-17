@@ -6,9 +6,9 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Sequence
 
-from .planner import PlanetPick, SystemCandidates, RoutePlan
+from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
 from .theme import Theme
-from .widgets import Column, RowSpec, ScrollTable
+from .widgets import Column, ProgressCard, RowSpec, ScrollTable
 
 SYSTEM_COLUMNS: tuple[Column, ...] = (
     Column("index", "№", 40, "center"),
@@ -74,6 +74,7 @@ class RouteTab(ttk.Frame):
         #: changes -- and a rebuilt widget must not lose a typed number.
         self._found_text: dict[int, str] = {}
         self._render_variables: list[dict[str, tk.StringVar]] = []
+        self._plan: RoutePlan | None = None
 
         self.start_var = tk.StringVar()
         self.end_var = tk.StringVar()
@@ -82,6 +83,7 @@ class RouteTab(ttk.Frame):
         self.status_var = tk.StringVar(value="Готово к расчёту")
         self.summary_var = tk.StringVar(value="")
         self.model_var = tk.StringVar(value="")
+        self.progress_var = tk.StringVar(value="")
 
         self._build()
 
@@ -91,7 +93,7 @@ class RouteTab(ttk.Frame):
 
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
 
         header = ttk.Frame(self)
         header.grid(row=0, column=0, sticky="ew")
@@ -148,8 +150,30 @@ class RouteTab(ttk.Frame):
         self._sort_box.grid(row=0, column=3, sticky="w")
         self._sort_box.bind("<<ComboboxSelected>>", lambda _e: self._render_systems())
 
+        self.progress_card = ProgressCard(self, theme=self.theme)
+        self.progress_card.grid(row=2, column=0, sticky="ew", pady=(4, 8))
+        controls = self.progress_card.controls
+        ttk.Label(controls, text="Сейчас в:", style="Hint.TLabel").grid(
+            row=0, column=0, padx=(0, 6)
+        )
+        self._progress_box = ttk.Combobox(
+            controls,
+            textvariable=self.progress_var,
+            state="disabled",
+            width=32,
+        )
+        self._progress_box.grid(row=0, column=1)
+        self._progress_box.bind(
+            "<<ComboboxSelected>>", lambda _e: self._on_progress_pick()
+        )
+        self._next_button = ttk.Button(
+            controls, text="Далее", width=8, command=self._on_progress_next
+        )
+        self._next_button.grid(row=0, column=2, padx=(6, 0))
+        self._next_button.configure(state="disabled")
+
         notebook = ttk.Notebook(self)
-        notebook.grid(row=2, column=0, sticky="nsew")
+        notebook.grid(row=3, column=0, sticky="nsew")
 
         systems_frame = ttk.Frame(notebook, padding=(0, 6, 0, 0))
         systems_frame.columnconfigure(0, weight=1)
@@ -188,7 +212,7 @@ class RouteTab(ttk.Frame):
         notebook.add(planets_frame, text="Топ-10 планет")
 
         footer = ttk.Frame(self)
-        footer.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         footer.columnconfigure(3, weight=1)
         self._learn_button = ttk.Button(
             footer, text="Донастроить", command=self._on_learn, state="disabled"
@@ -206,10 +230,10 @@ class RouteTab(ttk.Frame):
         self._model_label = ttk.Label(
             self, textvariable=self.model_var, style="Hint.TLabel", wraplength=1200
         )
-        self._model_label.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+        self._model_label.grid(row=5, column=0, sticky="ew", pady=(6, 0))
 
         ttk.Label(self, textvariable=self.status_var).grid(
-            row=5, column=0, sticky="ew", pady=(4, 0)
+            row=6, column=0, sticky="ew", pady=(4, 0)
         )
 
     # ------------------------------------------------------------------ #
@@ -247,6 +271,67 @@ class RouteTab(ttk.Frame):
             self._learn_button.configure(
                 state="normal" if self._results else "disabled"
             )
+
+    # ------------------------------------------------------------------ #
+    # Route progress
+    # ------------------------------------------------------------------ #
+
+    def set_route(self, plan: RoutePlan) -> None:
+        """Bind the progress card to a freshly calculated plan."""
+        self._plan = plan
+        names = [
+            f"{index}. {hop.system.name}"
+            for index, hop in enumerate(plan.hops)
+        ]
+        self._progress_box.configure(values=names)
+        if len(plan.hops) < 2:
+            self.progress_var.set("")
+            self._progress_box.configure(state="disabled")
+            self._next_button.configure(state="disabled")
+            self.progress_card.clear(
+                "Маршрут из одной системы — следить не за чем"
+            )
+            return
+        self._progress_box.configure(state="readonly")
+        self._progress_box.current(0)
+        self._render_progress(0)
+
+    def _on_progress_pick(self) -> None:
+        self._render_progress(self._progress_box.current())
+
+    def _on_progress_next(self) -> None:
+        index = self._progress_box.current()
+        if index < 0:
+            index = 0
+        if self._plan is not None and index + 1 < len(self._plan.hops):
+            self._progress_box.current(index + 1)
+            self._render_progress(index + 1)
+
+    def _render_progress(self, leg: int) -> None:
+        if self._plan is None:
+            return
+        plan = self._plan
+        progress = route_progress(plan, leg)
+        if progress.legs == 0:
+            self.progress_card.clear(
+                "Маршрут из одной системы — следить не за чем"
+            )
+            return
+        self.progress_card.show(
+            fraction=progress.fraction,
+            value_text=f"{progress.percent}%",
+            detail=(
+                f"{plan.start.name} → {plan.end.name} · "
+                f"пройдено {progress.leg} из {progress.legs} участков"
+            ),
+            stats=(
+                f"{_light_years(progress.covered_ly)} св. лет позади · "
+                f"{_light_years(progress.remaining_ly)} св. лет впереди"
+            ),
+        )
+        self._next_button.configure(
+            state="normal" if progress.leg < progress.legs else "disabled"
+        )
 
     def entries(self) -> list[tuple[SystemCandidates, int]]:
         """``(system, found_count)`` for every row where a number was entered."""
@@ -306,16 +391,22 @@ class RouteTab(ttk.Frame):
         self._learn_button.configure(
             state="normal" if self._results else "disabled"
         )
+        self.set_route(plan)
         self.set_status(note or "Готово")
 
     def clear_results(self, note: str = "") -> None:
         """Drop the previous route, so a failed or cancelled run leaves no stale table."""
         self._results = []
         self._picks = []
+        self._plan = None
         self._render_systems()
         self._render_planets()
         self.summary_var.set("")
         self._learn_button.configure(state="disabled")
+        self.progress_var.set("")
+        self._progress_box.configure(values=[], state="disabled")
+        self._next_button.configure(state="disabled")
+        self.progress_card.clear()
         self.set_status(note)
 
     def rescore(
@@ -429,6 +520,11 @@ class RouteTab(ttk.Frame):
             f"Систем: {len(self._results)}, планет-кандидатов: {bodies}, "
             f"ожидаемых находок: {expected:.1f}"
         )
+
+
+def _light_years(value: float) -> str:
+    """``1234.5`` -> ``"1 235"``: a grouped number without a locale dependency."""
+    return f"{value:,.0f}".replace(",", " ")
 
 
 __all__ = ["RouteTab", "SORT_OPTIONS"]

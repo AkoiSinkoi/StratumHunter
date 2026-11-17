@@ -184,6 +184,155 @@ class ScrollTable(ttk.Frame):
         self._canvas.yview_scroll(int(-event.delta / 120), "units")
 
 
+class ProgressCard(tk.Frame):
+    """A dashboard-style card: title, big number, orange bar, two text lines.
+
+    It is the same shape as the "Готовность этапа" card of the live status
+    board, so the window and the board read alike: a dimmed caption, a large
+    accent number, a filled bar and a line of supporting numbers.  Everything is
+    painted from :class:`Theme`; no colour is hardcoded here.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        title: str = "Текущий маршрут",
+        theme: Theme | None = None,
+    ) -> None:
+        palette = theme or get_theme("light")
+        super().__init__(
+            master,
+            background=palette.panel_bg,
+            highlightthickness=1,
+            highlightbackground=palette.border_fg,
+            highlightcolor=palette.border_fg,
+            padx=16,
+            pady=10,
+        )
+        self.theme = palette
+        self._fraction = 0.0
+        self._value = "—"
+        self._bar_height = 10
+
+        self.columnconfigure(0, weight=1)
+
+        tk.Label(
+            self,
+            text=title.upper(),
+            background=palette.panel_bg,
+            foreground=palette.muted_fg,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        #: Where the tab puts its own controls (a hop selector, for instance).
+        self.controls = tk.Frame(self, background=palette.panel_bg)
+        self.controls.grid(row=0, column=1, sticky="e")
+
+        self._value_label = tk.Label(
+            self,
+            text=self._value,
+            background=palette.panel_bg,
+            foreground=palette.accent_fg,
+            font=("Segoe UI", 24, "bold"),
+            anchor="w",
+        )
+        self._value_label.grid(row=1, column=0, columnspan=2, sticky="w")
+
+        self._bar = tk.Canvas(
+            self,
+            height=self._bar_height,
+            background=palette.entry_bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self._bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self._bar.bind("<Configure>", lambda _event: self._redraw_bar())
+
+        self._detail_label = tk.Label(
+            self,
+            text="Маршрут не рассчитан",
+            background=palette.panel_bg,
+            foreground=palette.text_fg,
+            font=("Segoe UI", 10),
+            anchor="w",
+        )
+        self._detail_label.grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0)
+        )
+
+        self._stats_label = tk.Label(
+            self,
+            text="",
+            background=palette.panel_bg,
+            foreground=palette.muted_fg,
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        self._stats_label.grid(row=4, column=0, columnspan=2, sticky="ew")
+
+    # -- public ---------------------------------------------------------- #
+
+    def show(
+        self,
+        *,
+        fraction: float,
+        value_text: str,
+        detail: str,
+        stats: str = "",
+    ) -> None:
+        self._fraction = min(1.0, max(0.0, fraction))
+        self._value = value_text
+        self._value_label.configure(text=value_text)
+        self._detail_label.configure(text=detail)
+        self._stats_label.configure(text=stats)
+        self._redraw_bar()
+
+    def clear(self, detail: str = "Маршрут не рассчитан", stats: str = "") -> None:
+        self._fraction = 0.0
+        self._value = "—"
+        self._value_label.configure(text=self._value)
+        self._detail_label.configure(text=detail)
+        self._stats_label.configure(text=stats)
+        self._redraw_bar()
+
+    @property
+    def value_text(self) -> str:
+        return self._value
+
+    @property
+    def detail_text(self) -> str:
+        return str(self._detail_label.cget("text"))
+
+    @property
+    def stats_text(self) -> str:
+        return str(self._stats_label.cget("text"))
+
+    @property
+    def fraction(self) -> float:
+        return self._fraction
+
+    # -- internals ------------------------------------------------------- #
+
+    def _redraw_bar(self) -> None:
+        self._bar.delete("fill")
+        width = self._bar.winfo_width()
+        if width <= 1:
+            return
+        filled = int(round(width * self._fraction))
+        if filled > 0:
+            self._bar.create_rectangle(
+                0,
+                0,
+                filled,
+                self._bar_height,
+                fill=self.theme.accent_fg,
+                outline="",
+                tags="fill",
+            )
+
+
 def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
     """Paint every ttk widget from ``theme``.
 
@@ -328,4 +477,4 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         root.configure(background=palette.window_bg)
 
 
-__all__ = ["Column", "RowSpec", "ScrollTable", "apply_styles"]
+__all__ = ["Column", "ProgressCard", "RowSpec", "ScrollTable", "apply_styles"]

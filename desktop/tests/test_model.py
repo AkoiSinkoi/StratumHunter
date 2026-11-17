@@ -54,10 +54,19 @@ def test_features_handle_missing_radius_and_mass() -> None:
 
 def test_prior_prefers_the_middle_of_the_window() -> None:
     prior = PriorScorer()
+    # All three bodies are carbon dioxide.  Its branch allows 165..430 K, so the
+    # "outside" sample has to leave that window explicitly; 300 K is a valid CO2
+    # world and must rank above a hot edge case, not below it.
     middle = prior.probability(body(temperature=185.0, gravity=0.3, pressure=0.04))
     edge = prior.probability(body(temperature=238.0, gravity=0.58, pressure=0.098))
-    outside = prior.probability(body(temperature=300.0, gravity=0.3, pressure=0.04))
+    outside = prior.probability(body(temperature=500.0, gravity=0.3, pressure=0.04))
     assert middle > edge > outside
+
+
+def test_prior_ranks_a_hot_but_valid_co2_world_above_the_gate_floor() -> None:
+    prior = PriorScorer()
+    hot = prior.probability(body(temperature=300.0, gravity=0.3, pressure=0.04))
+    assert hot > 0.019
 
 
 def test_prior_rejects_wrong_atmosphere() -> None:

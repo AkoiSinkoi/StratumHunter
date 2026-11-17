@@ -8,6 +8,7 @@ route must clear everything.
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from collections.abc import Iterator
 from typing import Any
@@ -18,6 +19,7 @@ from stratum_desktop import tabs_route
 from stratum_desktop.galaxy import Body, SystemRef
 from stratum_desktop.planner import (
     BodyScore,
+    Hop,
     PlanetPick,
     RoutePlan,
     SystemCandidates,
@@ -131,6 +133,25 @@ def plan_of(*systems: SystemRef) -> RoutePlan:
     )
 
 
+def plan_with_hops(*systems: SystemRef) -> RoutePlan:
+    """A plan with a real hop chain, so the progress card has legs to count."""
+    hops = [Hop(system=systems[0], leg_ly=0.0)]
+    for previous, current in zip(systems, systems[1:]):
+        hops.append(
+            Hop(
+                system=current,
+                leg_ly=math.dist(previous.position, current.position),
+            )
+        )
+    return RoutePlan(
+        start=systems[0],
+        end=systems[-1],
+        hops=hops,
+        systems=list(systems),
+        total_ly=math.dist(systems[0].position, systems[-1].position),
+    )
+
+
 def rows_by_system(tab: RouteTab) -> dict[str, Any]:
     table = tab.systems_table
     assert isinstance(table, FakeTable)
@@ -234,6 +255,109 @@ def test_typed_counts_can_be_carried_across_a_widget_rebuild(tab: RouteTab) -> N
     tab.show_results(plan_of(alpha), [candidates(alpha, hits=2)], [])
 
     assert tab.entries() == [(tab._results[0], 2)]
+
+
+# --------------------------------------------------------------------------- #
+# Route progress card
+# --------------------------------------------------------------------------- #
+
+
+def test_the_progress_card_starts_at_zero_after_a_calculation(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+
+    tab.show_results(
+        plan_with_hops(alpha, beta, gamma),
+        [candidates(alpha), candidates(beta), candidates(gamma)],
+        [],
+    )
+
+    assert tab.progress_card.value_text == "0%"
+    assert tab.progress_card.fraction == 0.0
+    assert str(tab._progress_box["state"]) == "readonly"
+    assert tab._progress_box.current() == 0
+    assert tab.progress_card.detail_text == "Alpha → Gamma · пройдено 0 из 2 участков"
+
+
+def test_choosing_a_hop_moves_the_card(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(plan_with_hops(alpha, beta, gamma), [candidates(alpha)], [])
+
+    tab._progress_box.current(1)
+    tab._on_progress_pick()
+
+    assert tab.progress_card.value_text == "33%"
+    assert tab.progress_card.fraction == pytest.approx(1 / 3)
+
+
+def test_the_next_button_walks_the_route_to_its_end(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(plan_with_hops(alpha, beta, gamma), [candidates(alpha)], [])
+
+    tab._on_progress_next()
+    assert tab.progress_card.value_text == "33%"
+
+    tab._on_progress_next()
+    assert tab.progress_card.value_text == "100%"
+    assert tab.progress_card.fraction == pytest.approx(1.0)
+    assert str(tab._next_button["state"]) == "disabled"
+
+    tab._on_progress_next()  # already at the destination: no overshoot
+    assert tab.progress_card.value_text == "100%"
+
+
+def test_the_progress_card_names_the_distance_left(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(plan_with_hops(alpha, beta, gamma), [candidates(alpha)], [])
+
+    tab._progress_box.current(1)
+    tab._on_progress_pick()
+
+    assert tab.progress_card.stats_text == "10 св. лет позади · 20 св. лет впереди"
+
+
+def test_a_single_system_route_has_nothing_to_track(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+
+    tab.show_results(plan_with_hops(alpha), [candidates(alpha)], [])
+
+    assert tab.progress_card.value_text == "—"
+    assert str(tab._progress_box["state"]) == "disabled"
+    assert str(tab._next_button["state"]) == "disabled"
+
+
+def test_clearing_the_route_clears_the_progress_card(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    tab.show_results(plan_with_hops(alpha, beta), [candidates(alpha)], [])
+    tab._on_progress_next()
+    assert tab.progress_card.value_text == "100%"
+
+    tab.clear_results("Расчёт отменён")
+
+    assert tab.progress_card.value_text == "—"
+    assert tab.progress_card.fraction == 0.0
+    assert str(tab._progress_box["state"]) == "disabled"
+    assert tab._progress_box.current() == -1
+
+
+def test_a_rescore_keeps_the_progress_where_it_was(tab: RouteTab) -> None:
+    alpha = system(1, "Alpha", 0.0)
+    beta = system(2, "Beta", 10.0)
+    gamma = system(3, "Gamma", 30.0)
+    tab.show_results(plan_with_hops(alpha, beta, gamma), [candidates(alpha)], [])
+    tab._on_progress_next()
+
+    tab.rescore([candidates(alpha)], [])
+
+    assert tab.progress_card.value_text == "33%"
 
 
 # --------------------------------------------------------------------------- #

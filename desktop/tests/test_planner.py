@@ -16,6 +16,7 @@ from stratum_desktop.planner import (
     SystemCandidates,
     collect_candidates,
     plan_route,
+    route_progress,
     top_planets,
 )
 
@@ -250,7 +251,7 @@ def test_collect_keeps_only_predicate_matches() -> None:
         {
             1: [
                 candidate(11, 1),
-                candidate(12, 1, temperature=320.0),
+                candidate(12, 1, atmosphere="Thin Ammonia", temperature=230.0),
                 candidate(13, 1, atmosphere="Thick Carbon dioxide"),
                 candidate(14, 1, gravity=0.9),
             ]
@@ -264,6 +265,48 @@ def test_collect_keeps_only_predicate_matches() -> None:
     assert not notes
     assert len(results) == 1
     assert [item.body.id64 for item in results[0].bodies] == [11]
+
+
+def test_collect_accepts_hot_co2_and_so2() -> None:
+    first = system(1, 0.0)
+    second = system(2, 10.0)
+    galaxy = FakeGalaxy(
+        [first, second],
+        {
+            1: [
+                candidate(
+                    11,
+                    1,
+                    atmosphere="Thin Carbon dioxide",
+                    temperature=400.0,
+                    gravity=0.5,
+                    pressure=0.05,
+                ),
+                candidate(
+                    12,
+                    1,
+                    atmosphere="Thin Sulphur dioxide",
+                    temperature=400.0,
+                    gravity=0.4,
+                    pressure=0.05,
+                ),
+                candidate(
+                    13,
+                    1,
+                    atmosphere="Thin Ammonia",
+                    temperature=230.0,
+                    gravity=0.3,
+                    pressure=0.03,
+                ),
+            ]
+        },
+    )
+
+    results, _ = collect_candidates(
+        galaxy, _plan_two_systems(first, second), PriorScorer()
+    )
+
+    assert {item.body.id64 for item in results[0].bodies} == {11, 12}
 
 
 def test_collect_marks_the_high_tier() -> None:
@@ -300,7 +343,7 @@ def test_collect_orders_systems_by_probability() -> None:
 def test_collect_drops_systems_without_candidates() -> None:
     first = system(1, 0.0)
     second = system(2, 10.0)
-    galaxy = FakeGalaxy([first, second], {1: [candidate(11, 1, temperature=400.0)]})
+    galaxy = FakeGalaxy([first, second], {1: [candidate(11, 1, temperature=500.0)]})
 
     results, _ = collect_candidates(
         galaxy, _plan_two_systems(first, second), PriorScorer()
@@ -372,6 +415,103 @@ def test_jump_count_is_the_number_of_jumps_to_reach_the_system() -> None:
     assert jumps["S2"] == 1  # first hop
     assert jumps["S4"] == 2  # second hop
     assert jumps["S10"] == plan.jumps
+
+
+# --------------------------------------------------------------------------- #
+# Route progress
+# --------------------------------------------------------------------------- #
+
+
+def _legs_plan(*legs: float) -> RoutePlan:
+    """A plan whose hops are spaced by ``legs`` light years along x."""
+    nodes = [system(index, sum(legs[:index])) for index in range(len(legs) + 1)]
+    hops = [Hop(system=nodes[0], leg_ly=0.0)]
+    for index, distance in enumerate(legs, start=1):
+        hops.append(Hop(system=nodes[index], leg_ly=distance))
+    return RoutePlan(
+        start=nodes[0],
+        end=nodes[-1],
+        hops=hops,
+        systems=list(nodes),
+        total_ly=sum(legs),
+    )
+
+
+def test_progress_starts_at_zero_and_ends_at_one_hundred() -> None:
+    plan = _legs_plan(10.0, 20.0, 30.0)
+
+    start = route_progress(plan, 0)
+    finish = route_progress(plan, 3)
+
+    assert start.leg == 0
+    assert start.legs == 3
+    assert start.percent == 0
+    assert start.remaining_ly == pytest.approx(60.0)
+    assert finish.percent == 100
+    assert finish.covered_ly == pytest.approx(60.0)
+    assert finish.remaining_ly == pytest.approx(0.0)
+
+
+def test_progress_counts_the_legs_that_are_actually_flown() -> None:
+    # Uneven legs: the percentage follows distance, not the number of hops.
+    plan = _legs_plan(10.0, 20.0, 30.0)
+
+    middle = route_progress(plan, 1)
+
+    assert middle.covered_ly == pytest.approx(10.0)
+    assert middle.remaining_ly == pytest.approx(50.0)
+    assert middle.percent == 17
+
+
+def test_progress_is_clamped_to_the_route() -> None:
+    plan = _legs_plan(10.0, 10.0)
+
+    assert route_progress(plan, -5).leg == 0
+    assert route_progress(plan, -5).percent == 0
+    assert route_progress(plan, 99).leg == 2
+    assert route_progress(plan, 99).percent == 100
+
+
+def test_progress_of_a_single_system_route_is_zero() -> None:
+    only = system(1, 0.0)
+    plan = RoutePlan(
+        start=only,
+        end=only,
+        hops=[Hop(system=only, leg_ly=0.0)],
+        systems=[only],
+        total_ly=0.0,
+    )
+
+    progress = route_progress(plan, 0)
+
+    assert progress.legs == 0
+    assert progress.fraction == 0.0
+    assert progress.percent == 0
+
+
+def test_progress_follows_a_detour_instead_of_the_straight_line() -> None:
+    # Start and finish are 40 ly apart; the flown route bends north and is
+    # 30 + 50 = 80 ly long, so halfway along the path is not 50%.
+    start = system(1, 0.0)
+    bend = system(2, 0.0, 30.0)
+    end = SystemRef(id64=3, name="S3", x=40.0, y=0.0, z=0.0)
+    plan = RoutePlan(
+        start=start,
+        end=end,
+        hops=[
+            Hop(system=start, leg_ly=0.0),
+            Hop(system=bend, leg_ly=30.0),
+            Hop(system=end, leg_ly=50.0),
+        ],
+        systems=[start, bend, end],
+        total_ly=40.0,
+    )
+
+    at_bend = route_progress(plan, 1)
+    assert at_bend.covered_ly == pytest.approx(30.0)
+    assert at_bend.remaining_ly == pytest.approx(50.0)
+    assert at_bend.percent == 38  # not 30/40 = 75%
+    assert route_progress(plan, 2).percent == 100
 
 
 # --------------------------------------------------------------------------- #

@@ -54,6 +54,47 @@ class RoutePlan:
 
 
 @dataclass(frozen=True, slots=True)
+class RouteProgress:
+    """How much of the planned route lies behind a given hop.
+
+    ``leg`` is the index of the hop the commander is sitting at: ``0`` is the
+    start, ``legs`` is the destination.  Distance is measured along the hops,
+    not as a straight line to the target, so a detour lengthens the route and
+    the percentage follows the path that is actually flown.
+    """
+
+    leg: int
+    legs: int
+    covered_ly: float
+    remaining_ly: float
+
+    @property
+    def fraction(self) -> float:
+        total = self.covered_ly + self.remaining_ly
+        if total <= 0.0:
+            return 0.0
+        return min(1.0, max(0.0, self.covered_ly / total))
+
+    @property
+    def percent(self) -> int:
+        return int(round(self.fraction * 100))
+
+
+def route_progress(plan: RoutePlan, leg: int = 0) -> RouteProgress:
+    """``RouteProgress`` for hop ``leg``, clamped to the route."""
+    legs = max(0, len(plan.hops) - 1)
+    index = min(max(0, leg), legs)
+    covered = sum(hop.leg_ly for hop in plan.hops[1 : index + 1])
+    remaining = sum(hop.leg_ly for hop in plan.hops[index + 1 :])
+    return RouteProgress(
+        leg=index,
+        legs=legs,
+        covered_ly=covered,
+        remaining_ly=remaining,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class BodyScore:
     body: Body
     probability: float
@@ -471,8 +512,10 @@ __all__ = [
     "PlanetPick",
     "PlannerError",
     "RoutePlan",
+    "RouteProgress",
     "SystemCandidates",
     "collect_candidates",
     "plan_route",
+    "route_progress",
     "top_planets",
 ]
