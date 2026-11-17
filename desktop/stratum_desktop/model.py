@@ -11,6 +11,12 @@ Two implementations sit behind the same :class:`Scorer` protocol:
     Logistic regression ``p = sigmoid(w . x + b)`` fitted by IRLS with a ridge
     penalty.  This is what the "Донастроить" button updates.
 
+``Calibration``
+    Optional Platt layer ``sigmoid(a * logit(p) + b)`` fitted on out-of-fold
+    scores.  It is a separate, versioned artifact: when it does not improve the
+    deferred Brier score, the raw model probabilities are published instead and
+    the report says why.
+
 Why logistic and not a perceptron: a perceptron outputs 0/1 and has no notion of
 confidence.  The linear score is the same, but the sigmoid gives a probability
 that can be calibrated, compared against a base rate, and reported with an
@@ -18,7 +24,7 @@ interval.  The model is deliberately linear: the sample supports roughly a
 dozen parameters, not a neural network.
 
 Every number the app shows is a hypothesis.  ``LogisticScorer`` therefore keeps
-its training metrics (out-of-fold AUC, Brier score) next to the weights.
+its training metrics (out-of-fold AUC, Brier score, ECE) next to the weights.
 """
 
 from __future__ import annotations
@@ -62,6 +68,19 @@ MIN_NEGATIVES = 12
 #: Ridge strength.  Small dataset, a dozen parameters -- without this the fit
 #: separates the classes perfectly and the weights explode.
 DEFAULT_L2 = 2.0
+
+#: Platt calibration is a separate artifact, versioned on its own: a model can
+#: be reloaded with its calibration dropped if the format ever changes.
+CALIBRATION_VERSION = 1
+CALIBRATION_MIN_ROWS = 60
+CALIBRATION_MIN_POSITIVES = 20
+
+#: The calibration must earn its place: on the deferred sample it has to lower
+#: the Brier score by more than rounding noise, otherwise raw scores are kept.
+CALIBRATION_MIN_IMPROVEMENT = 1e-4
+
+#: Number of equal-width bins in the reliability curve.
+RELIABILITY_BINS = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +206,8 @@ class ModelMetrics:
     brier: float | None = None
     baseline_auc: float | None = None
     groups: int = 0
+    ece: float | None = None
+    calibration_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -196,6 +217,8 @@ class ModelMetrics:
             "brier": self.brier,
             "baseline_auc": self.baseline_auc,
             "groups": self.groups,
+            "ece": self.ece,
+            "calibration_note": self.calibration_note,
         }
 
     @classmethod
@@ -207,6 +230,106 @@ class ModelMetrics:
             brier=_optional_float(payload.get("brier")),
             baseline_auc=_optional_float(payload.get("baseline_auc")),
             groups=int(payload.get("groups") or 0),
+            ece=_optional_float(payload.get("ece")),
+            calibration_note=str(payload.get("calibration_note") or ""),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReliabilityBin:
+    """One bucket of the reliability curve: predicted vs observed frequency."""
+
+    lower: float
+    upper: float
+    count: int
+    positives: int
+    mean_predicted: float
+    observed: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lower": self.lower,
+            "upper": self.upper,
+            "count": self.count,
+            "positives": self.positives,
+            "mean_predicted": self.mean_predicted,
+            "observed": self.observed,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ReliabilityBin:
+        return cls(
+            lower=float(payload["lower"]),
+            upper=float(payload["upper"]),
+            count=int(payload["count"]),
+            positives=int(payload["positives"]),
+            mean_predicted=float(payload["mean_predicted"]),
+            observed=float(payload["observed"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Calibration:
+    """Platt scaling fitted on out-of-fold scores.
+
+    ``p_calibrated = sigmoid(slope * logit(p_raw) + intercept)``.  It is stored
+    next to the weights, but is a separate artifact with its own version and
+    sample fingerprint: dropping it never invalidates the model itself.
+    """
+
+    version: int
+    slope: float
+    intercept: float
+    rows: int
+    positives: int
+    sample: str
+    fitted_at: str
+    brier_before: float
+    brier_after: float
+    ece_before: float
+    ece_after: float
+    bins: tuple[ReliabilityBin, ...]
+
+    def apply(self, probability: float) -> float:
+        return _sigmoid(self.slope * _logit(probability) + self.intercept)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "slope": self.slope,
+            "intercept": self.intercept,
+            "rows": self.rows,
+            "positives": self.positives,
+            "sample": self.sample,
+            "fitted_at": self.fitted_at,
+            "brier_before": self.brier_before,
+            "brier_after": self.brier_after,
+            "ece_before": self.ece_before,
+            "ece_after": self.ece_after,
+            "bins": [item.to_dict() for item in self.bins],
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> Calibration:
+        version = int(payload.get("version") or 0)
+        if version != CALIBRATION_VERSION:
+            raise ValueError("Калибровка сохранена другой версией приложения")
+        return cls(
+            version=version,
+            slope=float(payload["slope"]),
+            intercept=float(payload["intercept"]),
+            rows=int(payload["rows"]),
+            positives=int(payload["positives"]),
+            sample=str(payload.get("sample") or ""),
+            fitted_at=str(payload.get("fitted_at") or ""),
+            brier_before=float(payload["brier_before"]),
+            brier_after=float(payload["brier_after"]),
+            ece_before=float(payload["ece_before"]),
+            ece_after=float(payload["ece_after"]),
+            bins=tuple(
+                ReliabilityBin.from_dict(item)
+                for item in payload.get("bins") or ()
+            ),
         )
 
 
@@ -217,13 +340,21 @@ class LogisticScorer:
     trained_at: str = ""
     kind: str = "learned"
     feature_names: tuple[str, ...] = FEATURE_NAMES
+    calibration: Calibration | None = None
 
-    def probability(self, body: Body) -> float:
+    def raw_probability(self, body: Body) -> float:
+        """The model's own sigmoid, before any calibration."""
         values = extract_features(body)
         score = 0.0
         for weight, value in zip(self.weights, values):
             score += weight * value
         return _sigmoid(score)
+
+    def probability(self, body: Body) -> float:
+        raw = self.raw_probability(body)
+        if self.calibration is None:
+            return raw
+        return self.calibration.apply(raw)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -232,6 +363,11 @@ class LogisticScorer:
             "weights": list(self.weights),
             "metrics": self.metrics.to_dict(),
             "trained_at": self.trained_at,
+            "calibration": (
+                self.calibration.to_dict()
+                if self.calibration is not None
+                else None
+            ),
         }
 
     @classmethod
@@ -242,10 +378,25 @@ class LogisticScorer:
         weights = tuple(float(value) for value in payload.get("weights") or ())
         if len(weights) != len(FEATURE_NAMES):
             raise ValueError("Повреждённый файл модели")
+        metrics = ModelMetrics.from_dict(payload.get("metrics") or {})
+        calibration: Calibration | None = None
+        raw_calibration = payload.get("calibration")
+        if isinstance(raw_calibration, dict):
+            try:
+                calibration = Calibration.from_dict(raw_calibration)
+            except (KeyError, TypeError, ValueError):
+                # The model is still usable uncalibrated; only the extra layer
+                # is dropped, and the report says so instead of hiding it.
+                calibration = None
+                note = "Калибровка отброшена: версия формата не поддерживается."
+                metrics.calibration_note = (
+                    f"{metrics.calibration_note} {note}".strip()
+                )
         return cls(
             weights=weights,
-            metrics=ModelMetrics.from_dict(payload.get("metrics") or {}),
+            metrics=metrics,
             trained_at=str(payload.get("trained_at") or ""),
+            calibration=calibration,
         )
 
 
@@ -265,6 +416,195 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + math.exp(-value))
     exponent = math.exp(value)
     return exponent / (1.0 + exponent)
+
+
+def _logit(probability: float) -> float:
+    """Inverse sigmoid with the edges clipped, so no division by zero."""
+    clipped = min(max(probability, 1e-6), 1.0 - 1e-6)
+    return math.log(clipped / (1.0 - clipped))
+
+
+def reliability_bins(
+    scores: list[float], labels: list[int], *, count: int = RELIABILITY_BINS
+) -> tuple[ReliabilityBin, ...]:
+    """Equal-width reliability curve; empty bins are omitted."""
+    if not scores:
+        return ()
+    buckets: list[list[tuple[float, int]]] = [[] for _ in range(count)]
+    for score, label in zip(scores, labels):
+        index = min(max(int(score * count), 0), count - 1)
+        buckets[index].append((score, label))
+    bins: list[ReliabilityBin] = []
+    for index, items in enumerate(buckets):
+        if not items:
+            continue
+        predicted = sum(score for score, _ in items) / len(items)
+        positives = sum(label for _, label in items)
+        bins.append(
+            ReliabilityBin(
+                lower=index / count,
+                upper=(index + 1) / count,
+                count=len(items),
+                positives=positives,
+                mean_predicted=predicted,
+                observed=positives / len(items),
+            )
+        )
+    return tuple(bins)
+
+
+def expected_calibration_error(
+    bins: tuple[ReliabilityBin, ...], *, total: int | None = None
+) -> float:
+    """Weighted mean gap between predicted and observed frequency."""
+    if not bins:
+        return 0.0
+    weight = total or sum(item.count for item in bins)
+    if weight <= 0:
+        return 0.0
+    return sum(
+        item.count / weight * abs(item.observed - item.mean_predicted)
+        for item in bins
+    )
+
+
+def _fit_platt(
+    scores: list[float],
+    labels: list[int],
+    *,
+    l2: float = 1e-6,
+    max_iter: int = 100,
+    tolerance: float = 1e-10,
+) -> tuple[float, float] | None:
+    """Two-parameter logistic fit of the OOF scores; ``None`` if degenerate."""
+    xs = [_logit(score) for score in scores]
+    if max(xs) - min(xs) < 1e-9:
+        return None
+    slope, intercept = 1.0, 0.0
+    previous: float | None = None
+    converged = False
+    for _ in range(max_iter):
+        g_slope = g_intercept = 0.0
+        h_ss = h_si = h_ii = 0.0
+        for x, label in zip(xs, labels):
+            probability = _sigmoid(slope * x + intercept)
+            variance = max(probability * (1.0 - probability), 1e-9)
+            residual = label - probability
+            g_slope += residual * x
+            g_intercept += residual
+            h_ss += variance * x * x
+            h_si += variance * x
+            h_ii += variance
+        g_slope -= l2 * slope
+        h_ss += l2
+        h_ii += 1e-9
+        determinant = h_ss * h_ii - h_si * h_si
+        if abs(determinant) < 1e-12:
+            return None
+        slope += (h_ii * g_slope - h_si * g_intercept) / determinant
+        intercept += (-h_si * g_slope + h_ss * g_intercept) / determinant
+        if not math.isfinite(slope) or not math.isfinite(intercept):
+            return None
+        objective = _platt_objective(xs, labels, slope, intercept, l2)
+        if previous is not None:
+            if abs(previous - objective) <= tolerance * max(1.0, abs(previous)):
+                converged = True
+                break
+        previous = objective
+    if not converged:
+        return None
+    return slope, intercept
+
+
+def _platt_objective(
+    xs: list[float],
+    labels: list[int],
+    slope: float,
+    intercept: float,
+    l2: float,
+) -> float:
+    total = 0.0
+    for x, label in zip(xs, labels):
+        score = slope * x + intercept
+        if score >= 0.0:
+            total += score + math.log1p(math.exp(-score))
+        else:
+            total += math.log1p(math.exp(score))
+        total -= label * score
+    return total + 0.5 * l2 * slope * slope
+
+
+def fit_calibration(
+    rows: list[TrainingRow], scores: list[float]
+) -> tuple[Calibration | None, str]:
+    """Fit Platt scaling on deferred scores, or explain why it is not published.
+
+    ``scores`` are the out-of-fold predictions for ``rows``: every score comes
+    from a model that did not see that row, so the calibration layer is fitted
+    on data it never trained on.  It is still the same OOF set used for the
+    Brier comparison, which makes the improvement slightly optimistic; the
+    report names the sample instead of presenting the number as a holdout.
+    """
+    if len(rows) != len(scores):
+        raise ValueError("Число строк и предсказаний не совпадает")
+    labels = [row.label for row in rows]
+    total = len(rows)
+    positives = sum(labels)
+    if total < CALIBRATION_MIN_ROWS:
+        return None, (
+            f"не применена: отложенных строк {total}, "
+            f"нужно {CALIBRATION_MIN_ROWS}"
+        )
+    if positives < CALIBRATION_MIN_POSITIVES:
+        return None, (
+            f"не применена: находок в отложенной выборке {positives}, "
+            f"нужно {CALIBRATION_MIN_POSITIVES}"
+        )
+    if positives == total:
+        return None, "не применена: в отложенной выборке нет пустых планет"
+    params = _fit_platt(scores, labels)
+    if params is None:
+        return None, "не применена: калибровка не сошлась на этих данных"
+    slope, intercept = params
+    if slope <= 0.0:
+        return None, (
+            "не применена: наклон калибровки не положительный "
+            "(предсказания расходятся с метками)"
+        )
+    calibrated = [
+        _sigmoid(slope * _logit(score) + intercept) for score in scores
+    ]
+    bins_before = reliability_bins(scores, labels)
+    bins_after = reliability_bins(calibrated, labels)
+    brier_before = brier(scores, labels)
+    brier_after = brier(calibrated, labels)
+    ece_before = expected_calibration_error(bins_before, total=total)
+    ece_after = expected_calibration_error(bins_after, total=total)
+    if brier_after > brier_before - CALIBRATION_MIN_IMPROVEMENT:
+        return None, (
+            "не применена: Brier вне выборки не улучшился "
+            f"({brier_before:.3f} -> {brier_after:.3f})"
+        )
+    calibration = Calibration(
+        version=CALIBRATION_VERSION,
+        slope=slope,
+        intercept=intercept,
+        rows=total,
+        positives=positives,
+        sample=fingerprint(rows)[:12],
+        fitted_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        brier_before=brier_before,
+        brier_after=brier_after,
+        ece_before=ece_before,
+        ece_after=ece_after,
+        bins=bins_after,
+    )
+    note = (
+        f"применена v{calibration.version}: {total} отложенных строк, "
+        f"Brier {brier_before:.3f} -> {brier_after:.3f}, "
+        f"ECE {ece_before:.3f} -> {ece_after:.3f}"
+    )
+    return calibration, note
 
 
 def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
@@ -441,25 +781,26 @@ def brier(scores: list[float], labels: list[int]) -> float:
     )
 
 
-def grouped_cv(
+def grouped_oof(
     rows: list[TrainingRow],
     *,
     folds: int = 5,
     l2: float = DEFAULT_L2,
     min_negatives: int = MIN_NEGATIVES,
-) -> tuple[float | None, float | None, int]:
-    """Out-of-fold AUC/Brier, splitting by group so a system never leaks.
+) -> tuple[list[float], list[int], int] | None:
+    """Out-of-fold predictions, splitting by group so a system never leaks.
 
-    Returns ``(auc, brier, group_count)``.  ``(None, None, 0)`` means the
-    labelled sample cannot support cross-validation yet.
+    Returns ``(scores, labels, group_count)``, or ``None`` when the labelled
+    sample cannot support cross-validation yet.  The scores are the deferred
+    sample the calibration is fitted on.
     """
     groups = sorted({row.group for row in rows})
     if len(groups) < 3:
-        return None, None, len(groups)
+        return None
     positives = sum(row.label for row in rows)
     negatives = len(rows) - positives
     if positives == 0 or negatives < min_negatives:
-        return None, None, len(groups)
+        return None
     fold_of = {group: index % folds for index, group in enumerate(groups)}
     scores: list[float] = [0.0] * len(rows)
     labels: list[int] = [row.label for row in rows]
@@ -484,7 +825,28 @@ def grouped_cv(
                     for weight, value in zip(weights, rows[index].features)
                 )
             )
-    return auc(scores, labels), brier(scores, labels), len(groups)
+    return scores, labels, len(groups)
+
+
+def grouped_cv(
+    rows: list[TrainingRow],
+    *,
+    folds: int = 5,
+    l2: float = DEFAULT_L2,
+    min_negatives: int = MIN_NEGATIVES,
+) -> tuple[float | None, float | None, int]:
+    """Out-of-fold AUC/Brier and the number of groups.
+
+    ``(None, None, 0)`` means the labelled sample cannot support
+    cross-validation yet.
+    """
+    out_of_fold = grouped_oof(
+        rows, folds=folds, l2=l2, min_negatives=min_negatives
+    )
+    if out_of_fold is None:
+        return None, None, len({row.group for row in rows})
+    scores, labels, groups = out_of_fold
+    return auc(scores, labels), brier(scores, labels), groups
 
 
 def fit(
@@ -523,15 +885,28 @@ def fit(
             reason=f"Модель не построена: {outcome.reason}.",
         )
     weights = outcome.weights
-    out_of_fold_auc, out_of_fold_brier, group_count = grouped_cv(rows, l2=l2)
-    metrics.auc = out_of_fold_auc
-    metrics.brier = out_of_fold_brier
-    metrics.groups = group_count
-    metrics.baseline_auc = grouped_prior_auc(rows, group_count)
+    out_of_fold = grouped_oof(rows, l2=l2)
+    calibration: Calibration | None = None
+    if out_of_fold is None:
+        metrics.groups = len({row.group for row in rows})
+        metrics.calibration_note = (
+            "не проверена: мало данных для отложенной выборки"
+        )
+    else:
+        scores, labels, group_count = out_of_fold
+        metrics.auc = auc(scores, labels)
+        metrics.brier = brier(scores, labels)
+        metrics.groups = group_count
+        metrics.baseline_auc = grouped_prior_auc(rows, group_count)
+        metrics.ece = expected_calibration_error(
+            reliability_bins(scores, labels), total=len(rows)
+        )
+        calibration, metrics.calibration_note = fit_calibration(rows, scores)
     scorer = LogisticScorer(
         weights=weights,
         metrics=metrics,
         trained_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        calibration=calibration,
     )
     return FitResult(scorer=scorer, metrics=metrics)
 
@@ -575,6 +950,36 @@ def report(scorer: Scorer, *, extra: str = "") -> str:
             lines.append(f"Brier: {metrics.brier:.3f}")
         if metrics.baseline_auc is not None:
             lines.append(f"AUC эвристики-приора: {metrics.baseline_auc:.3f}")
+        if metrics.ece is not None:
+            lines.append(f"ECE вне выборки до калибровки: {metrics.ece:.3f}")
+        if metrics.calibration_note:
+            lines.append(f"Калибровка: {metrics.calibration_note}")
+        if scorer.calibration is not None:
+            calibration = scorer.calibration
+            lines.append(
+                f"Калибровка: версия {calibration.version}, отпечаток выборки "
+                f"{calibration.sample or 'n/a'}, обучена {calibration.fitted_at or 'n/a'}"
+            )
+            lines.append(
+                f"Калиброванные проценты: sigmoid({calibration.slope:.2f} * "
+                f"logit(p) {calibration.intercept:+.2f})"
+            )
+            lines.append("Надёжность на отложенной выборке (предсказано -> наблюдено):")
+            for item in calibration.bins:
+                lines.append(
+                    f"  {item.lower:.1f}–{item.upper:.1f}  "
+                    f"{item.mean_predicted:.3f} -> {item.observed:.3f}  "
+                    f"(n={item.count})"
+                )
+            lines.append(
+                "Проценты модели — калиброванная вероятность на отложенных "
+                "предсказаниях, а не гарантия находки."
+            )
+        else:
+            lines.append(
+                "Проценты модели — ранг без калибровки: это не измеренная "
+                "частота находок."
+            )
         lines.append(f"Обучена: {scorer.trained_at or 'n/a'}")
         lines.append("")
         lines.append("Веса (вклад признака в лог-шанс):")
@@ -624,6 +1029,9 @@ def dump_model(scorer: Scorer) -> str:
 
 
 __all__ = [
+    "CALIBRATION_MIN_POSITIVES",
+    "CALIBRATION_MIN_ROWS",
+    "CALIBRATION_VERSION",
     "DEFAULT_L2",
     "FEATURE_NAMES",
     "FitResult",
@@ -632,14 +1040,20 @@ __all__ = [
     "MIN_POSITIVES",
     "ModelMetrics",
     "PriorScorer",
+    "Calibration",
+    "ReliabilityBin",
     "Scorer",
     "TrainingRow",
     "auc",
     "brier",
     "dump_model",
+    "expected_calibration_error",
     "extract_features",
     "fit",
+    "fit_calibration",
     "fit_logistic",
     "grouped_cv",
+    "grouped_oof",
+    "reliability_bins",
     "report",
 ]

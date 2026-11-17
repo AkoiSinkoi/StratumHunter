@@ -570,15 +570,26 @@ class StratumApp:
         """What the percentages in the tables mean, in this state."""
         if isinstance(self.scorer, LogisticScorer):
             metrics = self.scorer.metrics
-            return (
-                "Вероятность — обученная логистическая модель на "
+            head = (
+                "Обученная логистическая модель на "
                 f"{metrics.n_positives} находках и {metrics.n_negatives} пустых "
-                "планетах. Это оценка, а не гарантия."
+                "планетах. "
+            )
+            calibration = self.scorer.calibration
+            if calibration is None:
+                return head + (
+                    "Калибровка не применена: проценты задают порядок планет, "
+                    "но не измеряют частоту находок."
+                )
+            return head + (
+                f"Проценты калиброваны (v{calibration.version}) на "
+                f"{calibration.rows} отложенных телах с ECE "
+                f"{calibration.ece_after:.2f}. Это оценка, а не гарантия."
             )
         return (
             "Вероятность — приор проекта (правила плюс подтверждённые находки), "
-            "а не калиброванная вероятность: пока нет проверенных пустых систем, "
-            "шкала только упорядочивает планеты между собой."
+            "а не калиброванная вероятность: он задаёт порядок планет, но не "
+            "измеряет частоту находок."
         )
 
     def _self_labelled(self, observations: list[SystemObservation]) -> int:

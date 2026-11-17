@@ -4,17 +4,22 @@ import math
 
 from stratum_desktop.galaxy import Body
 from stratum_desktop.model import (
+    CALIBRATION_MIN_ROWS,
     FEATURE_NAMES,
     MIN_NEGATIVES,
     MIN_POSITIVES,
+    Calibration,
     LogisticScorer,
     PriorScorer,
     TrainingRow,
     auc,
     brier,
+    expected_calibration_error,
     extract_features,
     fit,
+    fit_calibration,
     fit_logistic,
+    reliability_bins,
 )
 
 
@@ -152,3 +157,151 @@ def test_auc_and_brier_sanity() -> None:
     assert auc([0.5, 0.5], [1, 0]) == 0.5
     assert brier([1.0, 0.0], [1, 0]) == 0.0
     assert brier([0.0, 1.0], [1, 0]) == 1.0
+
+
+# --------------------------------------------------------------------------- #
+# P0-5: calibration on deferred (out-of-fold) scores
+# --------------------------------------------------------------------------- #
+
+
+def _calibration_sample(
+    count: int = 400, *, slope: float = 2.0, intercept: float = -1.0
+) -> tuple[list[TrainingRow], list[float]]:
+    """Synthetic OOF scores with labels drawn from a known Platt mapping."""
+    rows: list[TrainingRow] = []
+    scores: list[float] = []
+    for index in range(count):
+        raw = 0.05 + 0.9 * (index % 50) / 49.0
+        eta = slope * math.log(raw / (1.0 - raw)) + intercept
+        truth = 1.0 / (1.0 + math.exp(-eta))
+        label = 1 if (index * 0.61803398875) % 1.0 < truth else 0
+        scores.append(raw)
+        rows.append(
+            TrainingRow(
+                features=extract_features(body(id64=index, system_id64=index)),
+                label=label,
+                group=index,
+            )
+        )
+    return rows, scores
+
+
+def test_reliability_bins_and_ece() -> None:
+    scores = [0.05, 0.05, 0.95, 0.95]
+    labels = [0, 0, 1, 1]
+    bins = reliability_bins(scores, labels)
+    assert len(bins) == 2
+    assert bins[0].observed == 0.0 and bins[0].count == 2
+    assert bins[1].observed == 1.0 and bins[1].count == 2
+    # Perfectly separated and near the edges: the gap is the 0.05 calibration.
+    assert expected_calibration_error(bins) > 0.0
+    assert expected_calibration_error(()) == 0.0
+
+
+def test_calibration_refuses_a_small_sample() -> None:
+    rows, scores = _calibration_sample(CALIBRATION_MIN_ROWS - 1)
+    calibration, note = fit_calibration(rows, scores)
+    assert calibration is None
+    assert "отложенных строк" in note
+
+
+def test_calibration_refuses_a_negative_slope() -> None:
+    rows: list[TrainingRow] = []
+    scores: list[float] = []
+    for index in range(100):
+        label = 0 if index % 2 else 1
+        rows.append(
+            TrainingRow(
+                features=extract_features(body(id64=index, system_id64=index)),
+                label=label,
+                group=index,
+            )
+        )
+        # High score means "empty" here: the fit must refuse to publish this.
+        scores.append(0.9 if label == 0 else 0.1)
+    calibration, note = fit_calibration(rows, scores)
+    assert calibration is None
+    assert "наклон" in note
+
+
+def test_calibration_recovers_a_known_mapping_and_improves_brier() -> None:
+    rows, scores = _calibration_sample()
+    calibration, note = fit_calibration(rows, scores)
+    assert calibration is not None, note
+    assert 1.5 < calibration.slope < 2.5
+    assert -1.8 < calibration.intercept < -0.2
+    assert calibration.brier_after < calibration.brier_before
+    assert calibration.ece_after < calibration.ece_before
+    assert calibration.rows == len(rows)
+    assert calibration.sample
+    assert calibration.bins
+
+
+def test_calibration_is_stored_next_to_weights_and_survives_roundtrip() -> None:
+    weights = tuple([0.0, 1.0] + [0.0] * (len(FEATURE_NAMES) - 2))
+    calibration = Calibration(
+        version=1,
+        slope=2.0,
+        intercept=-0.5,
+        rows=120,
+        positives=40,
+        sample="deadbeef",
+        fitted_at="2026-11-17T00:00:00+00:00",
+        brier_before=0.25,
+        brier_after=0.20,
+        ece_before=0.10,
+        ece_after=0.05,
+        bins=(),
+    )
+    scorer = LogisticScorer(weights=weights, calibration=calibration)
+    sample = body(gravity=0.2)
+    assert scorer.raw_probability(sample) != scorer.probability(sample)
+
+    clone = LogisticScorer.from_dict(scorer.to_dict())
+    assert clone.calibration is not None
+    assert clone.calibration.slope == calibration.slope
+    assert clone.probability(sample) == scorer.probability(sample)
+    assert clone.raw_probability(sample) == scorer.raw_probability(sample)
+
+
+def test_unknown_calibration_version_is_dropped_but_model_is_kept() -> None:
+    weights = tuple([0.0, 1.0] + [0.0] * (len(FEATURE_NAMES) - 2))
+    scorer = LogisticScorer(
+        weights=weights,
+        calibration=Calibration(
+            version=1,
+            slope=1.5,
+            intercept=0.0,
+            rows=100,
+            positives=30,
+            sample="abc",
+            fitted_at="now",
+            brier_before=0.3,
+            brier_after=0.2,
+            ece_before=0.1,
+            ece_after=0.05,
+            bins=(),
+        ),
+    )
+    payload = scorer.to_dict()
+    payload["calibration"]["version"] = 99
+    clone = LogisticScorer.from_dict(payload)
+    assert clone.calibration is None
+    assert "Калибровка" in clone.metrics.calibration_note
+    assert clone.probability(body(gravity=0.2)) == clone.raw_probability(
+        body(gravity=0.2)
+    )
+
+
+def test_report_names_the_calibration_state() -> None:
+    from stratum_desktop.model import report
+
+    rows, scores = _calibration_sample()
+    calibration, note = fit_calibration(rows, scores)
+    assert calibration is not None, note
+    weights = tuple([0.0, 1.0] + [0.0] * (len(FEATURE_NAMES) - 2))
+    calibrated = report(LogisticScorer(weights=weights, calibration=calibration))
+    assert "Калибровка: версия 1" in calibrated
+    assert "Надёжность" in calibrated
+    plain = report(LogisticScorer(weights=weights))
+    assert "без калибровки" in plain
