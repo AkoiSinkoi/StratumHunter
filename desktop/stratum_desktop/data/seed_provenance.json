@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "file": "seed_positives.jsonl",
+  "rows": 204,
+  "unique_bodies": 204,
+  "systems": 144,
+  "sha256": "19783ece0fdb3a159241926cf37e71d2499f1c6ab9d1b36bf61155796a44cb13",
+  "hash_normalization": "LF line endings (the git blob), compared as bytes",
+  "source": {
+    "dataset": "project finds dataset",
+    "raw_confirmed_finds": 208,
+    "reference": "README.md calibration sample; docs/phase0.md; docs/pretraining.md; docs/seed-provenance.md"
+  },
+  "generator": "desktop/tools/make_seed.py",
+  "filters": [
+    "subtype is exactly High metal content world",
+    "genuses contain Stratum",
+    "id64, system_id64, gravity and surface temperature are present",
+    "first occurrence per casefolded body name wins"
+  ],
+  "delta": {
+    "count": 4,
+    "explanation": "Four raw records do not survive the filters above. The raw dataset is not stored in this repository, so the four cannot be named individually; the shipped seed is the authoritative denominator."
+  }
+}

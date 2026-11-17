@@ -14,8 +14,11 @@ mapping to per-body labels is deliberately conservative:
   the app cannot tell.
 
 The seed file ``data/seed_positives.jsonl`` adds the confirmed finds the
-project already had (all 208 of them are landable HMC worlds), so the model has
-a real positive class from the first run and only has to collect negatives.
+project already had.  The raw dataset has 208 finds; the bundled file holds the
+204 that survive the filters in ``tools/make_seed.py`` (a duplicate, a non-HMC
+subtype or a missing field drops a record).  All 204 are landable HMC worlds, so
+the model has a real positive class from the first run and only has to collect
+negatives.  See ``docs/seed-provenance.md`` for the audit trail.
 """
 
 from __future__ import annotations

@@ -1,9 +1,15 @@
 """Build ``stratum_desktop/data/seed_positives.jsonl`` from a finds dataset.
 
 The desktop app needs a positive class from the first launch, otherwise a
-logistic fit has nothing to separate.  The project already has 208 confirmed
-finds (landable HMC worlds whose reported biology includes Stratum); this
-script copies their pre-trip fields into the bundled seed file.
+logistic fit has nothing to separate.  The project's raw dataset has 208
+confirmed finds (landable HMC worlds whose reported biology includes Stratum);
+this script copies their pre-trip fields into the bundled seed file.
+
+The shipped file has 204 rows, not 208: the filters below drop four raw
+records (a repeated body name, a non-HMC subtype, or a missing id/system/
+gravity/temperature).  ``seed_provenance.json`` records the counts, hash and
+explanation; ``docs/seed-provenance.md`` is the human-readable audit trail.
+204 is the authoritative denominator for the desktop app.
 
 Usage::
 
