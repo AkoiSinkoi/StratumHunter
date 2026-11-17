@@ -206,3 +206,21 @@ def test_seed_data_is_bundled() -> None:
     seed = resource_path("data", "seed_positives.jsonl")
     assert seed.is_file()
     assert seed.stat().st_size > 0
+
+
+def test_journal_directory_survives_a_roundtrip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    settings = Settings(
+        journal_directory=r"D:\Saved Games\Frontier Developments\Elite Dangerous"
+    )
+
+    store.save(settings)
+
+    assert store.load().journal_directory == settings.journal_directory
+
+
+def test_journal_directory_must_be_text() -> None:
+    settings, problems = Settings.coerce({"journal_directory": 42})
+
+    assert settings.journal_directory == ""
+    assert any("journal_directory" in problem for problem in problems)

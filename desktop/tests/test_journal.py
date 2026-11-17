@@ -6,14 +6,18 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from stratum_desktop.journal import (
     JOURNAL_PREFIX,
     JOURNAL_SUFFIX,
     STRATUM_TECTONICAS_SPECIES,
     is_stratum_genus,
     is_target_species,
+    journal_candidates,
     latest_journal_file,
     parse_journal,
+    probe_directory,
     read_snapshot,
 )
 
@@ -307,3 +311,60 @@ def test_a_scan_with_was_footfalled_marks_the_body_taken() -> None:
     # Only the body the game flagged is taken; a scan without the flag and a
     # scan with ``false`` are unknown, not visited.
     assert snapshot.footfalled_keys == {(10477373803, "brestla 5")}
+
+
+# --------------------------------------------------------------------------- #
+# Folder probe for the settings card
+# --------------------------------------------------------------------------- #
+
+
+def test_probe_names_the_journal_it_would_read(tmp_path: Path) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [{"event": "Location", "StarSystem": "Sol"}],
+    )
+
+    probe = probe_directory(tmp_path)
+
+    assert probe.usable
+    assert probe.error == ""
+    assert probe.journal == str(path)
+    assert probe.updated == path.stat().st_mtime
+
+
+def test_probe_tells_an_empty_folder_from_a_missing_one(
+    tmp_path: Path,
+) -> None:
+    assert probe_directory(tmp_path).error == "нет файлов Journal.*.log"
+    assert probe_directory(tmp_path / "nope").error == "папка не найдена"
+    assert probe_directory("").error == "путь не указан"
+    assert probe_directory(None).error == "путь не указан"
+
+
+def test_probe_ignores_other_files_in_the_folder(tmp_path: Path) -> None:
+    (tmp_path / "Status.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "Journal.notes.txt").write_text("", encoding="utf-8")
+
+    assert probe_directory(tmp_path).error == "нет файлов Journal.*.log"
+
+
+def test_candidates_follow_the_profile_and_onedrive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    cloud = tmp_path / "cloud"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("OneDrive", str(cloud))
+    monkeypatch.delenv("OneDriveConsumer", raising=False)
+    monkeypatch.delenv("OneDriveCommercial", raising=False)
+
+    candidates = journal_candidates()
+
+    leaf = Path("Saved Games") / "Frontier Developments" / "Elite Dangerous"
+    assert candidates[0] == home / leaf
+    assert candidates[1] == cloud / leaf
+    # Steam Proton keeps the same folder inside the game's prefix; it is a
+    # fallback, not a duplicate of the profile paths.
+    assert len(candidates) == len({str(item).casefold() for item in candidates})
+    assert any("compatdata" in str(item) for item in candidates)

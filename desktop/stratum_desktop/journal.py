@@ -213,6 +213,85 @@ def latest_journal_file(directory: Path | str | None) -> Path | None:
     return newest
 
 
+@dataclass(frozen=True, slots=True)
+class JournalProbe:
+    """What a directory offers, without parsing a single event.
+
+    "Папка не найдена" and "нет Journal.*.log" are different problems with
+    different fixes, so the probe reports both instead of one boolean.
+    """
+
+    directory: str = ""
+    journal: str = ""
+    updated: float = 0.0
+    error: str = ""
+
+    @property
+    def usable(self) -> bool:
+        return not self.error and bool(self.journal)
+
+
+def journal_candidates() -> list[Path]:
+    """Folders worth probing, likeliest first, without duplicates.
+
+    ``Saved Games`` is a shell folder: OneDrive moves it out of the profile on
+    its own, and a Steam Proton prefix keeps it inside the game's compatdata.
+    A single hard-coded path misses exactly the machines that need the setting,
+    so the usual relocations are listed here too.
+    """
+    home = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+    roots = [home / "Saved Games"]
+    for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        value = os.environ.get(name)
+        if value and value.strip():
+            roots.append(Path(value.strip()) / "Saved Games")
+    for steam in (".steam/steam", ".local/share/Steam"):
+        roots.append(
+            home
+            / steam
+            / "steamapps"
+            / "compatdata"
+            / "359320"
+            / "pfx"
+            / "drive_c"
+            / "users"
+            / "steamuser"
+            / "Saved Games"
+        )
+
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        folder = root / "Frontier Developments" / "Elite Dangerous"
+        key = str(folder).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(folder)
+    return candidates
+
+
+def probe_directory(directory: Path | str | None) -> JournalProbe:
+    """Check ``directory`` for journals without reading or parsing one."""
+    typed = "" if directory is None else str(directory).strip()
+    if not typed:
+        return JournalProbe(error="путь не указан")
+    root = Path(typed)
+    if not root.is_dir():
+        return JournalProbe(directory=typed, error="папка не найдена")
+    journal = latest_journal_file(root)
+    if journal is None:
+        return JournalProbe(directory=typed, error="нет файлов Journal.*.log")
+    try:
+        stamp = journal.stat().st_mtime
+    except OSError as exc:
+        return JournalProbe(directory=typed, error=f"журнал не читается: {exc}")
+    return JournalProbe(
+        directory=typed, journal=str(journal), updated=float(stamp)
+    )
+
+
+
 def parse_journal(handle: TextIO) -> JournalSnapshot:
     """Apply journal events in order and return the final snapshot."""
     ship = ""
@@ -526,12 +605,15 @@ __all__ = [
     "TARGET_SPECIES_NAME",
     "DssScan",
     "FootfalledBody",
+    "JournalProbe",
     "JournalSnapshot",
     "OrganicScan",
     "default_journal_directory",
     "is_stratum_genus",
     "is_target_species",
+    "journal_candidates",
     "latest_journal_file",
     "parse_journal",
+    "probe_directory",
     "read_snapshot",
 ]

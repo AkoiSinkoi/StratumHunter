@@ -13,6 +13,7 @@ from stratum_desktop import tabs_stats
 from stratum_desktop.app import StratumApp
 from stratum_desktop.connectivity import ServiceStatus, default_statuses
 from stratum_desktop.journal import JournalSnapshot, OrganicScan
+from stratum_desktop.settings import Settings
 from stratum_desktop.ships import ship_profile
 from stratum_desktop.stats import DayStat, StatsSnapshot
 from stratum_desktop.tabs_settings import SettingsTab
@@ -227,6 +228,39 @@ def test_download_cancel_button_follows_busy_state(root: tk.Tk) -> None:
     assert str(tab._cancel_download_button["state"]) == "disabled"
 
 
+def test_settings_carry_the_journal_folder_through_the_form(root: tk.Tk) -> None:
+    tab = make_settings(root, {})
+    folder = r"D:\Saved Games\Frontier Developments\Elite Dangerous"
+
+    tab.journal_var.set(folder)
+    assert tab.collect(Settings()).journal_directory == folder
+
+    tab.apply(Settings(journal_directory="C:/Journals"))
+
+    assert tab.journal_var.get() == "C:/Journals"
+
+
+def test_journal_buttons_call_their_handlers(root: tk.Tk) -> None:
+    calls: list[str] = []
+    tab = SettingsTab(
+        root,
+        on_browse_database=lambda: None,
+        on_import_dump=lambda: None,
+        on_open_data_directory=lambda: None,
+        on_save=lambda: None,
+        data_directory=str(Path.cwd()),
+        on_browse_journal=lambda: calls.append("browse"),
+        on_find_journal=lambda: calls.append("find"),
+        on_check_journal=lambda: calls.append("check"),
+    )
+
+    tab._browse_journal()
+    tab._find_journal()
+    tab._check_journal()
+
+    assert calls == ["browse", "find", "check"]
+
+
 # --------------------------------------------------------------------------- #
 # Ship card
 # --------------------------------------------------------------------------- #
@@ -291,7 +325,7 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda: None)
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
     app = StratumApp(root, service_checker=fake_service_checker)
 
     assert set(app._pages) == {"route", "stats", "settings", "training"}
@@ -322,7 +356,7 @@ def test_the_status_window_reports_the_local_database(
     root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda: None)
+    monkeypatch.setattr("stratum_desktop.app.read_snapshot", lambda *_args: None)
     database = tmp_path / "spansh.db"
     database.write_bytes(b"SQLite format 3\x00" + b"\x00" * 64)
 
@@ -359,7 +393,7 @@ def test_app_applies_journal_confirmations_without_double_counting(
         journal_mtime=1.0,
     )
     monkeypatch.setattr(
-        "stratum_desktop.app.read_snapshot", lambda: snapshot
+        "stratum_desktop.app.read_snapshot", lambda *_args: snapshot
     )
 
     app = StratumApp(root, service_checker=fake_service_checker)

@@ -53,6 +53,9 @@ def resource_path(*parts: str) -> Path:
 class Settings:
     source: str = "api"  # "api" | "database"
     database_path: str = ""
+    # Empty means "use the standard Saved Games location"; the game writes
+    # journals there, and OneDrive can redirect that folder out of the profile.
+    journal_directory: str = ""
     jump_range: float = 20.0
     corridor_ly: float = 0.0  # 0 means "same as the jump range"
     min_probability: float = 0.0
@@ -140,6 +143,7 @@ class Settings:
         settings = cls(
             source=str(source),
             database_path=text("database_path"),
+            journal_directory=text("journal_directory"),
             jump_range=number("jump_range", minimum=1.0),
             corridor_ly=number("corridor_ly", minimum=0.0),
             min_probability=number("min_probability", minimum=0.0, maximum=1.0),

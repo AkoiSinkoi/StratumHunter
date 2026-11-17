@@ -28,6 +28,9 @@ class SettingsTab(ttk.Frame):
         on_cancel_download: Callable[[], None] | None = None,
         on_open_services: Callable[[], None] | None = None,
         on_source_changed: Callable[[str], None] | None = None,
+        on_browse_journal: Callable[[], None] | None = None,
+        on_find_journal: Callable[[], None] | None = None,
+        on_check_journal: Callable[[], None] | None = None,
         data_directory: str,
         theme: Theme | None = None,
     ) -> None:
@@ -42,6 +45,9 @@ class SettingsTab(ttk.Frame):
         self._on_cancel_download = on_cancel_download
         self._on_open_services = on_open_services
         self._on_source_changed = on_source_changed
+        self._on_browse_journal = on_browse_journal
+        self._on_find_journal = on_find_journal
+        self._on_check_journal = on_check_journal
         self._data_directory = data_directory
         self._busy = False
         self._downloading = False
@@ -52,6 +58,8 @@ class SettingsTab(ttk.Frame):
         self.base_url_var = tk.StringVar(value="https://spansh.co.uk/api")
         self.min_probability_var = tk.StringVar(value="0")
         self.theme_var = tk.StringVar(value=Settings().theme)
+        self.journal_var = tk.StringVar()
+        self.journal_status_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="")
         self.database_var.trace_add("write", lambda *_args: self._sync_state())
 
@@ -324,6 +332,62 @@ class SettingsTab(ttk.Frame):
             justify="left",
         ).pack(side="left", padx=(10, 0))
 
+        journal_card = Card(
+            self,
+            title="Журнал игры",
+            note=(
+                "Папка Elite Dangerous с файлами Journal.*.log. Пусто — "
+                "искать в стандартном месте (Saved Games)."
+            ),
+            theme=self.theme,
+        )
+        journal_card.grid(
+            row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0)
+        )
+        journal = journal_card.body
+        journal.columnconfigure(0, weight=1)
+
+        self._journal_entry = ttk.Entry(
+            journal, textvariable=self.journal_var, style="Card.TEntry"
+        )
+        self._journal_entry.grid(row=0, column=0, sticky="ew")
+        ttk.Button(
+            journal, text="Обзор...", command=self._browse_journal
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Button(
+            journal, text="Найти автоматически", command=self._find_journal
+        ).grid(row=0, column=2, sticky="w", padx=(8, 0))
+        ttk.Label(journal, text="Папка журналов", style="CardHint.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(4, 0)
+        )
+
+        journal_actions = ttk.Frame(journal, style="Card.TFrame")
+        journal_actions.grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(8, 0)
+        )
+        ttk.Button(
+            journal_actions, text="Проверить", command=self._check_journal
+        ).pack(side="left")
+        ttk.Label(
+            journal_actions,
+            textvariable=self.journal_status_var,
+            style="CardHint.TLabel",
+            wraplength=820,
+            justify="left",
+        ).pack(side="left", padx=(10, 0))
+
+        ttk.Label(
+            journal,
+            text=(
+                "Приложение не пишет в папку игры и не трогает процесс: "
+                "DSS сканируется вручную, сюда попадают уже готовые "
+                "результаты."
+            ),
+            style="CardHint.TLabel",
+            wraplength=980,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
     # ------------------------------------------------------------------ #
 
     def apply(self, settings: Settings) -> None:
@@ -333,6 +397,7 @@ class SettingsTab(ttk.Frame):
             else SOURCE_API
         )
         self.database_var.set(settings.database_path)
+        self.journal_var.set(settings.journal_directory)
         self.corridor_var.set(f"{settings.corridor_ly:g}")
         self.max_systems_var.set(str(settings.max_systems))
         self.base_url_var.set(settings.base_url)
@@ -345,6 +410,7 @@ class SettingsTab(ttk.Frame):
             SOURCE_DATABASE if self.source_var.get() == SOURCE_DATABASE else SOURCE_API
         )
         settings.database_path = self.database_var.get().strip()
+        settings.journal_directory = self.journal_var.get().strip()
         settings.corridor_ly = _as_float(self.corridor_var.get(), 0.0)
         settings.max_systems = max(1, int(_as_float(self.max_systems_var.get(), 200)))
         settings.base_url = (
@@ -358,6 +424,9 @@ class SettingsTab(ttk.Frame):
 
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
+
+    def set_journal_status(self, text: str) -> None:
+        self.journal_status_var.set(text)
 
     def set_busy(self, busy: bool, *, downloading: bool = False) -> None:
         self._busy = busy
@@ -399,6 +468,18 @@ class SettingsTab(ttk.Frame):
     def _open_services(self) -> None:
         if self._on_open_services is not None:
             self._on_open_services()
+
+    def _browse_journal(self) -> None:
+        if self._on_browse_journal is not None:
+            self._on_browse_journal()
+
+    def _find_journal(self) -> None:
+        if self._on_find_journal is not None:
+            self._on_find_journal()
+
+    def _check_journal(self) -> None:
+        if self._on_check_journal is not None:
+            self._on_check_journal()
 
     def _theme_selected(self) -> None:
         if self._on_theme_changed is not None:

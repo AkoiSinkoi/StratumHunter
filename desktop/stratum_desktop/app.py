@@ -10,6 +10,7 @@ import time
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
@@ -28,9 +29,12 @@ from .downloader import DownloadCancelled, DownloadError, download
 from .galaxy import Galaxy, GalaxyError, RouteWaypoint, SystemRef, open_galaxy
 from .importer import DumpError, ImportCancelled, import_dump
 from .journal import (
+    JournalProbe,
     JournalSnapshot,
     default_journal_directory,
+    journal_candidates,
     latest_journal_file,
+    probe_directory,
     read_snapshot,
 )
 from .learning import (
@@ -337,6 +341,9 @@ class StratumApp:
             on_cancel_download=self._on_cancel,
             on_open_services=self._on_open_services_window,
             on_source_changed=self._on_source_changed,
+            on_browse_journal=self._on_browse_journal,
+            on_find_journal=self._on_find_journal,
+            on_check_journal=self._on_check_journal,
             data_directory=str(self.paths.directory),
             theme=self.theme,
         )
@@ -664,6 +671,9 @@ class StratumApp:
         if self.settings.source == "api" and not self._service_checking:
             self._start_service_check()
         self._refresh_report()
+        # A newly chosen journal folder has to take effect now, not on the
+        # next three-second tick.
+        self._refresh_journal(force=True)
 
     def _on_theme_changed(self, name: str) -> None:
         theme = get_theme(name)
@@ -697,6 +707,46 @@ class StratumApp:
             os.startfile(self.paths.directory)
         except OSError as exc:
             messagebox.showerror("Папка данных", str(exc))
+
+    # ------------------------------------------------------------------ #
+    # Journal folder
+    # ------------------------------------------------------------------ #
+
+    def _on_browse_journal(self) -> None:
+        current = self._journal_directory()
+        path = filedialog.askdirectory(
+            title="Папка журналов Elite Dangerous",
+            initialdir=(
+                str(current)
+                if current is not None and current.is_dir()
+                else None
+            ),
+            mustexist=True,
+        )
+        if not path:
+            return
+        self.settings_tab.journal_var.set(path)
+        self._on_check_journal()
+
+    def _on_find_journal(self) -> None:
+        """Probe the usual places and keep the first folder with a journal."""
+        for candidate in journal_candidates():
+            probe = probe_directory(candidate)
+            if probe.usable:
+                self.settings_tab.journal_var.set(probe.directory)
+                self._set_journal_status(probe)
+                self._refresh_journal(force=True)
+                return
+        self.settings_tab.set_journal_status(
+            "Журналы не найдены в стандартных папках — укажите путь вручную"
+        )
+
+    def _on_check_journal(self) -> None:
+        """Say what the typed folder offers, and re-read it if it offers any."""
+        probe = probe_directory(self.settings_tab.journal_var.get().strip())
+        self._set_journal_status(probe)
+        if probe.usable:
+            self._refresh_journal(force=True)
 
     def _on_open_observations(self) -> None:
         path = self.paths.observations
@@ -882,10 +932,34 @@ class StratumApp:
     # Journal polling
     # ------------------------------------------------------------------ #
 
+    def _journal_directory(self) -> Path | None:
+        """Where the poll reads: the typed folder, the saved one, the default.
+
+        The field is honoured before saving, the same way the API address is,
+        so "Проверить" can answer about a path the user just picked.
+        """
+        typed = ""
+        if hasattr(self, "settings_tab"):
+            typed = self.settings_tab.journal_var.get().strip()
+        typed = typed or self.settings.journal_directory.strip()
+        return Path(typed) if typed else default_journal_directory()
+
+    def _set_journal_status(self, probe: JournalProbe) -> None:
+        """Tell the settings card which file the app would read, or why not."""
+        if not hasattr(self, "settings_tab"):
+            return
+        if not probe.usable:
+            self.settings_tab.set_journal_status(f"Журнал: {probe.error}")
+            return
+        stamp = datetime.fromtimestamp(probe.updated).strftime("%d.%m.%Y %H:%M")
+        self.settings_tab.set_journal_status(
+            f"Журнал: {Path(probe.journal).name} — обновлён {stamp}"
+        )
+
     def _journal_file_signature(self) -> tuple[str, int, float] | None:
         """Cheap check before parsing: the newest journal's path, size and time."""
         try:
-            path = latest_journal_file(default_journal_directory())
+            path = latest_journal_file(self._journal_directory())
             if path is None:
                 return None
             stat = path.stat()
@@ -934,13 +1008,14 @@ class StratumApp:
         without re-reading the file.
         """
         signature = self._journal_file_signature()
+        self._set_journal_status(probe_directory(self._journal_directory()))
         if not force and signature == self._journal_signature:
             if reapply and self._journal_snapshot is not None:
                 self._apply_journal(self._journal_snapshot, reapply=True)
             return self._journal_snapshot
 
         try:
-            snapshot = read_snapshot()
+            snapshot = read_snapshot(self._journal_directory())
             error = ""
         except OSError as exc:
             snapshot = None
