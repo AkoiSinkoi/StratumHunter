@@ -263,3 +263,101 @@ def test_plan_from_waypoints_needs_two_stops() -> None:
             [RouteWaypoint(system=SystemRef(1, "Brestla", 0.0, 0.0, 0.0))],
             corridor=20.0,
         )
+
+
+# --------------------------------------------------------------------------- #
+# Bodies of a corridor system
+# --------------------------------------------------------------------------- #
+
+SYSTEM_ID = 123
+HMC_LANDABLE = 456
+HMC_UNLANDABLE = 457
+GAS_GIANT = 458
+
+SYSTEM_PATH = f"/api/system/{SYSTEM_ID}"
+BODY_PATH = "/api/body/"
+
+
+def _system_record() -> dict[str, object]:
+    # The real system record summarises its bodies without a landing flag --
+    # exactly the shape that used to be filtered on and rejected everything.
+    return {
+        "record": {
+            "id64": SYSTEM_ID,
+            "name": "Test",
+            "bodies": [
+                {"id64": HMC_LANDABLE, "subtype": "High metal content world"},
+                {"id64": HMC_UNLANDABLE, "subtype": "High metal content world"},
+                {"id64": GAS_GIANT, "subtype": "Gas giant"},
+            ],
+        }
+    }
+
+
+def _body_record(body_id: int, *, landable: bool, gravity: float) -> dict[str, object]:
+    return {
+        "record": {
+            "id64": body_id,
+            "name": f"Test {body_id}",
+            "subtype": "High metal content world",
+            "atmosphere": "Thin Carbon dioxide",
+            "gravity": gravity,
+            "surface_temperature": 181.0,
+            "surface_pressure": 0.03,
+            "distance_to_arrival": 500.0,
+            "is_landable": landable,
+        }
+    }
+
+
+def test_bodies_are_landable_hmcs_even_though_the_summary_has_no_flag() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        if request.url.path == SYSTEM_PATH:
+            return httpx.Response(200, json=_system_record())
+        if request.url.path == f"{BODY_PATH}{HMC_LANDABLE}":
+            return httpx.Response(200, json=_body_record(HMC_LANDABLE, landable=True, gravity=0.2))
+        if request.url.path == f"{BODY_PATH}{HMC_UNLANDABLE}":
+            return httpx.Response(200, json=_body_record(HMC_UNLANDABLE, landable=False, gravity=1.4))
+        return httpx.Response(404, json={"error": "not found"})
+
+    galaxy, _calls, client = _api(handler)
+    try:
+        bodies = galaxy.bodies(SYSTEM_ID)
+    finally:
+        client.close()
+
+    assert [body.id64 for body in bodies] == [HMC_LANDABLE]
+    assert bodies[0].atmosphere == "Thin Carbon dioxide"
+    assert bodies[0].gravity == pytest.approx(0.2)
+    # A gas giant is not a high metal content world, so its full record is
+    # never worth a request.
+    assert f"{BODY_PATH}{GAS_GIANT}" not in requested
+
+
+def test_bodies_are_cached_under_the_new_generation(tmp_path: Path) -> None:
+    # The empty lists written by the broken build must stay unreachable: the
+    # commander would otherwise keep an empty table for a week of cache TTL.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == SYSTEM_PATH:
+            return httpx.Response(200, json=_system_record())
+        body_id = int(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(
+            200,
+            json=_body_record(
+                body_id, landable=body_id == HMC_LANDABLE, gravity=0.2
+            ),
+        )
+
+    galaxy, calls, client = _api(handler, cache=DiskCache(tmp_path))
+    try:
+        first = galaxy.bodies(SYSTEM_ID)
+        made = len(calls)
+        second = galaxy.bodies(SYSTEM_ID)
+    finally:
+        client.close()
+
+    assert [body.id64 for body in first] == [body.id64 for body in second] == [HMC_LANDABLE]
+    assert len(calls) == made

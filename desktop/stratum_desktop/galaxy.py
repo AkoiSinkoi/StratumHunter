@@ -434,8 +434,15 @@ class ApiGalaxy:
 
     # -- bodies ----------------------------------------------------------- #
 
+    #: Cache generation for the per-system body list (the name is also the file
+    #: prefix, so it must stay filename-safe).  The first API build filtered on
+    #: a landing flag the system summary does not carry, so every system was
+    #: cached as "no candidates"; the salt makes those empty lists unreachable
+    #: instead of trusting them forever.
+    _BODIES_CACHE = "bodies2"
+
     def bodies(self, system_id64: int) -> list[Body]:
-        cached = self._cache_get("bodies", str(system_id64))
+        cached = self._cache_get(self._BODIES_CACHE, str(system_id64))
         if cached is not None:
             return [Body.from_dict(item) for item in cached]
 
@@ -451,17 +458,21 @@ class ApiGalaxy:
                 continue
             if not is_hmc_subtype(summary.get("subtype")):
                 continue
-            if not summary.get("is_landable"):
-                continue
             body_id = _as_int(summary.get("id64"))
             if body_id is None:
                 continue
+            # ``summary`` holds only name, subtype and values: no landing flag.
+            # That flag lives in the body record, and an unlandable world can
+            # never be sampled.  A missing flag is left to the predicate, which
+            # drops thick atmospheres and heavy gravity on its own.
             full = self._body_record(body_id)
-            if full is None:
+            if full is None or full.get("is_landable") is False:
                 continue
             bodies.append(Body.from_spansh(full, system_id64))
 
-        self._cache_put("bodies", str(system_id64), [b.to_dict() for b in bodies])
+        self._cache_put(
+            self._BODIES_CACHE, str(system_id64), [b.to_dict() for b in bodies]
+        )
         return bodies
 
     def _body_record(self, body_id64: int) -> dict[str, Any] | None:
