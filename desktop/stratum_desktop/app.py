@@ -397,7 +397,7 @@ class StratumApp:
             )
             self._post(
                 "progress",
-                f"Маршрут: {plan.jumps} прыжков, {len(plan.systems)} систем в коридоре",
+                f"Маршрут: {plan.total_jumps} прыжков, {len(plan.systems)} систем в коридоре",
             )
             results, notes = collect_candidates(
                 galaxy,
@@ -771,7 +771,7 @@ class StratumApp:
             else "приор, без обучения"
         )
         base = (
-            f"{plan.start.name} → {plan.end.name}: {plan.jumps} прыжков, "
+            f"{plan.start.name} → {plan.end.name}: {plan.total_jumps} прыжков, "
             f"{plan.total_ly:.0f} св. лет. Модель: {model_note}."
         )
         status = note or base

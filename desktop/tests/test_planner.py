@@ -109,7 +109,7 @@ def test_route_walks_towards_the_target() -> None:
     assert plan.total_ly == pytest.approx(100.0)
     assert plan.hops[0].system.id64 == start.id64
     assert plan.hops[-1].system.id64 == end.id64
-    assert plan.jumps >= 3
+    assert plan.total_jumps >= 3
     assert all(hop.leg_ly <= 25.0 + 1e-6 for hop in plan.hops)
     assert plan.systems
 
@@ -132,7 +132,7 @@ def test_route_between_identical_systems_is_one_stop() -> None:
 
     plan = plan_route(galaxy, start, start, 20.0)
 
-    assert plan.jumps == 0
+    assert plan.total_jumps == 0
     assert plan.total_ly == 0.0
     assert [item.id64 for item in plan.systems] == [start.id64]
     assert plan.notes
@@ -212,6 +212,104 @@ def test_corridor_keeps_systems_off_the_centre_line() -> None:
     names = {item.name for item in plan.systems}
     assert "Lateral" in names
     assert "Too lateral" not in names
+
+
+def _bent_galaxy(*extra: SystemRef) -> FakeGalaxy:
+    """A route that has to go up and then right: (0,0)-(0,40)-(40,40).
+
+    A straight chord from start to finish runs along the diagonal and is a poor
+    description of what the ship flies: it is 28 ly away from the bend.
+    """
+    return FakeGalaxy(
+        [
+            system(1, 0.0, 0.0),
+            system(2, 0.0, 20.0),
+            system(3, 0.0, 40.0),
+            system(4, 20.0, 40.0),
+            system(5, 40.0, 40.0),
+            *extra,
+        ]
+    )
+
+
+def test_corridor_follows_the_polyline_not_the_chord() -> None:
+    # "Near the bend" is 10 ly from the flown path but 35 ly from the chord;
+    # a chord-based filter throws it away even though the ship passes it.
+    near_bend = system(60, 0.0, 50.0, name="Near the bend")
+    galaxy = _bent_galaxy(near_bend)
+
+    plan = plan_route(
+        galaxy,
+        galaxy.find_system("S1"),  # type: ignore[arg-type]
+        galaxy.find_system("S5"),  # type: ignore[arg-type]
+        25.0,
+        corridor=12.0,
+    )
+
+    assert [hop.system.name for hop in plan.hops] == ["S1", "S2", "S3", "S4", "S5"]
+    names = {item.name for item in plan.systems}
+    assert "Near the bend" in names
+
+
+def test_corridor_orders_by_arc_length_along_the_polyline() -> None:
+    # The route goes right, up, and back left to the target.  Every system on
+    # the top stretch projects onto the same point of the start-finish chord
+    # (it clamps to the finish), so only the arc length can tell the order: the
+    # system nearer the bend comes before the one further left, and the finish
+    # comes last.
+    galaxy = FakeGalaxy(
+        [
+            system(1, 0.0, 0.0),
+            system(2, 25.0, 0.0),
+            system(3, 25.0, 25.0),
+            system(4, 25.0, 50.0),
+            system(6, 20.0, 50.0, name="Top near the bend"),
+            system(5, 5.0, 50.0, name="Top far"),
+            system(7, 0.0, 60.0),
+        ]
+    )
+
+    plan = plan_route(
+        galaxy,
+        galaxy.find_system("S1"),  # type: ignore[arg-type]
+        galaxy.find_system("S7"),  # type: ignore[arg-type]
+        25.0,
+        corridor=25.0,
+    )
+
+    assert [hop.system.name for hop in plan.hops][:4] == ["S1", "S2", "S3", "S4"]
+    names = [item.name for item in plan.systems]
+    assert "Top near the bend" in names and "Top far" in names
+    assert names.index("Top near the bend") < names.index("Top far")
+    assert names.index("Top far") < names.index("S7")
+
+
+def test_corridor_covers_the_middle_of_a_full_length_leg() -> None:
+    # Two hops exactly one corridor apart: a system beside the middle of the leg
+    # is farther than a corridor from both ends, so querying only the vertices
+    # would miss it even though it sits near the route.  The march prefers S2
+    # because it is closer to the target than "Middle".
+    middle = system(4, 20.0, 30.0, name="Middle")
+    galaxy = FakeGalaxy(
+        [
+            system(1, 0.0),
+            system(2, 40.0),
+            system(3, 80.0),
+            middle,
+        ]
+    )
+
+    plan = plan_route(
+        galaxy,
+        galaxy.find_system("S1"),  # type: ignore[arg-type]
+        galaxy.find_system("S3"),  # type: ignore[arg-type]
+        40.0,
+        corridor=40.0,
+    )
+
+    assert [hop.system.name for hop in plan.hops][:2] == ["S1", "S2"]
+    names = {item.name for item in plan.systems}
+    assert "Middle" in names
 
 
 def test_corridor_reports_progress() -> None:
@@ -409,12 +507,156 @@ def test_jump_count_is_the_number_of_jumps_to_reach_the_system() -> None:
     results, _ = collect_candidates(galaxy, plan, PriorScorer())
     jumps = {item.system.name: item.jumps for item in results}
 
-    assert plan.jumps == 5
+    assert plan.total_jumps == 5
     assert jumps["S0"] == 0  # the start costs no jump
     assert jumps["S1"] == 1  # on the first leg
     assert jumps["S2"] == 1  # first hop
     assert jumps["S4"] == 2  # second hop
-    assert jumps["S10"] == plan.jumps
+    assert jumps["S10"] == plan.total_jumps
+
+
+def test_total_jumps_sums_the_legs() -> None:
+    start = system(1, 0.0)
+    bend = system(2, 300.0)
+    end = system(3, 600.0)
+    plan = RoutePlan(
+        start=start,
+        end=end,
+        hops=[
+            Hop(system=start, leg_ly=0.0),
+            Hop(system=bend, leg_ly=300.0, jumps=7),
+            Hop(system=end, leg_ly=300.0, jumps=4),
+        ],
+        systems=[start, bend, end],
+        total_ly=600.0,
+    )
+
+    assert [hop.jumps for hop in plan.hops] == [0, 7, 4]
+    assert plan.total_jumps == 11
+
+
+def test_hop_jump_count_cannot_contradict_its_length() -> None:
+    only = system(1, 0.0)
+    far = system(2, 100.0)
+
+    assert Hop(system=far, leg_ly=100.0, jumps=0).jumps == 1
+    assert Hop(system=only, leg_ly=0.0, jumps=5).jumps == 0
+
+
+def test_jump_count_scales_a_multi_jump_leg() -> None:
+    # A neutron leg is several ordinary jumps, and the route source is the only
+    # one that knows how many.  Halfway through a six-jump leg is three jumps,
+    # not one; the waypoints themselves are exact.
+    start = system(1, 0.0)
+    middle = system(4, 150.0)
+    waypoint = system(2, 300.0)
+    end = system(3, 600.0)
+    galaxy = FakeGalaxy(
+        [start, middle, waypoint, end],
+        {
+            1: [candidate(11, 1)],
+            4: [candidate(41, 4)],
+            2: [candidate(21, 2)],
+            3: [candidate(31, 3)],
+        },
+    )
+    plan = RoutePlan(
+        start=start,
+        end=end,
+        hops=[
+            Hop(system=start, leg_ly=0.0),
+            Hop(system=waypoint, leg_ly=300.0, jumps=6),
+            Hop(system=end, leg_ly=300.0, jumps=6),
+        ],
+        systems=[start, middle, waypoint, end],
+        total_ly=600.0,
+    )
+
+    results, _ = collect_candidates(galaxy, plan, PriorScorer())
+    jumps = {item.system.name: item.jumps for item in results}
+
+    assert jumps["S1"] == 0
+    assert jumps["S4"] == 3  # halfway through a six-jump leg
+    assert jumps["S2"] == 6  # the waypoint is exact
+    assert jumps["S3"] == plan.total_jumps == 12
+
+
+# --------------------------------------------------------------------------- #
+# Route-wide system budget
+# --------------------------------------------------------------------------- #
+
+
+def _long_plan(count: int, spacing: float = 10.0) -> tuple[RoutePlan, list[SystemRef]]:
+    """A straight route of ``count`` legs, with one corridor system per vertex."""
+    nodes = [system(index, index * spacing) for index in range(count + 1)]
+    hops = [Hop(system=nodes[0], leg_ly=0.0)]
+    for index in range(1, count + 1):
+        hops.append(Hop(system=nodes[index], leg_ly=spacing))
+    plan = RoutePlan(
+        start=nodes[0],
+        end=nodes[-1],
+        hops=hops,
+        systems=list(nodes),
+        total_ly=count * spacing,
+    )
+    return plan, nodes
+
+
+def _budget_galaxy(nodes: list[SystemRef]) -> FakeGalaxy:
+    return FakeGalaxy(
+        nodes, {node.id64: [candidate(1000 + node.id64, node.id64)] for node in nodes}
+    )
+
+
+def test_budget_keeps_the_end_of_a_long_route() -> None:
+    # 41 systems over 400 ly, budget of 10: a plain slice would stop at 90 ly
+    # and never look at the systems near the target.
+    plan, nodes = _long_plan(40)
+    galaxy = _budget_galaxy(nodes)
+
+    _, notes = collect_candidates(galaxy, plan, PriorScorer(), max_systems=10)
+
+    assert len(galaxy.body_calls) == 10
+    assert galaxy.body_calls[0] == nodes[0].id64
+    assert galaxy.body_calls[-1] == nodes[-1].id64
+    in_tail = [node_id for node_id in galaxy.body_calls if node_id >= 32]
+    assert len(in_tail) >= 5  # the last 20% of the route got its half
+    assert notes and "конец маршрута" in notes[0]
+
+
+def test_budget_respects_the_limit_and_keeps_order() -> None:
+    plan, nodes = _long_plan(40)
+    galaxy = _budget_galaxy(nodes)
+
+    collect_candidates(galaxy, plan, PriorScorer(), max_systems=7)
+
+    calls = galaxy.body_calls
+    assert len(calls) == 7
+    assert calls == sorted(calls)
+    assert len(set(calls)) == len(calls)
+
+
+def test_budget_returns_every_system_when_under_the_limit() -> None:
+    plan, nodes = _long_plan(5)
+    galaxy = _budget_galaxy(nodes)
+
+    collect_candidates(galaxy, plan, PriorScorer(), max_systems=200)
+
+    assert galaxy.body_calls == [node.id64 for node in nodes]
+
+
+def test_budget_spends_what_the_tail_cannot_take() -> None:
+    # Every corridor system sits in the first half of the route: the reserved
+    # tail half of the budget has nowhere to go and must fall back to the head.
+    plan, nodes = _long_plan(40)
+    head = nodes[:10]
+    plan.systems = list(head)
+    galaxy = _budget_galaxy(head)
+
+    collect_candidates(galaxy, plan, PriorScorer(), max_systems=6)
+
+    assert len(galaxy.body_calls) == 6
+    assert galaxy.body_calls[-1] == head[-1].id64
 
 
 # --------------------------------------------------------------------------- #

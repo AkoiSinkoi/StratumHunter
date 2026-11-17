@@ -98,7 +98,7 @@ def run_selftest(report_path: str | None = None) -> int:
         assert start is not None and end is not None
 
         plan = plan_route(galaxy, start, end, 15.0)
-        check("route has hops", plan.jumps >= 2, f"jumps={plan.jumps}")
+        check("route has hops", plan.total_jumps >= 2, f"jumps={plan.total_jumps}")
 
         results, _notes = collect_candidates(galaxy, plan, PriorScorer())
         check("candidates found", bool(results), f"systems={len(results)}")

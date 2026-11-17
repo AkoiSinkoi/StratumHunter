@@ -24,6 +24,11 @@ from .model import Scorer
 
 Progress = Callable[[int, int, str], None]
 
+#: The corridor is queried with slightly wider spheres than the tube itself,
+#: because the tube is sampled in steps; the exact lateral filter then cuts the
+#: over-fetch back to ``corridor``.
+_QUERY_SLACK = 1.15
+
 
 class PlannerError(RuntimeError):
     """The route cannot be built with the given jump range."""
@@ -35,8 +40,25 @@ class PlanCancelled(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Hop:
+    """One waypoint-to-waypoint leg of the route.
+
+    ``leg_ly`` is the straight distance of the leg.  ``jumps`` is how many FSD
+    jumps it takes: the greedy march always fits a leg into a single jump, but a
+    neutron leg between two waypoints is several jumps (3-13 in practice), and
+    only the route source knows how many.
+    """
+
     system: SystemRef
     leg_ly: float
+    jumps: int = 1
+
+    def __post_init__(self) -> None:
+        # A real leg costs at least one jump; the start (a zero-length leg)
+        # costs none.
+        if self.leg_ly <= 0.0:
+            object.__setattr__(self, "jumps", 0)
+        elif self.jumps < 1:
+            object.__setattr__(self, "jumps", 1)
 
 
 @dataclass
@@ -49,8 +71,9 @@ class RoutePlan:
     notes: list[str] = field(default_factory=list)
 
     @property
-    def jumps(self) -> int:
-        return max(0, len(self.hops) - 1)
+    def total_jumps(self) -> int:
+        """FSD jumps along the route; the start costs none."""
+        return sum(hop.jumps for hop in self.hops)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,8 +230,6 @@ def plan_route(
     systems = _corridor_systems(
         galaxy,
         path,
-        start=start,
-        end=end,
         corridor=corridor,
         progress=progress,
         cancel=cancel,
@@ -216,14 +237,14 @@ def plan_route(
     if not systems:
         systems = list(path)
     else:
-        # The straight start-finish line can cut a corner that the march had to
-        # go around; a hop must never disappear from the list of systems whose
-        # planets get scored, otherwise the app skips the very systems the
+        # The corridor filter can still miss a hop whose system sits at the very
+        # edge of the tube; a hop must never disappear from the list of systems
+        # whose planets get scored, otherwise the app skips the very systems the
         # commander has to fly through.
         known = {system.id64 for system in systems}
         missing = [system for system in path if system.id64 not in known]
         if missing:
-            systems = _order_along(systems + missing, start=start, end=end)
+            systems = _order_along(systems + missing, path=path)
     return RoutePlan(
         start=start,
         end=end,
@@ -238,28 +259,21 @@ def _corridor_systems(
     galaxy: Galaxy,
     path: list[SystemRef],
     *,
-    start: SystemRef,
-    end: SystemRef,
     corridor: float,
     progress: Progress | None,
     cancel: object | None,
 ) -> list[SystemRef]:
-    """Systems within ``corridor`` of the route, ordered along it."""
-    nodes: list[SystemRef] = []
-    for previous, current in zip(path, path[1:]):
-        nodes.append(previous)
-        leg = math.dist(previous.position, current.position)
-        if leg > 0.7 * corridor:
-            nodes.append(
-                SystemRef(
-                    id64=-1,
-                    name="midpoint",
-                    x=(previous.x + current.x) / 2,
-                    y=(previous.y + current.y) / 2,
-                    z=(previous.z + current.z) / 2,
-                )
-            )
-    nodes.append(path[-1])
+    """Systems within ``corridor`` of the flown polyline, ordered along it.
+
+    The route is a polyline, not the straight line from the start to the target:
+    a march that bends around a gap leaves systems near the chord but far from
+    the path, and systems near the path but far from the chord.  Both the
+    lateral filter and the ordering therefore use the polyline, so the systems
+    that end up in the plan are the ones the ship actually passes.
+    """
+    vertices = [system.position for system in path]
+    cumulative = _cumulative_lengths(vertices)
+    nodes = _sample_polyline(vertices, corridor)
 
     collected: dict[int, SystemRef] = {}
     total = len(nodes)
@@ -268,7 +282,9 @@ def _corridor_systems(
         if progress:
             progress(index, total, f"Сбор систем у {node.name}")
         try:
-            nearby = galaxy.systems_within(node.position, corridor)
+            # The tube is sampled every half corridor, so the query sphere needs
+            # a little slack; the exact lateral filter below cuts it back.
+            nearby = galaxy.systems_within(node.position, corridor * _QUERY_SLACK)
         except GalaxyError:
             continue
         for system in nearby:
@@ -276,48 +292,185 @@ def _corridor_systems(
                 continue
             collected.setdefault(system.id64, system)
 
-    route_a = start.position
-    route_b = end.position
-    ordered: list[tuple[float, SystemRef]] = []
-    for system in collected.values():
-        offset, along = _segment_distance(route_a, route_b, system.position)
-        if offset <= corridor and -0.05 <= along <= 1.05:
-            ordered.append((along, system))
-    ordered.sort(key=lambda item: (item[0], math.dist(start.position, item[1].position)))
-    return [system for _, system in ordered]
-
-
-def _order_along(
-    systems: Sequence[SystemRef], *, start: SystemRef, end: SystemRef
-) -> list[SystemRef]:
-    """Order systems by their position along the start-finish line."""
+    origin = vertices[0] if vertices else (0.0, 0.0, 0.0)
     ordered: list[tuple[float, float, SystemRef]] = []
-    for system in systems:
-        _offset, along = _segment_distance(start.position, end.position, system.position)
-        ordered.append((along, math.dist(start.position, system.position), system))
+    for system in collected.values():
+        offset, along = _polyline_metrics(vertices, cumulative, system.position)
+        if offset <= corridor:
+            ordered.append((along, math.dist(origin, system.position), system))
     ordered.sort(key=lambda item: (item[0], item[1]))
     return [system for _, _, system in ordered]
 
 
-def _segment_distance(
-    a: tuple[float, float, float],
-    b: tuple[float, float, float],
+def _order_along(
+    systems: Sequence[SystemRef], *, path: Sequence[SystemRef]
+) -> list[SystemRef]:
+    """Order systems by their arc length along the flown polyline."""
+    vertices = [system.position for system in path]
+    cumulative = _cumulative_lengths(vertices)
+    origin = vertices[0] if vertices else (0.0, 0.0, 0.0)
+    ordered: list[tuple[float, float, SystemRef]] = []
+    for system in systems:
+        _offset, along = _polyline_metrics(vertices, cumulative, system.position)
+        ordered.append((along, math.dist(origin, system.position), system))
+    ordered.sort(key=lambda item: (item[0], item[1]))
+    return [system for _, _, system in ordered]
+
+
+def _cumulative_lengths(
+    vertices: Sequence[tuple[float, float, float]],
+) -> list[float]:
+    """Distance from the first vertex to each vertex."""
+    values = [0.0]
+    for previous, current in zip(vertices, vertices[1:]):
+        values.append(values[-1] + math.dist(previous, current))
+    return values
+
+
+def _sample_polyline(
+    vertices: Sequence[tuple[float, float, float]], corridor: float
+) -> list[SystemRef]:
+    """Query points every half corridor along the route, plus both ends.
+
+    Vertices alone leave gaps: two consecutive hops can be a full corridor
+    apart, and a system in the middle of that leg is farther than a corridor
+    from both ends.  Sampling the legs closes the tube.
+    """
+    if not vertices:
+        return []
+    nodes = [_query_node("start", vertices[0])]
+    step = max(corridor / 2.0, 1e-6)
+    for index in range(len(vertices) - 1):
+        first = vertices[index]
+        second = vertices[index + 1]
+        leg = math.dist(first, second)
+        if leg <= 0.0:
+            continue
+        pieces = max(1, int(math.ceil(leg / step)))
+        for piece in range(pieces):
+            t = piece / pieces
+            nodes.append(
+                _query_node(
+                    f"leg {index + 1}/{piece + 1}",
+                    (
+                        first[0] + (second[0] - first[0]) * t,
+                        first[1] + (second[1] - first[1]) * t,
+                        first[2] + (second[2] - first[2]) * t,
+                    ),
+                )
+            )
+    nodes.append(_query_node("finish", vertices[-1]))
+    return nodes
+
+
+def _query_node(name: str, position: tuple[float, float, float]) -> SystemRef:
+    """A pseudo-system used only as a search point; it is never collected."""
+    return SystemRef(
+        id64=-1, name=name, x=position[0], y=position[1], z=position[2]
+    )
+
+
+def _nearest_on_polyline(
+    vertices: Sequence[tuple[float, float, float]],
+    point: tuple[float, float, float],
+) -> tuple[int, float, float]:
+    """Segment index, fraction along it and distance for the nearest point."""
+    best = (-1, 0.0, math.inf)
+    for index, (first, second) in enumerate(zip(vertices, vertices[1:])):
+        segment = math.dist(first, second)
+        if segment <= 0.0:
+            continue
+        along = (
+            (point[0] - first[0]) * (second[0] - first[0])
+            + (point[1] - first[1]) * (second[1] - first[1])
+            + (point[2] - first[2]) * (second[2] - first[2])
+        ) / (segment * segment)
+        along = min(1.0, max(0.0, along))
+        closest = (
+            first[0] + (second[0] - first[0]) * along,
+            first[1] + (second[1] - first[1]) * along,
+            first[2] + (second[2] - first[2]) * along,
+        )
+        distance = math.dist(closest, point)
+        if distance < best[2]:
+            best = (index, along, distance)
+    return best
+
+
+def _polyline_metrics(
+    vertices: Sequence[tuple[float, float, float]],
+    cumulative: Sequence[float],
     point: tuple[float, float, float],
 ) -> tuple[float, float]:
-    """Perpendicular distance to ``a-b`` and the position along it (0..1)."""
-    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-    length_squared = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2
-    if length_squared == 0:
-        return math.dist(a, point), 0.0
-    ap = (point[0] - a[0], point[1] - a[1], point[2] - a[2])
-    along = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length_squared
-    clamped = min(1.0, max(0.0, along))
-    closest = (
-        a[0] + ab[0] * clamped,
-        a[1] + ab[1] * clamped,
-        a[2] + ab[2] * clamped,
+    """Distance to the polyline and the arc length up to the nearest point."""
+    if len(vertices) < 2:
+        origin = vertices[0] if vertices else (0.0, 0.0, 0.0)
+        return math.dist(origin, point), 0.0
+    index, along, distance = _nearest_on_polyline(vertices, point)
+    if index < 0:
+        origin = vertices[0]
+        return math.dist(origin, point), 0.0
+    segment = math.dist(vertices[index], vertices[index + 1])
+    return distance, cumulative[index] + along * segment
+
+
+#: Budget split: when the corridor has more systems than ``max_systems``, half
+#: of the budget is reserved for the tail of the route, so a long route does
+#: not get truncated to its first few hundred light years.
+_TAIL_SHARE = 0.5
+_TAIL_FRACTION = 0.2
+
+
+def _sample_systems(plan: RoutePlan, limit: int) -> list[SystemRef]:
+    """Pick at most ``limit`` corridor systems, keeping the route's end.
+
+    Slicing ``plan.systems[:limit]`` would spend the whole budget on the start
+    of a long route and never look at the systems the commander actually flies
+    to.  Instead the systems are split at 80% of the route: half of the budget
+    goes to the tail, the rest is spread evenly over the head, and any spare
+    room flows back to the other group.
+    """
+    systems = plan.systems
+    if limit <= 0:
+        return []
+    if len(systems) <= limit:
+        return list(systems)
+
+    vertices = [hop.system.position for hop in plan.hops]
+    cumulative = _cumulative_lengths(vertices)
+    total = cumulative[-1] if cumulative else 0.0
+    tail_start = total * (1.0 - _TAIL_FRACTION)
+
+    head: list[SystemRef] = []
+    tail: list[SystemRef] = []
+    for system in systems:
+        _offset, along = _polyline_metrics(vertices, cumulative, system.position)
+        if total > 0.0 and along >= tail_start:
+            tail.append(system)
+        else:
+            head.append(system)
+
+    tail_quota = min(len(tail), max(0, int(round(limit * _TAIL_SHARE))))
+    head_quota = min(len(head), limit - tail_quota)
+    tail_quota = min(len(tail), limit - head_quota)
+
+    return _spread(head, head_quota, keep_end=False) + _spread(
+        tail, tail_quota, keep_end=True
     )
-    return math.dist(closest, point), along
+
+
+def _spread(
+    systems: Sequence[SystemRef], count: int, *, keep_end: bool
+) -> list[SystemRef]:
+    """Evenly spaced ``count`` systems; a single one is the start or the end."""
+    if count <= 0:
+        return []
+    if count >= len(systems):
+        return list(systems)
+    if count == 1:
+        return [systems[-1] if keep_end else systems[0]]
+    step = (len(systems) - 1) / (count - 1)
+    return [systems[int(round(index * step))] for index in range(count)]
 
 
 def collect_candidates(
@@ -331,14 +484,13 @@ def collect_candidates(
     cancel: object | None = None,
 ) -> tuple[list[SystemCandidates], list[str]]:
     """Score every candidate body in every system of the plan."""
-    vertices, cumulative = _hop_profile(plan)
     results: list[SystemCandidates] = []
     notes: list[str] = []
-    systems = plan.systems[:max_systems]
-    if len(plan.systems) > len(systems):
+    systems = _sample_systems(plan, max_systems)
+    if len(systems) < len(plan.systems):
         notes.append(
             f"проверено {len(systems)} систем из {len(plan.systems)} — "
-            "сработал лимит «Максимум систем в расчёте»"
+            "сработал лимит «Максимум систем в расчёте», конец маршрута сохранён"
         )
     total = len(systems)
     for index, system in enumerate(systems):
@@ -385,62 +537,33 @@ def collect_candidates(
                 distance_from_start=math.dist(
                     plan.start.position, system.position
                 ),
-                jumps=_jumps_to(vertices, cumulative, system.position),
+                jumps=_jumps_to(plan.hops, system.position),
             )
         )
     results.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
     return results, notes
 
 
-def _hop_profile(
-    plan: RoutePlan,
-) -> tuple[list[tuple[float, float, float]], list[float]]:
-    """Route vertices and the distance from the start to each of them."""
-    vertices = [hop.system.position for hop in plan.hops]
-    cumulative = [0.0]
-    for previous, current in zip(vertices, vertices[1:]):
-        cumulative.append(cumulative[-1] + math.dist(previous, current))
-    return vertices, cumulative
-
-
-def _jumps_to(
-    vertices: Sequence[tuple[float, float, float]],
-    cumulative: Sequence[float],
-    point: tuple[float, float, float],
-) -> int:
+def _jumps_to(hops: Sequence[Hop], point: tuple[float, float, float]) -> int:
     """How many jumps are needed to reach ``point``.
 
     Corridor systems are not hops, so the number is not a lookup: the point is
-    projected onto the hop polyline and the legs up to that projection are
-    counted.  A point on the first leg is one jump away, the last vertex is
-    ``len(hops) - 1`` jumps away, and the start is zero.
+    projected onto the hop polyline, the jumps of the legs behind the projection
+    are summed, and the share of the current leg that is still ahead is scaled
+    by that leg's own jump count.  A point on the first leg is one jump away,
+    the last waypoint is ``plan.total_jumps`` away, and the start is zero.
     """
-    if len(vertices) < 2:
+    if len(hops) < 2:
         return 0
-    best_distance = math.inf
-    best_offset = 0.0
-    for index, (first, second) in enumerate(zip(vertices, vertices[1:])):
-        segment = math.dist(first, second)
-        if segment <= 0.0:
-            continue
-        along = (
-            (point[0] - first[0]) * (second[0] - first[0])
-            + (point[1] - first[1]) * (second[1] - first[1])
-            + (point[2] - first[2]) * (second[2] - first[2])
-        ) / (segment * segment)
-        along = min(1.0, max(0.0, along))
-        closest = (
-            first[0] + (second[0] - first[0]) * along,
-            first[1] + (second[1] - first[1]) * along,
-            first[2] + (second[2] - first[2]) * along,
-        )
-        distance = math.dist(closest, point)
-        if distance < best_distance:
-            best_distance = distance
-            best_offset = cumulative[index] + along * segment
-    if best_offset <= 1e-9:
+    vertices = [hop.system.position for hop in hops]
+    index, along, _distance = _nearest_on_polyline(vertices, point)
+    if index < 0:
         return 0
-    return 1 + sum(1 for value in cumulative[1:] if value < best_offset - 1e-9)
+    reached = sum(hop.jumps for hop in hops[: index + 1])
+    if along <= 1e-9:
+        return reached
+    leg_jumps = hops[index + 1].jumps
+    return reached + min(leg_jumps, max(1, int(math.ceil(along * leg_jumps - 1e-9))))
 
 
 def _check_cancel(cancel: object | None) -> None:
