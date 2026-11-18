@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
+from .modes import MODE_SPECS
 from .settings import Settings
 from .theme import THEMES, Theme, get_theme
 from .widgets import Card, add_backdrop
@@ -31,6 +32,7 @@ class SettingsTab(ttk.Frame):
         on_browse_journal: Callable[[], None] | None = None,
         on_find_journal: Callable[[], None] | None = None,
         on_check_journal: Callable[[], None] | None = None,
+        on_mode_changed: Callable[[str], None] | None = None,
         data_directory: str,
         theme: Theme | None = None,
     ) -> None:
@@ -48,6 +50,7 @@ class SettingsTab(ttk.Frame):
         self._on_browse_journal = on_browse_journal
         self._on_find_journal = on_find_journal
         self._on_check_journal = on_check_journal
+        self._on_mode_changed = on_mode_changed
         self._data_directory = data_directory
         self._busy = False
         self._downloading = False
@@ -60,6 +63,9 @@ class SettingsTab(ttk.Frame):
         self.theme_var = tk.StringVar(value=Settings().theme)
         self.journal_var = tk.StringVar()
         self.journal_status_var = tk.StringVar(value="")
+        self.mode_var = tk.StringVar(value="stratum")
+        self.neutron_jump_var = tk.StringVar(value="20")
+        self.neutron_use_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="")
         self.database_var.trace_add("write", lambda *_args: self._sync_state())
 
@@ -388,6 +394,75 @@ class SettingsTab(ttk.Frame):
             justify="left",
         ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
+        mode_card = Card(
+            self,
+            title="Режим",
+            note="Выбранный режим сразу сохраняется и открывает свою страницу.",
+            theme=self.theme,
+        )
+        mode_card.grid(
+            row=3, column=0, sticky="nsew", padx=(0, 6), pady=(10, 0)
+        )
+        mode = mode_card.body
+        mode.columnconfigure(0, weight=1)
+        for index, spec in enumerate(MODE_SPECS.values()):
+            label = spec.title
+            if spec.key in {"terraform", "colonization"}:
+                label += " — экран-заглушка, данные ещё не подключены"
+            ttk.Radiobutton(
+                mode,
+                text=label,
+                variable=self.mode_var,
+                value=spec.key,
+                command=self._mode_selected,
+                style="Card.TRadiobutton",
+            ).grid(row=index, column=0, sticky="w", pady=(0, 4))
+
+        neutron_card = Card(
+            self,
+            title="Нейтронный маршрут",
+            note=(
+                "Значения по умолчанию для следующего запуска. Дальность и "
+                "нейтроны можно менять и на экране режима."
+            ),
+            theme=self.theme,
+        )
+        neutron_card.grid(
+            row=3, column=1, sticky="nsew", padx=(6, 0), pady=(10, 0)
+        )
+        neutron = neutron_card.body
+        neutron.columnconfigure(1, weight=1)
+        ttk.Checkbutton(
+            neutron,
+            text="Использовать нейтронные звёзды",
+            variable=self.neutron_use_var,
+            style="Card.TCheckbutton",
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(
+            neutron, text="Дистанция прыжка, св. лет", style="Card.TLabel"
+        ).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(
+            neutron,
+            textvariable=self.neutron_jump_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
+        ttk.Label(
+            neutron,
+            text="Цель: минимум прыжков",
+            style="CardHint.TLabel",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(
+            neutron,
+            text=(
+                "Нейтронный маршрут строится только через Spansh API; "
+                "цель обязательна."
+            ),
+            style="CardHint.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
     # ------------------------------------------------------------------ #
 
     def apply(self, settings: Settings) -> None:
@@ -403,6 +478,9 @@ class SettingsTab(ttk.Frame):
         self.base_url_var.set(settings.base_url)
         self.min_probability_var.set(f"{settings.min_probability:g}")
         self.theme_var.set(settings.theme)
+        self.mode_var.set(settings.mode)
+        self.neutron_jump_var.set(f"{settings.neutron_jump_range:g}")
+        self.neutron_use_var.set(settings.neutron_use_neutron)
         self._sync_state()
 
     def collect(self, settings: Settings) -> Settings:
@@ -420,6 +498,13 @@ class SettingsTab(ttk.Frame):
         settings.min_probability = min(1.0, max(0.0, probability))
         theme = self.theme_var.get().strip().casefold()
         settings.theme = theme if theme in THEMES else settings.theme
+        mode = self.mode_var.get()
+        if mode in MODE_SPECS:
+            settings.mode = mode
+        settings.neutron_jump_range = min(
+            200.0, max(1.0, _as_float(self.neutron_jump_var.get(), 20.0))
+        )
+        settings.neutron_use_neutron = bool(self.neutron_use_var.get())
         return settings
 
     def set_status(self, text: str) -> None:
@@ -484,6 +569,10 @@ class SettingsTab(ttk.Frame):
     def _theme_selected(self) -> None:
         if self._on_theme_changed is not None:
             self._on_theme_changed(self.theme_var.get())
+
+    def _mode_selected(self) -> None:
+        if self._on_mode_changed is not None:
+            self._on_mode_changed(self.mode_var.get())
 
 
 def _as_float(text: str, fallback: float) -> float:

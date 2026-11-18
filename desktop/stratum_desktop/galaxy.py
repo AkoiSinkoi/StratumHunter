@@ -24,11 +24,15 @@ import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
 from .filter import HMC_SUBTYPE, is_hmc_subtype
+
+if TYPE_CHECKING:
+    from .modes import RouteOptions
+    from .neutron import ShipProfile
 
 SPANSH_API = "https://spansh.co.uk/api"
 #: The prefix index behind the Spansh site's own system autocomplete.
@@ -618,6 +622,11 @@ class ApiGalaxy:
         routes through neutron stars and white dwarfs, multiplying the jump
         range where the ship charges its FSD.
 
+        ``supercharge`` is sent as ``use_supercharge``, but this simple plotter
+        ignores the ship model and is kept for Stratum.  The neutron mode uses
+        :meth:`generic_route`, where the range, the ship and the objective are
+        part of the result.
+
         Returns ``None`` when the plotter is unavailable or the user cancelled,
         so the caller can fall back to the plain march.  A plotted route is
         cached for the cache's TTL: replotting it takes a minute of Spansh's
@@ -688,6 +697,107 @@ class ApiGalaxy:
                     f"Spansh не смог построить маршрут: "
                     f"{(payload or {}).get('state') or 'неизвестная ошибка'}"
                 )
+            time.sleep(poll_interval)
+
+    # -- neutron route ---------------------------------------------------- #
+
+    #: The generic plotter's ship model changes when its calibration changes;
+    #: bump this so cached routes made with the old model are not reused.
+    _GENERIC_PROFILE_VERSION = "1"
+
+    def generic_route(
+        self,
+        source: int,
+        destination: int,
+        ship: ShipProfile,
+        options: RouteOptions,
+        *,
+        cancel: object | None = None,
+        timeout: float = 600.0,
+        poll_interval: float = 2.0,
+    ) -> dict[str, Any] | None:
+        """Plot a route with the exact ship model (the neutron plotter).
+
+        Unlike :meth:`plot_route`, this method never falls back to a simpler
+        planner: a neutron route that quietly became an ordinary one would cost
+        the commander hours while looking like a success.  Every failure is
+        either ``None`` (the user cancelled) or :class:`GalaxyError`.
+
+        The endpoint takes a form body, like ``/route``.  ``use_supercharge``
+        is the neutron toggle; the remaining fields describe the synthetic
+        ship and are echoed back by Spansh in the result.
+        """
+        if _cancelled(cancel):
+            return None
+        key = "|".join(
+            (
+                str(int(source)),
+                str(int(destination)),
+                "1" if options.use_neutron else "0",
+                f"{options.range_ly:g}",
+                self._GENERIC_PROFILE_VERSION,
+                options.objective,
+            )
+        )
+        cached = self._cache_get("generic_route", key)
+        if isinstance(cached, dict) and isinstance(cached.get("jumps"), list):
+            return cached
+
+        form = {
+            "source": str(int(source)),
+            "destination": str(int(destination)),
+            "use_supercharge": "1" if options.use_neutron else "0",
+            "is_supercharged": "0",
+            "use_injections": "0",
+            "use_injections_when_required": "0",
+            "exclude_secondary": "0",
+            "refuel_every_scoopable": "1",
+            "fuel_power": _form_number(ship.fuel_power),
+            "fuel_multiplier": _form_number(ship.fuel_multiplier),
+            "optimal_mass": _form_number(ship.optimal_mass),
+            "base_mass": _form_number(ship.base_mass),
+            "tank_size": _form_number(ship.tank_size),
+            "internal_tank_size": _form_number(ship.internal_tank_size),
+            "reserve_size": _form_number(ship.reserve_size),
+            "max_fuel_per_jump": _form_number(ship.max_fuel_per_jump),
+            "range_boost": _form_number(ship.range_boost),
+            "ship_build": "",
+            "max_time": "0",
+            "cargo": str(int(ship.cargo)),
+            "algorithm": "optimistic",
+            "supercharge_multiplier": _form_number(ship.supercharge_multiplier),
+            "injection_multiplier": "2",
+        }
+        submitted = self._post_form("/generic/route", form)
+        job = submitted.get("job") if isinstance(submitted, dict) else None
+        if not isinstance(job, str) or not job:
+            raise GalaxyError(
+                "Spansh не принял задание нейтронного маршрута: нет номера задачи"
+            )
+
+        deadline = time.monotonic() + timeout
+        while True:
+            if _cancelled(cancel):
+                return None
+            if time.monotonic() > deadline:
+                raise GalaxyError(
+                    "Spansh не построил нейтронный маршрут за "
+                    f"{int(timeout)} с. Попробуйте ещё раз или уменьшите цель."
+                )
+            payload = self._get(f"/results/{job}")
+            if isinstance(payload, dict):
+                result = payload.get("result")
+                if isinstance(result, dict) and isinstance(
+                    result.get("jumps"), list
+                ):
+                    self._cache_put("generic_route", key, result)
+                    return result
+                status = str(payload.get("status", "")).casefold()
+                if status in {"error", "failed"}:
+                    raise GalaxyError(
+                        "Spansh не смог построить нейтронный маршрут: "
+                        f"{payload.get('state') or 'неизвестная ошибка'}"
+                    )
             time.sleep(poll_interval)
 
     # -- transport -------------------------------------------------------- #
@@ -1029,6 +1139,11 @@ def _waypoint_from_cache(item: dict[str, Any]) -> RouteWaypoint | None:
 
 def _cancelled(cancel: object | None) -> bool:
     return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
+
+
+def _form_number(value: float) -> str:
+    """A form value without a trailing ``.0`` where Spansh expects an int."""
+    return f"{value:g}"
 
 
 # --------------------------------------------------------------------------- #

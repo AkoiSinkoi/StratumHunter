@@ -155,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · M-1 закрыт</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · M-1…M-3 закрыты</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 602/602</span>
+      <span class="chip ok">● pytest 641/641</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -168,14 +168,14 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">602</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">30</div><div class="k">модулей</div></div>
-    <div class="metric"><div class="v">15,5k</div><div class="k">строк кода</div></div>
-    <div class="metric"><div class="v">7,5k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">641</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">33</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">16,5k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">8,0k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
     <div class="metric"><div class="v">2/6</div><div class="k">P1-задач</div></div>
-    <div class="metric"><div class="v">1/5</div><div class="k">M-задач</div></div>
+    <div class="metric"><div class="v">3/5</div><div class="k">M-задач</div></div>
     <div class="metric"><div class="v">1/6</div><div class="k">L-задач</div></div>
   </div>
 
@@ -206,13 +206,15 @@
           </div>
 
           <div class="step now">
-            <div class="t"><b>Этап M — Режимы</b><span class="tag now">M-2</span></div>
-            <div class="d"><em>M-1</em> закрыт: реестр <em>ModeSpec</em>, режим в
-              настройках, миграция схемы 1→2. Дальше <em>M-2</em> — нейтронный
-              экран на <em>/api/generic/route</em> → <em>M-3</em> честные
-              заглушки Terraform/Colonization. Затем <em>M-4</em> Terraform
-              (только Terraformable) и <em>M-5</em> Colonization (15 св. лет,
-              «Новая ветка» / «Продолжить ветку»).</div>
+            <div class="t"><b>Этап M — Режимы</b><span class="tag now">M-4</span></div>
+            <div class="d"><em>M-1</em> реестр <em>ModeSpec</em>, режим в настройках,
+              миграция схемы 1→2; <em>M-2</em> нейтронный экран на
+              <em>/api/generic/route</em>; <em>M-3</em> честные заглушки
+              Terraform/Colonization. Дальше <em>M-4</em> Terraform
+              (только Terraformable; нужен импорт всех тел с
+              <em>terraforming_state</em>) и <em>M-5</em> Colonization
+              (15 св. лет, «Новая ветка» / «Продолжить ветку»; нужны данные
+              о портах, товарах и рынках).</div>
           </div>
 
           <div class="step later">
@@ -236,9 +238,9 @@
           <div class="step">
             <div class="t"><b>Этап 2 — Транзит и регион</b><span class="tag">далее</span></div>
             <div class="d"><em>P1-4</em> закрыт частично: простой
-              <em>plot_route</em>; отдельный нейтронный режим — это <em>M-2</em>.
-              Остались <em>P1-5</em> регион «центр + радиус» и <em>P1-6</em>
-              экспорт/импорт CSV и NavRoute.</div>
+              <em>plot_route</em>; отдельный нейтронный режим <em>M-2</em>
+              закрыт. Остались <em>P1-5</em> регион «центр + радиус» и
+              <em>P1-6</em> экспорт/импорт CSV и NavRoute.</div>
           </div>
 
           <div class="step">
@@ -268,7 +270,7 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">4 / 11</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">6 / 11</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
@@ -291,20 +293,20 @@
             <span><span class="txt">M-1: реестр режимов и настройки</span>
               <span class="meta">ModeSpec, режим в settings.json, миграция схемы 1→2; 602 теста, mypy, self-test 18/18</span></span>
           </li>
-          <li class="current" aria-current="step">
+          <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">M-2: нейтронный экран</span>
-              <span class="meta">/api/generic/route, нейтроны вкл/выкл, цель min_jumps, отмена, таблица</span></span>
+              <span class="meta">/api/generic/route, нейтроны вкл/выкл, цель min_jumps, отмена, таблица; 641 тест, mypy, self-test 18/18</span></span>
           </li>
-          <li>
+          <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">M-3: заглушки Terraform и Colonization</span>
-              <span class="meta">честный экран без выдуманных результатов; режим переключается</span></span>
+              <span class="meta">честный экран без выдуманных результатов; режим переключается и сохраняется</span></span>
           </li>
-          <li>
+          <li class="current" aria-current="step">
             <span class="box">✓</span>
             <span><span class="txt">M-4: Terraform</span>
-              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны</span></span>
+              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны; нужен импорт всех тел с terraforming_state</span></span>
           </li>
           <li>
             <span class="box">✓</span>
@@ -396,7 +398,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · M-4 текущий · локальная страница, без сети</span>
   </footer>
 </div>
 

@@ -26,7 +26,14 @@ from .connectivity import (
     default_statuses,
 )
 from .downloader import DownloadCancelled, DownloadError, download
-from .galaxy import Galaxy, GalaxyError, RouteWaypoint, SystemRef, open_galaxy
+from .galaxy import (
+    ApiGalaxy,
+    Galaxy,
+    GalaxyError,
+    RouteWaypoint,
+    SystemRef,
+    open_galaxy,
+)
 from .importer import DumpError, ImportCancelled, import_dump
 from .journal import (
     JournalProbe,
@@ -45,6 +52,13 @@ from .learning import (
     merge_observations,
 )
 from .model import LogisticScorer, PriorScorer, Scorer, report
+from .modes import RouteOptions, mode_spec
+from .neutron import (
+    NeutronRoute,
+    NeutronRouteError,
+    profile_for_range,
+    route_from_payload,
+)
 from .planner import (
     TOUR_SYSTEMS,
     TOUR_TIME_BUDGET,
@@ -67,6 +81,8 @@ from .ships import ShipContext, ShipStore, ship_profile
 from .state import AppPaths, ModelStore, refit
 from .stats import Confirmation, StatsStore, observation_key
 from .tabs_route import RouteTab
+from .tabs_neutron import NeutronTab
+from .tabs_placeholder import ModePlaceholder
 from .tabs_settings import SettingsTab
 from .tabs_stats import StatsTab
 from .tabs_training import TrainingTab
@@ -214,10 +230,14 @@ class StratumApp:
         self._service_checking = False
         self._service_worker: threading.Thread | None = None
         self.manual_ship: str | None = None
-        self.current_page = "route"
+        self.current_page = mode_spec(self.settings.mode).page
+        self.neutron_route: NeutronRoute | None = None
         self._pages: dict[str, Any] = {}
         self._page_titles = {
             "route": "Маршрут",
+            "neutron": "Нейтронный маршрут",
+            "terraform": "Терраформируемые",
+            "colonization": "Колонизация",
             "stats": "Статистика",
             "training": "Обучение",
             "settings": "Настройки",
@@ -372,6 +392,13 @@ class StratumApp:
             rule_pack=self.rule_pack,
             rule_pack_error=self._rule_pack_error,
         )
+        self.neutron_tab = NeutronTab(
+            self.page_host,
+            on_calculate=self._on_neutron_calculate,
+            on_cancel=self._on_cancel,
+            on_suggest=self._suggest_systems,
+            theme=self.theme,
+        )
         self.stats_tab = StatsTab(
             self.page_host,
             on_refresh=self._refresh_stats,
@@ -393,7 +420,20 @@ class StratumApp:
             on_browse_journal=self._on_browse_journal,
             on_find_journal=self._on_find_journal,
             on_check_journal=self._on_check_journal,
+            on_mode_changed=self._on_mode_changed,
             data_directory=str(self.paths.directory),
+            theme=self.theme,
+        )
+        self.terraform_tab = ModePlaceholder(
+            self.page_host,
+            spec=mode_spec("terraform"),
+            on_open_settings=lambda: self.show_page("settings"),
+            theme=self.theme,
+        )
+        self.colonization_tab = ModePlaceholder(
+            self.page_host,
+            spec=mode_spec("colonization"),
+            on_open_settings=lambda: self.show_page("settings"),
             theme=self.theme,
         )
         self.training_tab = TrainingTab(
@@ -405,6 +445,9 @@ class StratumApp:
         )
         self._pages = {
             "route": self.route_tab,
+            "neutron": self.neutron_tab,
+            "terraform": self.terraform_tab,
+            "colonization": self.colonization_tab,
             "stats": self.stats_tab,
             "settings": self.settings_tab,
             "training": self.training_tab,
@@ -428,6 +471,9 @@ class StratumApp:
             heading="Система",
             items=(
                 ("Маршрут", lambda: self.show_page("route")),
+                ("Нейтронный маршрут", lambda: self.show_page("neutron")),
+                ("Терраформируемые", lambda: self.show_page("terraform")),
+                ("Колонизация", lambda: self.show_page("colonization")),
                 ("Статистика", lambda: self.show_page("stats")),
                 ("Обучение", lambda: self.show_page("training")),
                 ("Настройки", lambda: self.show_page("settings")),
@@ -444,15 +490,27 @@ class StratumApp:
         self.route_tab.start_var.set(self.settings.start_system)
         self.route_tab.end_var.set(self.settings.end_system)
         self.route_tab.set_jump_range(self.settings.jump_range)
+        self.neutron_tab.apply(self.settings)
 
     def _rebuild_ui(self) -> None:
         """Recreate the window contents after a theme switch."""
         typed = self.route_tab.found_texts()
+        previous_page = self.current_page
+        neutron_values = (
+            self.neutron_tab.start_system(),
+            self.neutron_tab.end_system(),
+            self.neutron_tab.jump_var.get(),
+            self.neutron_tab.use_neutron(),
+        )
         self.services_window = None
         for child in self.root.winfo_children():
             child.destroy()
         self._build()
         self._restore_form()
+        self.neutron_tab.start_var.set(neutron_values[0])
+        self.neutron_tab.end_var.set(neutron_values[1])
+        self.neutron_tab.jump_var.set(neutron_values[2])
+        self.neutron_tab.neutron_var.set(neutron_values[3])
         self._update_service_views()
         if typed:
             self.route_tab.restore_found_texts(typed)
@@ -460,9 +518,9 @@ class StratumApp:
             self.route_tab.show_results(
                 self.plan, self.results, self.picks, note=self._last_note
             )
-            self.show_page("route")
-        else:
-            self.show_page(self.current_page)
+        if self.neutron_route is not None:
+            self.neutron_tab.show_route(self.neutron_route)
+        self.show_page(previous_page)
         self._refresh_report()
         self._refresh_stats()
         self._refresh_journal(force=True, reapply=True)
@@ -700,6 +758,11 @@ class StratumApp:
             raise ValueError("Дистанция прыжка должна быть числом") from None
         settings.start_system = self.route_tab.start_system()
         settings.end_system = self.route_tab.end_system()
+        if self.current_page == "neutron":
+            settings.neutron_start_system = self.neutron_tab.start_system()
+            settings.neutron_end_system = self.neutron_tab.end_system()
+            settings.neutron_jump_range = self.neutron_tab.jump_range()
+            settings.neutron_use_neutron = self.neutron_tab.use_neutron()
         return settings
 
     def _on_save_settings(self) -> None:
@@ -723,6 +786,19 @@ class StratumApp:
         # A newly chosen journal folder has to take effect now, not on the
         # next three-second tick.
         self._refresh_journal(force=True)
+
+    def _on_mode_changed(self, mode: str) -> None:
+        """Save the chosen mode at once and open the page it belongs to."""
+        spec = mode_spec(mode)
+        self.settings.mode = spec.key
+        self.settings_tab.mode_var.set(spec.key)
+        self.show_page(spec.page)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError as exc:
+            self.settings_tab.set_status(f"Режим не сохранён: {exc}")
+            return
+        self.settings_tab.set_status(f"Режим: {spec.title}")
 
     def _on_theme_changed(self, name: str) -> None:
         theme = get_theme(name)
@@ -1571,6 +1647,160 @@ class StratumApp:
         )
         self._worker.start()
 
+    # ------------------------------------------------------------------ #
+    # Neutron route
+    # ------------------------------------------------------------------ #
+
+    def _on_neutron_calculate(self) -> None:
+        if self._busy:
+            return
+        try:
+            settings = self._collect_settings()
+        except ValueError as exc:
+            messagebox.showerror("Нейтронный маршрут", str(exc))
+            return
+        if settings.source != "api":
+            messagebox.showerror(
+                "Нейтронный маршрут",
+                "Нейтронный маршрут строится только через Spansh API; "
+                "локальная база для него не подходит.",
+            )
+            return
+
+        start = self.neutron_tab.start_system()
+        end = self.neutron_tab.end_system()
+        if not start:
+            messagebox.showwarning(
+                "Нейтронный маршрут", "Укажите начальную систему"
+            )
+            return
+        if not end:
+            messagebox.showwarning("Нейтронный маршрут", "Укажите цель")
+            return
+        if start.casefold() == end.casefold():
+            messagebox.showerror(
+                "Нейтронный маршрут",
+                "Начальная система и цель совпадают: маршрута нет.",
+            )
+            return
+        try:
+            range_ly = self.neutron_tab.jump_range()
+        except ValueError as exc:
+            messagebox.showerror("Нейтронный маршрут", str(exc))
+            return
+        if not 1.0 <= range_ly <= 200.0:
+            messagebox.showerror(
+                "Нейтронный маршрут",
+                "Дистанция прыжка должна быть от 1 до 200 св. лет",
+            )
+            return
+
+        settings.neutron_start_system = start
+        settings.neutron_end_system = end
+        settings.neutron_jump_range = range_ly
+        settings.neutron_use_neutron = self.neutron_tab.use_neutron()
+        settings.neutron_objective = "min_jumps"
+        self.settings = settings
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror(
+                "Нейтронный маршрут", f"Не удалось сохранить: {exc}"
+            )
+            return
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self._run_started = time.monotonic()
+        self._elapsed_shown = -1
+        self.neutron_route = None
+        self.neutron_tab.clear_route("Идёт расчёт...")
+        self.neutron_tab.set_progress(None, "Соединение со Spansh…")
+
+        self._worker = threading.Thread(
+            target=self._neutron_worker,
+            args=(
+                settings,
+                start,
+                end,
+                range_ly,
+                self.neutron_tab.use_neutron(),
+            ),
+            daemon=True,
+        )
+        self._worker.start()
+
+    def _neutron_worker(
+        self,
+        settings: Settings,
+        start_name: str,
+        end_name: str,
+        range_ly: float,
+        use_neutron: bool,
+    ) -> None:
+        """Resolve both endpoints, then plot through the neutron plotter."""
+        galaxy: Galaxy | None = None
+        try:
+            galaxy = open_galaxy(
+                database=None,
+                cache_directory=self.paths.cache,
+                base_url=settings.base_url,
+            )
+            if not isinstance(galaxy, ApiGalaxy):
+                raise GalaxyError(
+                    "Нейтронный маршрут строится только через Spansh API; "
+                    "локальная база для него не подходит."
+                )
+            start = galaxy.find_system(start_name)
+            if start is None:
+                raise NeutronRouteError(
+                    f"Система «{start_name}» не найдена"
+                )
+            end = galaxy.find_system(end_name)
+            if end is None:
+                raise NeutronRouteError(f"Система «{end_name}» не найдена")
+            if start.id64 == end.id64:
+                raise NeutronRouteError(
+                    "Начальная система и цель совпадают: маршрута нет."
+                )
+
+            ship = profile_for_range(range_ly)
+            options = RouteOptions(
+                use_neutron=use_neutron,
+                objective="min_jumps",
+                range_ly=range_ly,
+            )
+            self._post(
+                "neutron_progress",
+                (None, "Spansh строит нейтронный маршрут…"),
+            )
+            payload = galaxy.generic_route(
+                start.id64,
+                end.id64,
+                ship,
+                options,
+                cancel=self._cancel,
+                timeout=600.0,
+            )
+            if payload is None:
+                if self._cancel.is_set():
+                    self._post("neutron_cancelled", None)
+                    return
+                raise GalaxyError("Spansh не вернул маршрут")
+            route = route_from_payload(payload, end.id64)
+            self._post("neutron_results", route)
+        except (GalaxyError, NeutronRouteError, ValueError, OSError) as exc:
+            self._post("neutron_error", str(exc))
+        except Exception as exc:  # pragma: no cover - defensive
+            self._post(
+                "neutron_error",
+                f"Неожиданная ошибка: {type(exc).__name__}: {exc}",
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+            self._post("neutron_finished", None)
+
     def _build_plan(
         self,
         galaxy: Galaxy,
@@ -1824,6 +2054,7 @@ class StratumApp:
             self._cancel.set()
             self.route_tab.set_status("Останавливаюсь...")
             self.settings_tab.set_status("Останавливаюсь...")
+            self.neutron_tab.set_status("Останавливаюсь...")
 
     # ------------------------------------------------------------------ #
     # Learning
@@ -2155,6 +2386,26 @@ class StratumApp:
                     self.route_tab.set_status(str(payload))
             elif kind == "services":
                 self._apply_service_statuses(payload)
+            elif kind == "neutron_progress":
+                fraction, message = payload
+                self.neutron_tab.set_progress(fraction, str(message))
+            elif kind == "neutron_results":
+                self._set_busy(False)
+                self.neutron_route = payload
+                self.neutron_tab.show_route(payload)
+                self.show_page("neutron")
+                self.settings_tab.set_status("Маршрут рассчитан")
+            elif kind == "neutron_error":
+                self._set_busy(False)
+                self.neutron_route = None
+                self.neutron_tab.clear_route("Ошибка — маршрут не построен")
+                messagebox.showerror("Нейтронный маршрут", str(payload))
+            elif kind == "neutron_cancelled":
+                self._set_busy(False)
+                self.neutron_route = None
+                self.neutron_tab.clear_route("Расчёт отменён")
+            elif kind == "neutron_finished":
+                self._set_busy(False)
             elif kind == "journal":
                 result, reapply, force = payload
                 self._apply_journal_result(
@@ -2214,7 +2465,10 @@ class StratumApp:
         if half == self._elapsed_shown:
             return
         self._elapsed_shown = half
-        self.route_tab.set_progress_elapsed(half / 2)
+        if self.current_page == "neutron":
+            self.neutron_tab.set_progress_elapsed(half / 2)
+        else:
+            self.route_tab.set_progress_elapsed(half / 2)
 
     def _show_results(
         self,
@@ -2271,11 +2525,25 @@ class StratumApp:
         if not busy:
             self._run_started = None
         self.route_tab.set_busy(busy)
+        self.neutron_tab.set_busy(busy)
         self.settings_tab.set_busy(busy, downloading=downloading)
 
     def _on_close(self) -> None:
         try:
             self.settings = self._collect_settings()
+            try:
+                self.settings.neutron_start_system = (
+                    self.neutron_tab.start_system()
+                )
+                self.settings.neutron_end_system = self.neutron_tab.end_system()
+                self.settings.neutron_jump_range = self.neutron_tab.jump_range()
+                self.settings.neutron_use_neutron = (
+                    self.neutron_tab.use_neutron()
+                )
+            except ValueError:
+                # Keep the last valid defaults rather than refusing to close
+                # because a field on another page holds half-typed text.
+                pass
             self.settings_store.save(self.settings)
         except Exception:
             pass

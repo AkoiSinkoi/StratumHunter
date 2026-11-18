@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from stratum_desktop import app as app_module
 from stratum_desktop import tabs_stats
 from stratum_desktop.app import (
     JOURNAL_ASYNC_BYTES,
@@ -25,7 +26,7 @@ from stratum_desktop.journal import (
     JournalSnapshot,
     OrganicScan,
 )
-from stratum_desktop.settings import Settings
+from stratum_desktop.settings import Settings, SettingsStore
 from stratum_desktop.ships import ship_profile
 from stratum_desktop.stats import DayStat, StatsSnapshot
 from stratum_desktop.tabs_settings import SettingsTab
@@ -398,11 +399,27 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
         journal_reader=FakeJournalReader(),
     )
 
-    assert set(app._pages) == {"route", "stats", "settings", "training"}
+    assert set(app._pages) == {
+        "route",
+        "neutron",
+        "terraform",
+        "colonization",
+        "stats",
+        "settings",
+        "training",
+    }
     assert not hasattr(app, "notebook")
     assert app.current_page == "route"
 
-    for name in ("stats", "settings", "training", "route"):
+    for name in (
+        "stats",
+        "settings",
+        "training",
+        "terraform",
+        "colonization",
+        "neutron",
+        "route",
+    ):
         app.show_page(name)
         assert app.current_page == name
 
@@ -410,6 +427,9 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
     assert menu.heading == "Система"
     assert menu.labels == (
         "Маршрут",
+        "Нейтронный маршрут",
+        "Терраформируемые",
+        "Колонизация",
         "Статистика",
         "Обучение",
         "Настройки",
@@ -420,6 +440,143 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
     # The ship card lives on the route page: one screen, no separate window.
     assert app.route_tab.ship_panel.ship_var.get() == "Неизвестный корабль"
     assert app.route_tab.ship_panel.winfo_manager() != ""
+
+
+def test_choosing_a_mode_saves_it_and_opens_its_page(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+
+    app.settings_tab.mode_var.set("neutron")
+    app.settings_tab._mode_selected()
+
+    assert app.current_page == "neutron"
+    assert app.settings_store.load().mode == "neutron"
+    assert app.neutron_tab.winfo_manager() != ""
+
+    app.settings_tab.mode_var.set("terraform")
+    app.settings_tab._mode_selected()
+
+    assert app.current_page == "terraform"
+    assert app.settings_store.load().mode == "terraform"
+
+
+def test_switching_to_a_placeholder_shows_it_in_the_page_host(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+
+    app.show_page("terraform")
+    assert app.terraform_tab.winfo_manager() != ""
+    assert app.route_tab.winfo_manager() == ""
+
+    app.show_page("colonization")
+    assert app.colonization_tab.winfo_manager() != ""
+    assert app.terraform_tab.winfo_manager() == ""
+
+
+def test_the_neutron_form_values_override_the_settings_defaults(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+    app.show_page("neutron")
+    app.neutron_tab.start_var.set("Sol")
+    app.neutron_tab.end_var.set("Colonia")
+    app.neutron_tab.jump_var.set("62,5")
+    app.neutron_tab.neutron_var.set(False)
+
+    settings = app._collect_settings()
+
+    assert settings.neutron_start_system == "Sol"
+    assert settings.neutron_end_system == "Colonia"
+    assert settings.neutron_jump_range == pytest.approx(62.5)
+    assert settings.neutron_use_neutron is False
+
+    app.show_page("route")
+    app.neutron_tab.jump_var.set("не число")
+
+    # A typo on the neutron screen must not stop a Stratum calculation.
+    assert app._collect_settings().neutron_jump_range == pytest.approx(20.0)
+
+
+def test_busy_disables_the_neutron_calculate_button(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+
+    app._set_busy(True)
+    assert str(app.neutron_tab._calculate_button["state"]) == "disabled"
+
+    app._set_busy(False)
+    assert str(app.neutron_tab._calculate_button["state"]) == "normal"
+
+
+def test_the_saved_mode_chooses_the_startup_page(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    SettingsStore(tmp_path).save(Settings(mode="neutron"))
+
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+
+    assert app.current_page == "neutron"
+    assert app.neutron_tab.winfo_manager() != ""
+
+
+def test_a_neutron_error_does_not_touch_the_stratum_table(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+    cleared: list[str] = []
+    shown: list[str] = []
+    monkeypatch.setattr(
+        app.route_tab,
+        "clear_results",
+        lambda text: cleared.append(text),
+    )
+    monkeypatch.setattr(
+        app_module.messagebox,
+        "showerror",
+        lambda _title, message, **kwargs: shown.append(str(message)),
+    )
+
+    app._busy = True
+    app._queue.put(("neutron_error", "Spansh недоступен"))
+    app._drain_queue()
+
+    assert cleared == []
+    assert shown == ["Spansh недоступен"]
+    assert "Ошибка" in app.neutron_tab.status_var.get()
+    assert app._busy is False
 
 
 def test_the_stream_pill_is_green_and_pulses_faster_while_reading(
