@@ -155,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-3 и L-1 закрыты</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-3, L-1 и L-2 закрыты</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 685/685</span>
+      <span class="chip ok">● pytest 706/706</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -168,15 +168,15 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">685</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">34</div><div class="k">модулей</div></div>
-    <div class="metric"><div class="v">17,8k</div><div class="k">строк кода</div></div>
-    <div class="metric"><div class="v">8,7k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">706</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">35</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">18,5k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">9,1k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
     <div class="metric"><div class="v">3/6</div><div class="k">P1-задач</div></div>
     <div class="metric"><div class="v">3/5</div><div class="k">M-задач</div></div>
-    <div class="metric"><div class="v">2/6</div><div class="k">L-задач</div></div>
+    <div class="metric"><div class="v">3/6</div><div class="k">L-задач</div></div>
   </div>
 
   <div class="grid">
@@ -219,14 +219,16 @@
           </div>
 
           <div class="step now">
-            <div class="t"><b>Этап L — Дообучение</b><span class="tag now">L-2</span></div>
+            <div class="t"><b>Этап L — Дообучение</b><span class="tag now">L-3</span></div>
             <div class="d"><em>L-0</em> дизайн петли готов: это обучение с учителем,
               а не RL. <em>L-1</em> закрыт: журнальные свидетельства
               (<em>SAASignalsFound</em>, <em>FSSBodySignals</em>, визит,
-              снимок плана) уже пишутся в <em>feedback.jsonl</em>. Дальше
-              <em>L-2</em> разметка с покрытием и разбор противоречий →
-              <em>L-3</em> публикация с откатом → <em>L-4</em> интерфейс →
-              <em>L-5</em> активный отбор. Пропуск тела не становится минусом.</div>
+              снимок плана) уже пишутся в <em>feedback.jsonl</em>.
+              <em>L-2</em> закрыт: <em>labeling.py</em> ставит
+              <em>positive/negative/unknown/censored/excluded</em>, хранит
+              покрытие и <em>Surprise</em>; пропуск тела не становится минусом.
+              Дальше <em>L-3</em> обучение, сохранение меток и публикация с
+              откатом → <em>L-4</em> интерфейс → <em>L-5</em> активный отбор.</div>
           </div>
 
           <div class="step later">
@@ -271,7 +273,7 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">8 / 12</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">9 / 13</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
@@ -324,10 +326,15 @@
             <span><span class="txt">L-1: парсер свидетельств и feedback.jsonl</span>
               <span class="meta">визиты, Scan/FSS/SAASignalsFound/ScanOrganic, PlanSnapshot, идемпотентность, только чтение журнала; 685 тестов, mypy, self-test 18/18</span></span>
           </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">L-2: разметка визитов и противоречия</span>
+              <span class="meta">positive/negative/unknown/censored/excluded, покрытие, дедупликация, Surprise; 21 тест, всего 706, mypy, self-test 18/18</span></span>
+          </li>
           <li class="current" aria-current="step">
             <span class="box">✓</span>
-            <span><span class="txt">L-2…L-5: разметка и дообучение</span>
-              <span class="meta">покрытие и unknown/censored, Surprise, обучение с публикацией и откатом, интерфейс, активный отбор</span></span>
+            <span><span class="txt">L-3: обучение и публикация</span>
+              <span class="meta">веса систем, time holdout, Brier/ECE/AUC, сохранение меток, версии и откат</span></span>
           </li>
           <li>
             <span class="box">✓</span>
@@ -377,8 +384,9 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3 и L-1 уже в коде;
-              пересобрать перед сессией на другой машине или перед релизом.</span></span></div>
+            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3, L-1 и L-2 уже
+              в коде; пересобрать перед сессией на другой машине или перед
+              релизом.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
               landable HMC; для Terraform нужен профиль всех тел с
@@ -390,9 +398,10 @@
             <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
               Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>Петля дообучения без разметки</b> <span>— L-1 и
-              <em>feedback.jsonl</em> готовы; правил <em>positive/negative/
-              unknown/censored</em> и разбора противоречий ещё нет.</span></span></div>
+            <span><b>Метки для L-3 ещё редкие</b> <span>— L-1 и L-2 готовы,
+              но широких негативов и противоречий пока мало; нужен живой тур.
+              Метки L-2 считаются в памяти и ещё не пишутся в
+              <em>feedback.jsonl</em>.</span></span></div>
         </div>
       </div>
     </div>
@@ -401,7 +410,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · L-1 закрыт, L-2 текущий · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · L-1 и L-2 закрыты, L-3 текущий · локальная страница, без сети</span>
   </footer>
 </div>
 
