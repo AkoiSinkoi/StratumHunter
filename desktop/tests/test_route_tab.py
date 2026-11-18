@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from stratum_desktop import tabs_route
+from stratum_desktop.active import ActiveBody, VerificationStop
 from stratum_desktop.arrival import ArrivalSummary
 from stratum_desktop.galaxy import Body, SystemRef
 from stratum_desktop.planner import (
@@ -961,3 +962,68 @@ def test_reviewing_an_arrival_calls_the_callback_without_a_modal(
         assert tab.arrival is summary
     finally:
         tab.destroy()
+
+
+def _verification_stop() -> VerificationStop:
+    body = Body(
+        id64=777,
+        system_id64=42,
+        name="A 7",
+        atmosphere="Thin Carbon dioxide",
+        gravity=0.52,
+        temperature=220.0,
+        pressure=0.09,
+    )
+    active = ActiveBody(
+        body=body,
+        probability=0.52,
+        prior=0.52,
+        entropy=1.0,
+        divergence=0.0,
+        score=0.75,
+        reasons=("вероятность у порога",),
+    )
+    return VerificationStop(
+        system=system(42, "Spare 42", 33.0),
+        bodies=(active,),
+        score=active.score,
+        candidates=SystemCandidates(
+            system=system(42, "Spare 42", 33.0),
+            bodies=[],
+            distance_from_start=33.0,
+            jumps=2,
+        ),
+    )
+
+
+def test_the_verification_tab_lists_the_spare_without_changing_the_route(
+    tab: RouteTab,
+) -> None:
+    stop = _verification_stop()
+
+    tab.set_verification(stop, training_mode=True)
+
+    assert len(tab.verification_table.rows) == 1
+    assert tab.verification_table.rows[0].values["body"] == "A 7"
+    assert "Spare 42" in tab.verification_hint_var.get()
+    assert "не изменён" in tab.verification_hint_var.get()
+    assert tab.systems_table.rows == []
+
+
+def test_the_verification_tab_is_empty_when_training_mode_is_off(
+    tab: RouteTab,
+) -> None:
+    tab.set_verification(_verification_stop(), training_mode=False)
+
+    assert tab.verification_table.rows == []
+    assert "Режим обучения выключен" in tab.verification_hint_var.get()
+
+
+def test_clearing_the_route_clears_the_verification_rows(tab: RouteTab) -> None:
+    tab.set_verification(_verification_stop(), training_mode=True)
+    assert tab.verification_table.rows
+
+    tab.clear_results()
+
+    assert tab.verification_table.rows == []
+    assert "очищен" in tab.verification_hint_var.get()

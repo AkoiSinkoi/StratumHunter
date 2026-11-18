@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Sequence
 
+from .active import VerificationStop
 from .arrival import ArrivalSummary
 from .body_card import BodyCardWindow
 from .labeling import BodyLabel
@@ -57,6 +58,14 @@ PLANET_COLUMNS: tuple[Column, ...] = (
     Column("atmosphere", "Атмосфера", 150, "w"),
     Column("arrival", "До прибытия, ls", 100, "center"),
     Column("jumps", "Прыжков", 70, "center"),
+)
+
+VERIFICATION_COLUMNS: tuple[Column, ...] = (
+    Column("body", "Планета", 210, "w"),
+    Column("probability", "Вероятность", 95, "center"),
+    Column("prior", "Приор", 80, "center"),
+    Column("divergence", "Расхождение", 100, "center"),
+    Column("reasons", "Почему проверить", 430, "w"),
 )
 
 SORT_OPTIONS = {
@@ -127,6 +136,7 @@ class RouteTab(ttk.Frame):
         self._found_text: dict[int, str] = {}
         self._render_variables: list[dict[str, tk.StringVar]] = []
         self._plan: RoutePlan | None = None
+        self._verification: VerificationStop | None = None
         #: Journal-confirmed finds per system id64: ``(count, body names)``.
         self._confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
 
@@ -141,6 +151,9 @@ class RouteTab(ttk.Frame):
         self.journal_var = tk.StringVar(value="Журнал: —")
         self.arrival_title_var = tk.StringVar(value="")
         self.arrival_detail_var = tk.StringVar(value="")
+        self.verification_hint_var = tk.StringVar(
+            value="Режим обучения выключен."
+        )
 
         self._build()
         add_backdrop(self, self.theme or get_theme(None))
@@ -395,6 +408,29 @@ class RouteTab(ttk.Frame):
         self.planets_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(planets_frame, text="Топ-10 планет")
 
+        verification_frame = ttk.Frame(
+            notebook, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
+        verification_frame.columnconfigure(0, weight=1)
+        verification_frame.rowconfigure(1, weight=1)
+        ttk.Label(
+            verification_frame,
+            textvariable=self.verification_hint_var,
+            style="CardHint.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.verification_table = ScrollTable(
+            verification_frame,
+            VERIFICATION_COLUMNS,
+            height=320,
+            theme=self.theme,
+        )
+        self.verification_table.grid(
+            row=1, column=0, sticky="nsew", pady=(4, 0)
+        )
+        notebook.add(verification_frame, text="Проверочная остановка")
+
         # The export controls belong to the results: they act on the table
         # right above them, so they sit inside that card instead of a strip
         # of their own underneath it.
@@ -485,6 +521,58 @@ class RouteTab(ttk.Frame):
         self.arrival_title_var.set("")
         self.arrival_detail_var.set("")
         self.arrival_card.grid_remove()
+
+    def set_verification(
+        self, stop: VerificationStop | None, *, training_mode: bool
+    ) -> None:
+        """Show the L-5 extra system without touching the main route tables."""
+        self._verification = stop if training_mode else None
+        if not training_mode:
+            self.verification_hint_var.set(
+                "Режим обучения выключен. Включите его на странице "
+                "«Обучение», чтобы получать проверочные остановки."
+            )
+        elif stop is None:
+            self.verification_hint_var.set(
+                "Проверочная остановка не выбрана: вне основного маршрута нет "
+                "системы с достаточно сильным сигналом."
+            )
+        else:
+            self.verification_hint_var.set(
+                f"{stop.system.name}: {len(stop.bodies)} тел(а) вне основного "
+                "маршрута. Основной маршрут не изменён; это дополнительная "
+                "проверка для обучения."
+            )
+        self._render_verification()
+
+    def clear_verification(self, note: str = "Расчёт не выполнялся.") -> None:
+        self._verification = None
+        self.verification_hint_var.set(note)
+        self._render_verification()
+
+    def _render_verification(self) -> None:
+        stop = self._verification
+        rows: list[RowSpec] = []
+        if stop is not None:
+            for item in stop.bodies:
+                rows.append(
+                    RowSpec(
+                        values={
+                            "body": item.body_name,
+                            "probability": f"{item.probability:.0%}",
+                            "prior": f"{item.prior:.0%}",
+                            "divergence": (
+                                f"{item.divergence:.0%}"
+                                if item.divergence >= 0.001
+                                else "—"
+                            ),
+                            "reasons": " · ".join(item.reasons)
+                            or "нет отдельного сигнала",
+                        },
+                        highlight=item.near_threshold,
+                    )
+                )
+        self.verification_table.render(rows)
 
     @property
     def arrival(self) -> ArrivalSummary | None:
@@ -767,6 +855,7 @@ class RouteTab(ttk.Frame):
         self._render_planets()
         self.summary_var.set("")
         self._learn_button.configure(state="disabled")
+        self.clear_verification("Маршрут очищен.")
         self.progress_var.set("")
         self._progress_box.configure(values=[], state="disabled")
         self._next_button.configure(state="disabled")
@@ -1054,4 +1143,4 @@ def _parse_count(text: str) -> int | None:
     return int(value)
 
 
-__all__ = ["RouteTab", "SORT_OPTIONS"]
+__all__ = ["RouteTab", "SORT_OPTIONS", "VERIFICATION_COLUMNS"]

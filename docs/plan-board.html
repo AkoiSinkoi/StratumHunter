@@ -155,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-5, L-1…L-4 закрыты</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-5, L-1…L-5 закрыты</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 741/741</span>
+      <span class="chip ok">● pytest 873/873</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -168,15 +168,15 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">741</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">37</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">873</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">45</div><div class="k">модулей</div></div>
     <div class="metric"><div class="v">19k</div><div class="k">строк кода</div></div>
     <div class="metric"><div class="v">9,6k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
     <div class="metric"><div class="v">3/6</div><div class="k">P1-задач</div></div>
-    <div class="metric"><div class="v">3/5</div><div class="k">M-задач</div></div>
-    <div class="metric"><div class="v">4/6</div><div class="k">L-задач</div></div>
+    <div class="metric"><div class="v">5/5</div><div class="k">M-задач</div></div>
+    <div class="metric"><div class="v">6/6</div><div class="k">L-задач</div></div>
   </div>
 
   <div class="grid">
@@ -218,7 +218,7 @@
           </div>
 
           <div class="step done">
-            <div class="t"><b>Этап L — Дообучение</b><span class="tag done">L-0…L-4 закрыты</span></div>
+            <div class="t"><b>Этап L — Дообучение</b><span class="tag done">L-0…L-5 закрыты</span></div>
             <div class="d"><em>L-0</em> дизайн петли готов: это обучение с учителем,
               а не RL. <em>L-1</em> закрыт: журнальные свидетельства
               (<em>SAASignalsFound</em>, <em>FSSBodySignals</em>, визит,
@@ -231,20 +231,23 @@
               публикацию, версии и откат ведутся в <em>state.py</em>.
               <em>L-4</em> закрыт: карточка прибытия без модального окна,
               статус тела, вкладки «Дообучение»/«Противоречия», публикация
-              только после «Применить». Дальше <em>L-5</em> активный отбор.</div>
+              только после «Применить». <em>L-5</em> закрыт: режим обучения
+              ищет одну лишнюю систему, проверочная остановка живёт отдельно
+              от маршрута и не ослабляет <em>min_jumps</em>; отчёт о смещении
+              описательный, IPS-веса в обучение пока не идут.</div>
           </div>
 
           <div class="step now">
             <div class="t"><b>Живой тур и метки</b><span class="tag now">текущий</span></div>
             <div class="d">Тур дальше 3000 св. лет на реальном журнале, без ручных
-              костылей. Сессия даёт широкие негативы и противоречия для L-5:
-              без них порог публикации честно отказывает. Нужна игровая
+              костылей. Сессия даёт широкие негативы и противоречия, без
+              которых порог публикации честно отказывает. Нужна игровая
               сессия за пределами пузыря.</div>
           </div>
 
           <div class="step later">
             <div class="t"><b>Пересборка EXE</b><span class="tag blk">отложено</span></div>
-            <div class="d">P1-1…P1-3, M-1…M-5 и L-1…L-4 уже в коде, но EXE
+            <div class="d">P1-1…P1-3, M-1…M-5 и L-1…L-5 уже в коде, но EXE
               пока отстаёт: пересобрать перед игровой сессией на другой
               машине или перед релизом.</div>
           </div>
@@ -352,6 +355,11 @@
             <span><span class="txt">L-4: карточка прибытия и разбор противоречий</span>
               <span class="meta">arrival.py выбирает план только до arrived_at, карточка внутри Card без модального окна, статус тела, вкладки «Дообучение»/«Противоречия», surprise-reviews.jsonl append-only, публикация только после «Применить»; 17 тестов, всего 741</span></span>
           </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">L-5: активный отбор и отчёт о смещении</span>
+              <span class="meta">режим обучения ищет max_systems + 1, проверочная остановка в RoutePlan.verification не входит в systems/hops/total_jumps; сигналы неуверенности, энтропии, расхождения и покрытия; propensity и IPS-вес только в описательном отчёте; 17 тестов, всего 873</span></span>
+          </li>
           <li class="current" aria-current="step">
             <span class="box">○</span>
             <span><span class="txt">Живой тур дальше 3000 св. лет</span>
@@ -401,7 +409,7 @@
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
             <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3, M-1…M-5 и
-              L-1…L-4 уже в коде; пересобрать перед сессией на другой машине
+              L-1…L-5 уже в коде; пересобрать перед сессией на другой машине
               или перед релизом.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
@@ -415,7 +423,7 @@
             <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
               Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>Метки для обучения ещё редкие</b> <span>— L-1…L-4 готовы,
+            <span><b>Метки для обучения ещё редкие</b> <span>— L-1…L-5 готовы,
               метки пишутся в <em>feedback.jsonl</em>, но широких негативов и
               противоречий пока мало; без живого тура порог публикации чаще
               отказывает, чем публикует новую версию.</span></span></div>
@@ -427,7 +435,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · L-1…L-4 закрыты, текущий шаг — живой тур · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · L-1…L-5 закрыты, текущий шаг — живой тур · локальная страница, без сети</span>
   </footer>
 </div>
 

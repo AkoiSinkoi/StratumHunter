@@ -64,6 +64,9 @@ class Settings:
     #: Off by default: the three extended branches are rare and would otherwise
     #: dominate the ten-stop tour with low-value bodies.
     extended_atmospheres: bool = False
+    #: L-5: offer one clearly marked verification stop outside the route.  Off
+    #: by default; the training tab owns the switch.
+    training_mode: bool = False
     base_url: str = "https://spansh.co.uk/api"
     start_system: str = ""
     end_system: str = ""
@@ -237,6 +240,7 @@ class Settings:
             min_probability=number("min_probability", minimum=0.0, maximum=1.0),
             max_systems=max_systems_value,
             extended_atmospheres=boolean("extended_atmospheres"),
+            training_mode=boolean("training_mode"),
             base_url=text("base_url").strip() or defaults.base_url,
             start_system=text("start_system"),
             end_system=text("end_system"),

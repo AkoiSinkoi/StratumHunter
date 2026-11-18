@@ -25,8 +25,10 @@ from .connectivity import (
     check_services,
     default_statuses,
 )
+from .active import labelled_system_ids
 from .downloader import DownloadCancelled, DownloadError, download
 from .arrival import ArrivalSummary, build_arrival_summary
+from .bias import build_propensity_report
 from .feedback import FeedbackError, FeedbackHistory, FeedbackStore
 from .labeling import (
     BodyLabel,
@@ -528,6 +530,8 @@ class StratumApp:
             on_open_observations=self._on_open_observations,
             on_apply=self._on_apply_model,
             on_resolve=self._on_resolve_review,
+            on_training_mode=self._on_training_mode,
+            training_mode=self.settings.training_mode,
             theme=self.theme,
         )
         self._pages = {
@@ -2410,6 +2414,10 @@ class StratumApp:
             extended_atmospheres=settings.extended_atmospheres,
             footfalled=snapshot.footfalled_keys if snapshot is not None else (),
             analysed=snapshot.analysed_keys if snapshot is not None else (),
+            training_mode=settings.training_mode,
+            labelled_systems=labelled_system_ids(
+                self.label_report or LabelReport()
+            ),
             ask_more=self._ask_more_time,
             progress=self._progress,
             cancel=self._cancel,
@@ -2861,6 +2869,15 @@ class StratumApp:
             return
         try:
             snapshots = snapshot_plans(plan, results, self.scorer)
+            if plan.verification is not None:
+                snapshots.extend(
+                    snapshot_plans(
+                        plan,
+                        [plan.verification.candidates],
+                        self.scorer,
+                        created_at=snapshots[0].created_at if snapshots else "",
+                    )
+                )
             if snapshots:
                 self.feedback_store.merge(plans=snapshots)
             self._feedback_error = ""
@@ -2970,6 +2987,35 @@ class StratumApp:
     def _self_labelled(self, observations: list[SystemObservation]) -> int:
         return sum(1 for item in observations if item.scorer_kind == "learned")
 
+    def _on_training_mode(self, enabled: bool) -> None:
+        """Persist the L-5 switch and keep the verification card in sync.
+
+        Turning training mode on does not fabricate a stop for the plan that is
+        already on screen: that plan was calculated under the old setting.  The
+        card says so, and the next calculation fills it.
+        """
+        enabled = bool(enabled)
+        self.settings.training_mode = enabled
+        self.training_tab.set_training_mode(enabled)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError as exc:
+            self.route_tab.set_status(
+                f"Режим обучения не сохранён в настройках: {exc}"
+            )
+        else:
+            self.route_tab.set_status(
+                "Режим обучения включён; проверочная остановка появится "
+                "в следующем расчёте."
+                if enabled
+                else "Режим обучения выключен; проверочные остановки не "
+                "предлагаются."
+            )
+        self.route_tab.set_verification(
+            self.plan.verification if self.plan is not None else None,
+            training_mode=enabled,
+        )
+
     def _refresh_report(self) -> None:
         rows, dataset, labels = self._learning_dataset()
         extra = [
@@ -3037,6 +3083,22 @@ class StratumApp:
             ]
         )
         self.training_tab.set_report(report(self.scorer, extra="\n".join(extra)))
+        try:
+            bias = build_propensity_report(self._feedback_history)
+        except (OSError, ValueError) as exc:
+            self.training_tab.set_bias(
+                f"Отчёт о смещении не построен: {exc}",
+                summary="Смещение выборки недоступно",
+            )
+        else:
+            self.training_tab.set_bias(
+                bias.text(),
+                summary=(
+                    f"Смещение выборки: размечено {bias.labelled} из "
+                    f"{bias.offered} предложенных тел; "
+                    f"IPS — описательно, в обучение не идёт."
+                ),
+            )
 
         resolutions = {
             surprise.key: self.reviews.resolution_for(
@@ -3365,7 +3427,15 @@ class StratumApp:
             item in note for item in plan.notes
         ):
             status += " " + " ".join(plan.notes[:2])
+        if plan.verification is not None:
+            status += (
+                f" Проверочная остановка: {plan.verification.system.name} — "
+                "вне основного маршрута."
+            )
         self._last_note = status
+        self.route_tab.set_verification(
+            plan.verification, training_mode=self.settings.training_mode
+        )
         self.route_tab.show_results(plan, results, picks, note=status)
         if self._journal_snapshot is not None:
             # The new route has fresh body lists; attach them to journal finds

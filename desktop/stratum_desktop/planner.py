@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
 
 from . import filter as predicate
+from .active import VerificationStop, choose_verification_stop
 from .galaxy import (
     SEARCH_PAGE_SIZE,
     Body,
@@ -130,6 +131,9 @@ class RoutePlan:
     #: True for a tour of the best systems around the start: ``end`` is the
     #: last stop, and the hops are the stops, not the intermediate FSD jumps.
     tour: bool = False
+    #: L-5 only: an extra system outside the route where the model learns the
+    #: most.  It is not a hop and never changes ``systems`` or ``total_jumps``.
+    verification: VerificationStop | None = field(default=None, repr=False)
 
     @property
     def total_jumps(self) -> int:
@@ -240,6 +244,8 @@ def plan_system_tour(
     max_pages: int = _MAX_SEARCH_PAGES,
     min_sol_distance: float = 0.0,
     extended_atmospheres: bool = False,
+    training_mode: bool = False,
+    labelled_systems: Collection[int] = (),
     footfalled: Collection[tuple[int, str]] = (),
     analysed: Collection[tuple[int, str]] = (),
     time_budget: float = TOUR_TIME_BUDGET,
@@ -332,6 +338,9 @@ def plan_system_tour(
     analysed_bodies = 0
     deadline = clock() + time_budget if time_budget > 0 else math.inf
     timed_out = False
+    #: The route takes ``max_systems``; training mode searches one extra for
+    #: the verification stop, which is never allowed into the route itself.
+    wanted = max_systems + 1 if training_mode else max_systems
     #: How many rings the walk may still open.  Granting another minute also
     #: grants another stretch of ground: without it the extra time would have
     #: nothing left to read.
@@ -346,10 +355,10 @@ def plan_system_tour(
             # caller is asked whether the commander wants another minute, and a
             # yes buys one more stretch of rings.  The question is the caller's
             # business -- the planner only knows the numbers.
-            if len(ranked) >= max_systems or ask_more is None:
+            if len(ranked) >= wanted or ask_more is None:
                 timed_out = True
                 break
-            if not ask_more(len(ranked), max_systems):
+            if not ask_more(len(ranked), wanted):
                 timed_out = True
                 break
             deadline = clock() + time_budget
@@ -416,7 +425,7 @@ def plan_system_tour(
             )
             if item.system.id64 != start.id64
         ]
-        if len(ranked) >= max_systems:
+        if len(ranked) >= wanted:
             break
         if not found.complete:
             notes.append(
@@ -454,7 +463,7 @@ def plan_system_tour(
     if timed_out:
         notes.append(
             f"Поиск остановлен по лимиту времени ({time_budget:.0f} с): "
-            f"найдено систем {len(ranked)} из {max_systems}"
+            f"найдено систем {len(ranked)} из {wanted}"
         )
     if not ranked:
         if doubtful and min_sol_distance > 0:
@@ -469,6 +478,25 @@ def plan_system_tour(
             "с подходящими планетами. Увеличьте дистанцию прыжка."
         )
     chosen = ranked[:max_systems]
+    # L-5: look at the ranked tail, never at the chosen stops.  The chosen
+    # stops are still the first ``max_systems`` of the same ranking; the extra
+    # stop is stored beside the plan and does not enter ``systems``, ``hops``
+    # or ``total_jumps``.
+    verification = (
+        choose_verification_stop(
+            ranked[max_systems:],
+            scorer,
+            exclude_ids={item.system.id64 for item in chosen},
+            labelled_systems=labelled_systems,
+        )
+        if training_mode
+        else None
+    )
+    if verification is not None:
+        notes.append(
+            f"Проверочная остановка: {verification.system.name} — вне "
+            "основного маршрута"
+        )
     if len(chosen) < max_systems:
         notes.append(
             f"Найдено {len(chosen)} систем из {max_systems} за {rings} "
@@ -511,6 +539,7 @@ def plan_system_tour(
         total_ly=total_ly,
         notes=notes,
         tour=True,
+        verification=verification,
     )
     return plan, ordered, notes
 

@@ -110,3 +110,35 @@ def test_an_empty_review_disables_the_buttons(root: tk.Tk) -> None:
         assert "Противоречий нет" in page.review_hint_var.get()
     finally:
         page.destroy()
+
+
+def test_the_training_switch_reports_its_new_state(root: tk.Tk) -> None:
+    switched: list[bool] = []
+    page = TrainingTab(
+        root,
+        on_refresh=lambda: None,
+        on_reset=lambda: None,
+        on_rollback=lambda: None,
+        on_open_observations=lambda: None,
+        on_training_mode=switched.append,
+        training_mode=False,
+    )
+    try:
+        assert page.training_mode is False
+        page.training_check.invoke()
+        assert page.training_mode is True
+        assert switched == [True]
+        page.set_training_mode(False)
+        assert page.training_mode is False
+    finally:
+        page.destroy()
+
+
+def test_the_bias_tab_shows_the_report_it_is_given(root: tk.Tk) -> None:
+    page = tab(root, [], [])
+    try:
+        page.set_bias("предложено 3\nразмечено 2", summary="Смещение")
+        assert page.bias_summary_var.get() == "Смещение"
+        assert "размечено 2" in page.bias_text.get("1.0", "end")
+    finally:
+        page.destroy()

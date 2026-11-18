@@ -116,3 +116,29 @@ def test_learning_only_stages_a_candidate_and_apply_confirms(
     assert app.scorer.version == 1
     assert app.scorer.dataset_hash == "dataset-hash"
     assert any("опубликована" in str(args[0]) for args in shown)
+
+
+def test_training_mode_is_saved_and_never_invents_a_stop(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=lambda **_kwargs: (),
+        journal_reader=QuietJournalReader(),
+    )
+    app.plan = None
+
+    app._on_training_mode(True)
+
+    assert app.settings.training_mode is True
+    assert app.settings_store.load().training_mode is True
+    assert app.training_tab.training_mode is True
+    assert "включён" in app.route_tab.status_var.get()
+    assert "Режим обучения выключен" not in app.route_tab.verification_hint_var.get()
+
+    app._on_training_mode(False)
+
+    assert app.settings.training_mode is False
+    assert app.settings_store.load().training_mode is False
+    assert "выключен" in app.route_tab.status_var.get()

@@ -72,15 +72,19 @@ class TrainingTab(ttk.Frame):
         on_open_observations: Callable[[], None],
         on_apply: Callable[[], None] | None = None,
         on_resolve: Callable[[Surprise, str], None] | None = None,
+        on_training_mode: Callable[[bool], None] | None = None,
+        training_mode: bool = False,
         theme: Theme | None = None,
     ) -> None:
         super().__init__(master, padding=14)
         self.theme = theme or get_theme(None)
         self._on_apply = on_apply
         self._on_resolve = on_resolve
+        self._on_training_mode = on_training_mode
         self._surprises: tuple[Surprise, ...] = ()
         self._resolutions: dict[tuple[str, int, str], str] = {}
         self._selected: int | None = None
+        self.training_var = tk.BooleanVar(value=training_mode)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -100,6 +104,14 @@ class TrainingTab(ttk.Frame):
         ttk.Button(
             header, text="Файл наблюдений", command=on_open_observations
         ).grid(row=0, column=3, padx=(8, 0))
+        self.training_check = ttk.Checkbutton(
+            header,
+            text="Режим обучения: проверочные остановки",
+            variable=self.training_var,
+            command=self._toggle_training,
+            style="Card.TCheckbutton",
+        )
+        self.training_check.grid(row=0, column=4, sticky="e", padx=(12, 0))
 
         card = Card(
             self,
@@ -127,6 +139,12 @@ class TrainingTab(ttk.Frame):
         )
         self._build_review_page(self._review_page)
         self._tabs.add(self._review_page, text="Противоречия")
+
+        self._bias_page = ttk.Frame(
+            self._tabs, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
+        self._build_bias_page(self._bias_page)
+        self._tabs.add(self._bias_page, text="Смещение")
 
     # ------------------------------------------------------------------ #
     # Construction
@@ -192,6 +210,53 @@ class TrainingTab(ttk.Frame):
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.report_text.configure(yscrollcommand=scrollbar.set)
         self.report_text.configure(state="disabled")
+
+    def _build_bias_page(self, page: ttk.Frame) -> None:
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(2, weight=1)
+        self.bias_summary_var = tk.StringVar(value="Отчёт ещё не построен.")
+        ttk.Label(
+            page,
+            textvariable=self.bias_summary_var,
+            style="CardTitle.TLabel",
+            wraplength=760,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            page,
+            text=(
+                "Отчёт показывает, какие строки модель предложила и какие из "
+                "них получили метку. Это описание смещения; веса обучения "
+                "пока не меняются."
+            ),
+            style="CardHint.TLabel",
+            wraplength=760,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 8))
+
+        text_frame = ttk.Frame(page, style="Card.TFrame")
+        text_frame.grid(row=2, column=0, sticky="nsew")
+        text_frame.columnconfigure(0, weight=1)
+        text_frame.rowconfigure(0, weight=1)
+        self.bias_text = tk.Text(
+            text_frame,
+            height=16,
+            wrap="word",
+            background=self.theme.window_bg,
+            foreground=self.theme.text_fg,
+            insertbackground=self.theme.text_fg,
+            relief="flat",
+            font=("Consolas", 9),
+            padx=8,
+            pady=6,
+        )
+        self.bias_text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            text_frame, orient="vertical", command=self.bias_text.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.bias_text.configure(yscrollcommand=scrollbar.set)
+        self.bias_text.configure(state="disabled")
 
     def _build_review_page(self, page: ttk.Frame) -> None:
         page.columnconfigure(0, weight=1)
@@ -263,6 +328,25 @@ class TrainingTab(ttk.Frame):
         self.report_text.delete("1.0", "end")
         self.report_text.insert("1.0", text)
         self.report_text.configure(state="disabled")
+
+    def set_bias(self, text: str, *, summary: str = "") -> None:
+        """Replace the propensity report without touching the review table."""
+        self.bias_summary_var.set(summary or "Отчёт о смещении")
+        self.bias_text.configure(state="normal")
+        self.bias_text.delete("1.0", "end")
+        self.bias_text.insert("1.0", text)
+        self.bias_text.configure(state="disabled")
+
+    @property
+    def training_mode(self) -> bool:
+        return bool(self.training_var.get())
+
+    def set_training_mode(self, enabled: bool) -> None:
+        self.training_var.set(bool(enabled))
+
+    def _toggle_training(self) -> None:
+        if self._on_training_mode is not None:
+            self._on_training_mode(self.training_mode)
 
     def set_learning(
         self, *, summary: str, detail: str = "", ready: bool = False

@@ -674,6 +674,67 @@ def test_a_planet_missing_from_the_journal_is_kept() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# L-5: a verification stop is not a hop
+# --------------------------------------------------------------------------- #
+
+
+def test_training_mode_adds_a_spare_without_changing_the_route() -> None:
+    systems = [system(index, 0.0, index * 9.0) for index in range(13)]
+    bodies = {
+        item.id64: [
+            body(
+                item.id64 * 10,
+                item.id64,
+                temperature=220.0,
+                gravity=0.52,
+                pressure=0.09,
+            )
+        ]
+        for item in systems
+    }
+    galaxy = SearchGalaxy(systems, bodies)
+    start = galaxy.find_system("S0")
+    assert start is not None
+
+    plain, plain_results, _plain_notes = plan_system_tour(
+        galaxy, start, 10.0, PriorScorer(), max_systems=10
+    )
+    trained, trained_results, notes = plan_system_tour(
+        galaxy,
+        start,
+        10.0,
+        PriorScorer(),
+        max_systems=10,
+        training_mode=True,
+    )
+
+    # The verification system is real, but it is not part of the route.
+    assert plain.verification is None
+    assert trained.verification is not None
+    assert trained.verification.system.id64 not in {
+        item.id64 for item in trained.systems
+    }
+    assert trained.verification.system.id64 not in {
+        item.system.id64 for item in trained_results
+    }
+    assert trained.verification.system.id64 not in {
+        hop.system.id64 for hop in trained.hops
+    }
+    assert any("Проверочная остановка" in note for note in notes)
+
+    # The main route is exactly the one calculated without training mode.
+    assert [item.id64 for item in trained.systems] == [
+        item.id64 for item in plain.systems
+    ]
+    assert len(trained.hops) == len(plain.hops)
+    assert trained.total_jumps == plain.total_jumps
+    assert trained.total_ly == pytest.approx(plain.total_ly)
+    assert [item.system.id64 for item in trained_results] == [
+        item.system.id64 for item in plain_results
+    ]
+
+
+# --------------------------------------------------------------------------- #
 # The time budget: ask for another minute instead of stopping short
 # --------------------------------------------------------------------------- #
 
