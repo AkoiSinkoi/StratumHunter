@@ -103,10 +103,28 @@
   /* todo */
   .todo { list-style: none; margin: 0; padding: 0; }
   .todo li {
+    position: relative;
     display: flex; gap: 11px; align-items: flex-start; padding: 9px 10px;
     border-radius: 10px; border: 1px solid transparent; cursor: pointer;
   }
   .todo li:hover { background: rgba(93, 255, 174, .05); border-color: var(--line); }
+  .todo li.current {
+    background: rgba(255, 200, 97, .055);
+    border-color: rgba(255, 200, 97, .3);
+  }
+  .todo li.current::before {
+    content: ""; position: absolute; left: 3px; top: 50%;
+    width: 4px; height: 20px; transform: translateY(-50%);
+    border-radius: 999px; background: var(--amber);
+    animation: todo-blink 1.15s steps(2, jump-none) infinite;
+  }
+  @keyframes todo-blink {
+    0%, 49% { opacity: 1; box-shadow: 0 0 10px rgba(255, 200, 97, .85); }
+    50%, 100% { opacity: .12; box-shadow: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .todo li.current::before { animation: none; opacity: 1; }
+  }
   .todo .box {
     flex: 0 0 18px; width: 18px; height: 18px; margin-top: 2px; border-radius: 5px;
     border: 2px solid #3a5468; display: grid; place-items: center;
@@ -137,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · голова <b>d181b63</b> · обновлён 2026-11-18</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · M-1 закрыт</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 573/573</span>
+      <span class="chip ok">● pytest 602/602</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -150,14 +168,14 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">573</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">29</div><div class="k">модулей</div></div>
-    <div class="metric"><div class="v">15,3k</div><div class="k">строк кода</div></div>
-    <div class="metric"><div class="v">7,3k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">602</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">30</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">15,5k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">7,5k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
     <div class="metric"><div class="v">2/6</div><div class="k">P1-задач</div></div>
-    <div class="metric"><div class="v">0/5</div><div class="k">M-задач</div></div>
+    <div class="metric"><div class="v">1/5</div><div class="k">M-задач</div></div>
     <div class="metric"><div class="v">1/6</div><div class="k">L-задач</div></div>
   </div>
 
@@ -188,12 +206,12 @@
           </div>
 
           <div class="step now">
-            <div class="t"><b>Этап M — Режимы</b><span class="tag now">фокус</span></div>
-            <div class="d"><em>M-1</em> реестр ModeSpec, режим в настройках,
-              миграция схемы 1→2 → <em>M-2</em> нейтронный экран на
-              <em>/api/generic/route</em> → <em>M-3</em> честные заглушки
-              Terraform/Colonization. Затем <em>M-4</em> Terraform (только
-              Terraformable) и <em>M-5</em> Colonization (15 св. лет,
+            <div class="t"><b>Этап M — Режимы</b><span class="tag now">M-2</span></div>
+            <div class="d"><em>M-1</em> закрыт: реестр <em>ModeSpec</em>, режим в
+              настройках, миграция схемы 1→2. Дальше <em>M-2</em> — нейтронный
+              экран на <em>/api/generic/route</em> → <em>M-3</em> честные
+              заглушки Terraform/Colonization. Затем <em>M-4</em> Terraform
+              (только Terraformable) и <em>M-5</em> Colonization (15 св. лет,
               «Новая ветка» / «Продолжить ветку»).</div>
           </div>
 
@@ -250,7 +268,7 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">3 / 11</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">4 / 11</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
@@ -268,12 +286,12 @@
             <span><span class="txt">ADR-0002 и план первого этапа</span>
               <span class="meta">четыре режима, ModeSpec, RouteOptions, границы; docs/mode-stage1-plan.md</span></span>
           </li>
-          <li>
+          <li class="done">
             <span class="box">✓</span>
             <span><span class="txt">M-1: реестр режимов и настройки</span>
-              <span class="meta">ModeSpec, режим в settings.json, миграция схемы 1→2; тесты</span></span>
+              <span class="meta">ModeSpec, режим в settings.json, миграция схемы 1→2; 602 теста, mypy, self-test 18/18</span></span>
           </li>
-          <li>
+          <li class="current" aria-current="step">
             <span class="box">✓</span>
             <span><span class="txt">M-2: нейтронный экран</span>
               <span class="meta">/api/generic/route, нейтроны вкл/выкл, цель min_jumps, отмена, таблица</span></span>

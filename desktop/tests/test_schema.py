@@ -40,11 +40,39 @@ def test_migrate_stamps_a_legacy_payload_without_mutating_it() -> None:
     original = {"jump_range": 31}
     migrated = migrate(original)
 
-    assert migrated == {
-        "jump_range": 31,
-        "schema_version": CURRENT_SCHEMA_VERSION,
-    }
+    assert migrated["schema_version"] == CURRENT_SCHEMA_VERSION
+    assert migrated["jump_range"] == 31
+    assert migrated["mode"] == "stratum"
+    assert migrated["neutron_jump_range"] == 31
+    assert migrated["neutron_use_neutron"] is True
+    assert migrated["neutron_objective"] == "min_jumps"
+    assert migrated["neutron_use_injections"] is False
+    assert migrated["neutron_start_system"] == ""
+    assert migrated["neutron_end_system"] == ""
     assert "schema_version" not in original
+
+
+def test_migrate_a_version_one_file_to_version_two() -> None:
+    migrated = migrate({"schema_version": 1, "jump_range": 78})
+
+    assert migrated["schema_version"] == 2
+    assert migrated["neutron_jump_range"] == 78
+
+
+def test_migration_does_not_overwrite_fields_already_present() -> None:
+    migrated = migrate(
+        {
+            "schema_version": 1,
+            "jump_range": 78,
+            "mode": "neutron",
+            "neutron_jump_range": 55,
+            "neutron_end_system": "Sol",
+        }
+    )
+
+    assert migrated["mode"] == "neutron"
+    assert migrated["neutron_jump_range"] == 55
+    assert migrated["neutron_end_system"] == "Sol"
 
 
 def test_stamp_puts_the_version_first() -> None:

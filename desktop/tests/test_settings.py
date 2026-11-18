@@ -25,6 +25,11 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.database is None
     assert settings.jump_range == 20.0
     assert settings.theme == "dark"
+    assert settings.mode == "stratum"
+    assert settings.neutron_jump_range == 20.0
+    assert settings.neutron_use_neutron is True
+    assert settings.neutron_objective == "min_jumps"
+    assert settings.neutron_use_injections is False
 
 
 def test_corridor_defaults_to_the_jump_range() -> None:
@@ -184,6 +189,71 @@ def test_store_reads_a_legacy_file_and_restamps_it(tmp_path: Path) -> None:
     store.save(store.load())
     payload = json.loads(store.path.read_text(encoding="utf-8"))
     assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+
+
+def test_store_migrates_a_v1_jump_range_into_the_neutron_range(
+    tmp_path: Path,
+) -> None:
+    store = SettingsStore(tmp_path)
+    store.path.write_text(
+        json.dumps({"schema_version": 1, "jump_range": 78}), encoding="utf-8"
+    )
+
+    settings = store.load()
+
+    assert settings.jump_range == 78.0
+    assert settings.neutron_jump_range == 78.0
+    assert settings.mode == "stratum"
+    assert store.warnings == []
+
+
+def test_store_roundtrips_the_selected_mode(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.save(
+        Settings(
+            mode="neutron",
+            neutron_start_system="Sol",
+            neutron_end_system="Colonia",
+            neutron_jump_range=49.6,
+            neutron_use_neutron=False,
+        )
+    )
+
+    settings = store.load()
+
+    assert settings.mode == "neutron"
+    assert settings.neutron_start_system == "Sol"
+    assert settings.neutron_end_system == "Colonia"
+    assert settings.neutron_jump_range == pytest.approx(49.6)
+    assert settings.neutron_use_neutron is False
+
+
+def test_an_unknown_mode_warns_and_falls_back_to_stratum() -> None:
+    settings, problems = Settings.coerce({"mode": "fastest"})
+
+    assert settings.mode == "stratum"
+    assert any("mode" in problem for problem in problems)
+
+
+def test_a_bad_neutron_range_warns_and_falls_back_to_twenty() -> None:
+    settings, problems = Settings.coerce({"neutron_jump_range": "много"})
+
+    assert settings.neutron_jump_range == 20.0
+    assert any("neutron_jump_range" in problem for problem in problems)
+
+
+def test_a_string_boolean_is_not_silently_coerced() -> None:
+    settings, problems = Settings.coerce({"neutron_use_neutron": "false"})
+
+    assert settings.neutron_use_neutron is True  # the default, not bool("false")
+    assert any("neutron_use_neutron" in problem for problem in problems)
+
+
+def test_an_unsupported_neutron_objective_warns() -> None:
+    settings, problems = Settings.coerce({"neutron_objective": "fastest"})
+
+    assert settings.neutron_objective == "min_jumps"
+    assert any("neutron_objective" in problem for problem in problems)
 
 
 def test_store_refuses_a_newer_schema(tmp_path: Path) -> None:

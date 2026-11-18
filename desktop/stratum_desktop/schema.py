@@ -13,8 +13,10 @@ for all three:
 * migrations are explicit steps keyed by the version they upgrade *from*.
 
 Version ``0`` and version ``1`` have the same layout -- version 1 only adds the
-marker -- so there is no migration function yet.  When a layout changes, add a
-step to ``_MIGRATIONS`` instead of making the readers tolerant of both shapes.
+marker.  Version 2 adds the mode and neutron fields, so ``_MIGRATIONS[1]``
+copies the old Stratum jump range into ``neutron_jump_range``.  When a layout
+changes, add a step to ``_MIGRATIONS`` instead of making the readers tolerant
+of both shapes.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 LEGACY_SCHEMA_VERSION = 0
 
 
@@ -50,9 +52,23 @@ def schema_version(payload: dict[str, Any]) -> int:
     return version
 
 
-#: Upgrades keyed by the version they read.  Empty today: 0 -> 1 only adds the
-#: marker, so the loop in :func:`migrate` simply stamps the current number.
-_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+#: Upgrades keyed by the version they read.  Version 0 has the version-1
+#: layout, so the same step also upgrades files written before versioning.
+def _migrate_v1(payload: dict[str, Any]) -> dict[str, Any]:
+    result = dict(payload)
+    result.setdefault("mode", "stratum")
+    result.setdefault("neutron_start_system", "")
+    result.setdefault("neutron_end_system", "")
+    result.setdefault("neutron_jump_range", payload.get("jump_range", 20.0))
+    result.setdefault("neutron_use_neutron", True)
+    result.setdefault("neutron_objective", "min_jumps")
+    result.setdefault("neutron_use_injections", False)
+    return result
+
+
+_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    1: _migrate_v1,
+}
 
 
 def migrate(payload: dict[str, Any]) -> dict[str, Any]:

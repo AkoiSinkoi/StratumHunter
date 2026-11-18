@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .modes import mode_spec
 from .schema import UnsupportedSchema, migrate, refusal, stamp
 from .theme import THEMES, get_theme
 
@@ -64,6 +65,15 @@ class Settings:
     start_system: str = ""
     end_system: str = ""
     theme: str = "dark"
+    mode: str = "stratum"
+    # Neutron keeps its own values: switching modes must not rewrite the
+    # Stratum fields above, and a mandatory neutron destination must survive.
+    neutron_start_system: str = ""
+    neutron_end_system: str = ""
+    neutron_jump_range: float = 20.0
+    neutron_use_neutron: bool = True
+    neutron_objective: str = "min_jumps"
+    neutron_use_injections: bool = False
 
     @property
     def corridor(self) -> float:
@@ -117,6 +127,25 @@ class Settings:
                 return str(getattr(defaults, key))
             return raw
 
+        def boolean(key: str) -> bool:
+            raw = payload.get(key, getattr(defaults, key))
+            if not isinstance(raw, bool):
+                problems.append(
+                    f"«{key}»: ожидалось true или false, взято {raw!r}"
+                )
+                return bool(getattr(defaults, key))
+            return raw
+
+        def one_of(key: str, allowed: str) -> str:
+            raw = payload.get(key, getattr(defaults, key))
+            if raw != allowed:
+                problems.append(
+                    f"«{key}»: значение {raw!r} недопустимо, взято "
+                    f"{getattr(defaults, key)!r}"
+                )
+                return str(getattr(defaults, key))
+            return allowed
+
         source = payload.get("source", defaults.source)
         if source not in {"api", "database"}:
             problems.append(f"«source»: неизвестный источник {source!r}, взято «api»")
@@ -130,6 +159,10 @@ class Settings:
             theme = get_theme(None).name
         else:
             theme = theme.strip().casefold()
+
+        mode = mode_spec(payload.get("mode", defaults.mode))
+        if mode.problem:
+            problems.append(mode.problem)
 
         max_systems = payload.get("max_systems", defaults.max_systems)
         max_systems_value = _as_int(max_systems)
@@ -152,6 +185,15 @@ class Settings:
             start_system=text("start_system"),
             end_system=text("end_system"),
             theme=str(theme),
+            mode=str(mode.key),
+            neutron_start_system=text("neutron_start_system"),
+            neutron_end_system=text("neutron_end_system"),
+            neutron_jump_range=number(
+                "neutron_jump_range", minimum=1.0, maximum=200.0
+            ),
+            neutron_use_neutron=boolean("neutron_use_neutron"),
+            neutron_objective=one_of("neutron_objective", "min_jumps"),
+            neutron_use_injections=boolean("neutron_use_injections"),
         )
         return settings, problems
 
