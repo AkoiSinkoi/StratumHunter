@@ -19,6 +19,7 @@ from .galaxy import Body, SystemRef
 from .learning import SystemObservation, build_training_rows, load_seed
 from .model import PriorScorer, TrainingRow, extract_features, fit
 from .planner import collect_candidates, plan_route, top_planets
+from .rules import RulePackError, load_rule_pack
 from .theme import contrast_ratio, get_theme
 
 
@@ -196,6 +197,17 @@ def run_selftest(report_path: str | None = None) -> int:
 
         seed = load_seed()
         check("seed data bundled", len(seed) > 0, f"seed={len(seed)}")
+
+        try:
+            pack = load_rule_pack()
+        except RulePackError as exc:
+            check("rule pack bundled", False, str(exc))
+        else:
+            check(
+                "rule pack bundled",
+                len(pack.rules) == 6 and len(pack.default_rules) == 3,
+                f"rules={len(pack.rules)} default={len(pack.default_rules)}",
+            )
 
         root = tk.Tk()
         root.withdraw()

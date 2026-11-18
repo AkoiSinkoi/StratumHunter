@@ -72,7 +72,7 @@ class AtmosphereRule:
         )
 
 
-#: Branch rules for the three atmospheres that cover 97.4% of Tectonicas finds.
+#: Branch rules for the three atmospheres the app gates by default.
 #:
 #: * Ammonia: the SrvSurvey rule gives only ``temp >= 165``; the physical ceiling
 #:   of the branch (176.7 K, 0.376 g, 0.0133 MPa) is used as a safety cap.

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "pack": {
+    "id": "stratum-tectonicas",
+    "version": "2026.11.18",
+    "title": "Stratum Tectonicas — ветки SrvSurvey",
+    "genus": "Stratum",
+    "species": "Stratum Tectonicas",
+    "source": {
+      "name": "SrvSurvey bio criteria (stratum.json)",
+      "url": "https://github.com/nj-travis/SrvSurvey",
+      "reviewed": "2026-11-17",
+      "reference": "docs/srvsurvey-review.md"
+    },
+    "notes": "Ветки и их ограничения взяты из ревью (docs/srvsurvey-review.md, раздел 2). CO2-rich, Oxygen и Water включены в pack, но выключены по умолчанию: это опция P1-3."
+  },
+  "rules": [
+    {
+      "id": "ammonia",
+      "variant": "Stratum Tectonicas — Ammonia",
+      "atmosphere": "Thin Ammonia",
+      "bounds": [
+        {"field": "temperature", "min": 165, "min_inclusive": false, "max": 176.7},
+        {"field": "gravity", "min": 0.05, "max": 0.376},
+        {"field": "pressure", "min": 0, "max": 0.0133, "max_inclusive": false}
+      ],
+      "volcanism": ["None", "Major Rocky Magma", "Major Silicate Vapour Geysers", "Minor Silicate Vapour Geysers"],
+      "composition_any": [[{"gas": "NH3", "min_percent": 100}], [{"gas": "SO2", "min_percent": 0.6}]],
+      "enabled_by_default": true,
+      "hits": 20586,
+      "note": "Правило SrvSurvey: T >= 165. Потолки 176.7 K / 0.376 g / 0.0133 MPa — физический предел ветки."
+    },
+    {
+      "id": "carbon-dioxide",
+      "variant": "Stratum Tectonicas — Carbon dioxide",
+      "atmosphere": "Thin Carbon dioxide",
+      "bounds": [
+        {"field": "temperature", "min": 165, "min_inclusive": false, "max": 430},
+        {"field": "gravity", "min": 0.05, "max": 0.61},
+        {"field": "pressure", "min": 0, "max": 0.10, "max_inclusive": false}
+      ],
+      "volcanism": ["None", "Major Rocky Magma", "Major Silicate Vapour Geysers", "Metallic Magma", "Minor Metallic Magma", "Minor Silicate Vapour Geysers"],
+      "composition_any": [[{"gas": "CO2", "min_percent": 100}], [{"gas": "SO2", "min_percent": 0.6}]],
+      "enabled_by_default": true,
+      "hits": 27811,
+      "note": "Правило SrvSurvey: 165–430 K, g <= 0.61. Верхняя граница давления 0.10 — эвристика приложения до калибровки."
+    },
+    {
+      "id": "sulphur-dioxide",
+      "variant": "Stratum Tectonicas — Sulphur dioxide",
+      "atmosphere": "Thin Sulphur dioxide",
+      "bounds": [
+        {"field": "temperature", "min": 165, "min_inclusive": false, "max": 450},
+        {"field": "gravity", "min": 0.28, "max": 0.62},
+        {"field": "pressure", "min": 0, "max": 0.10, "max_inclusive": false}
+      ],
+      "volcanism": ["None", "Major Rocky Magma", "Major Silicate Vapour Geysers", "Metallic Magma", "Minor Metallic Magma", "Minor Rocky Magma", "Minor Silicate Vapour Geysers", "Rocky Magma"],
+      "composition_any": [[{"gas": "SO2", "min_percent": 100}], [{"gas": "CO2", "min_percent": 0.7}]],
+      "enabled_by_default": true,
+      "hits": 29993,
+      "note": "Правило SrvSurvey: 165–450 K, 0.28 <= g <= 0.62. Минимум гравитации взят из правила и ужесточает общий конверт."
+    },
+    {
+      "id": "carbon-dioxide-rich",
+      "variant": "Stratum Tectonicas — Carbon dioxide rich",
+      "atmosphere": "Thin Carbon dioxide rich",
+      "bounds": [
+        {"field": "temperature", "min": 165, "min_inclusive": false, "max": 246},
+        {"field": "gravity", "min": 0.05, "max": 0.61},
+        {"field": "pressure", "min": 0.007, "max": 0.10, "max_inclusive": false}
+      ],
+      "volcanism": ["None"],
+      "composition_any": [[{"gas": "O2", "min_percent": 57}, {"gas": "Ar", "min_percent": 50}], [{"gas": "SO2", "min_percent": 0.9}]],
+      "enabled_by_default": false,
+      "hits": 724,
+      "note": "Правило SrvSurvey: 165–246 K, g <= 0.61, P >= 0.007. Состав: (O2 >= 57 и Ar >= 50) или SO2 >= 0.9."
+    },
+    {
+      "id": "oxygen",
+      "variant": "Stratum Tectonicas — Oxygen",
+      "atmosphere": "Thin Oxygen",
+      "bounds": [
+        {"field": "temperature", "min": 165, "min_inclusive": false},
+        {"field": "gravity", "max": 0.52},
+        {"field": "pressure", "min": 0.02, "max": 0.10, "max_inclusive": false}
+      ],
+      "volcanism": ["None", "Major Rocky Magma", "Major Silicate Vapour Geysers", "Minor Metallic Magma", "Minor Silicate Vapour Geysers"],
+      "composition_any": [[{"gas": "SO2", "min_percent": 0.8}]],
+      "enabled_by_default": false,
+      "hits": 334,
+      "note": "Правило SrvSurvey: T >= 165, g <= 0.52, P >= 0.02. Верхние границы T и P в источнике не заданы; P < 0.10 — эвристика приложения."
+    },
+    {
+      "id": "water",
+      "variant": "Stratum Tectonicas — Water",
+      "atmosphere": "Thin Water",
+      "bounds": [
+        {"field": "temperature", "min": 390, "min_inclusive": true}
+      ],
+      "volcanism": ["None"],
+      "composition_any": [[{"gas": "H2O", "min_percent": 100}]],
+      "enabled_by_default": false,
+      "hits": 1060,
+      "note": "Правило SrvSurvey: T >= 390, H2O >= 100, вулканизм только None. Гравитация и давление источником не ограничены."
+    }
+  ]
+}
