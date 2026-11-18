@@ -69,6 +69,7 @@ def _plan(
     *,
     system_id: int = SYSTEM,
     system_name: str = "Pueloe FF-H b10-31",
+    created_at: str = "2026-11-18T12:00:00Z",
     candidates: tuple[PlanCandidate, ...] | None = None,
 ) -> PlanSnapshot:
     if candidates is None:
@@ -79,7 +80,7 @@ def _plan(
     return PlanSnapshot(
         system_id64=system_id,
         system_name=system_name,
-        created_at="2026-11-18T12:00:00Z",
+        created_at=created_at,
         model_version="learned-2026-11-18.1",
         candidates=candidates,
     )
@@ -264,6 +265,32 @@ def test_plan_snapshot_links_prediction_and_rank() -> None:
     assert body.predicted == 0.82
     assert body.rank == 1
     assert visit.candidates == 2
+
+
+def test_only_a_plan_that_existed_before_arrival_is_linked() -> None:
+    older = _plan(created_at="2026-11-18T11:00:00Z")
+    latest = _plan(created_at="2026-11-18T12:00:00Z")
+    future = _plan(created_at="2026-11-18T13:00:00Z")
+
+    visits = parse_feedback(
+        [_arrival(), _body_event("Scan")],
+        plan_snapshots=(future, latest, older),
+    )
+
+    assert visits[0].plan_id == latest.plan_id
+    assert visits[0].bodies[0].predicted == 0.82
+
+
+def test_a_plan_created_after_the_visit_is_not_used() -> None:
+    future = _plan(created_at="2026-11-18T13:00:00Z")
+
+    visits = parse_feedback(
+        [_arrival(), _body_event("Scan")],
+        plan_snapshots=(future,),
+    )
+
+    assert visits[0].plan_id == ""
+    assert visits[0].bodies[0].predicted is None
 
 
 def test_plan_only_bodies_do_not_become_rows() -> None:

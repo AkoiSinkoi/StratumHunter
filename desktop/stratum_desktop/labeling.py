@@ -666,7 +666,11 @@ def _plan_for_visit(
         if plan is not None and plan.system_id64 == visit.system_id64:
             return plan
         return None
-    return history.plan_for(visit.system_id64, visit.system_name)
+    return history.plan_for(
+        visit.system_id64,
+        visit.system_name,
+        before=visit.arrived_at,
+    )
 
 
 def _add_observation(

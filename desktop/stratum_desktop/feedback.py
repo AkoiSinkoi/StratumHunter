@@ -19,6 +19,7 @@ import math
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -633,6 +634,41 @@ def _later(left: str, right: str) -> str:
     return max(left, right)
 
 
+def _as_datetime(value: str) -> datetime | None:
+    """Parse journal or plan timestamps, accepting ``Z`` and offset forms."""
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _newest_plan(
+    plans: Sequence[PlanSnapshot], *, before: str = ""
+) -> PlanSnapshot | None:
+    """Newest plan that already existed at ``before``; no cutoff = newest."""
+    if not plans:
+        return None
+    cutoff = _as_datetime(before)
+    if cutoff is None:
+        return max(plans, key=lambda plan: (plan.created_at, plan.plan_id))
+    eligible: list[tuple[datetime, PlanSnapshot]] = []
+    for plan in plans:
+        created = _as_datetime(plan.created_at)
+        if created is not None and created <= cutoff:
+            eligible.append((created, plan))
+    if not eligible:
+        return None
+    return max(eligible, key=lambda item: (item[0], item[1].plan_id))[1]
+
+
 @dataclass
 class FeedbackHistory:
     """The loaded store: plans, visits and lines from an unknown newer build."""
@@ -642,8 +678,14 @@ class FeedbackHistory:
     preserved: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
-    def plan_for(self, system_id64: int, system_name: str = "") -> PlanSnapshot | None:
-        """The newest plan for a system, so a re-planned visit is not stale."""
+    def plan_for(
+        self,
+        system_id64: int,
+        system_name: str = "",
+        *,
+        before: str = "",
+    ) -> PlanSnapshot | None:
+        """The newest plan for a system that already existed at ``before``."""
         matches = [plan for plan in self.plans if plan.system_id64 == system_id64]
         if not matches:
             wanted = _fold(system_name)
@@ -651,9 +693,7 @@ class FeedbackHistory:
                 matches = [
                     plan for plan in self.plans if _fold(plan.system_name) == wanted
                 ]
-        if not matches:
-            return None
-        return max(matches, key=lambda plan: (plan.created_at, plan.plan_id))
+        return _newest_plan(matches, before=before)
 
 
 # --------------------------------------------------------------------------- #
@@ -711,8 +751,8 @@ class _FeedbackState:
         plans: Sequence[PlanSnapshot],
     ) -> None:
         self.journal_file = journal_file
-        self.plans_by_id: dict[int, PlanSnapshot] = {}
-        self.plans_by_name: dict[str, PlanSnapshot] = {}
+        self.plans_by_id: dict[int, list[PlanSnapshot]] = {}
+        self.plans_by_name: dict[str, list[PlanSnapshot]] = {}
         for plan in plans:
             self._remember_plan(plan)
         self.visits: list[VisitObservation] = []
@@ -720,22 +760,20 @@ class _FeedbackState:
         self.last_timestamp = ""
 
     def _remember_plan(self, plan: PlanSnapshot) -> None:
-        previous = self.plans_by_id.get(plan.system_id64)
-        if previous is None or plan.created_at >= previous.created_at:
-            self.plans_by_id[plan.system_id64] = plan
+        self.plans_by_id.setdefault(plan.system_id64, []).append(plan)
         folded = _fold(plan.system_name)
         if folded:
-            previous_name = self.plans_by_name.get(folded)
-            if previous_name is None or plan.created_at >= previous_name.created_at:
-                self.plans_by_name[folded] = plan
+            self.plans_by_name.setdefault(folded, []).append(plan)
 
-    def _plan_for(self, system_id64: int, system_name: str) -> PlanSnapshot | None:
-        if system_id64 and system_id64 in self.plans_by_id:
-            return self.plans_by_id[system_id64]
-        folded = _fold(system_name)
-        if folded and folded in self.plans_by_name:
-            return self.plans_by_name[folded]
-        return None
+    def _plan_for(
+        self, system_id64: int, system_name: str, at: str = ""
+    ) -> PlanSnapshot | None:
+        matches = self.plans_by_id.get(system_id64, [])
+        if not matches:
+            folded = _fold(system_name)
+            if folded:
+                matches = self.plans_by_name.get(folded, [])
+        return _newest_plan(matches, before=at)
 
     def apply_line(self, line: str, offset: int) -> None:
         line = line.strip()
@@ -805,11 +843,12 @@ class _FeedbackState:
         self._close(timestamp)
         if not system_id and not system_name:
             return
-        plan = self._plan_for(system_id, system_name)
+        at = timestamp or self.last_timestamp
+        plan = self._plan_for(system_id, system_name, at)
         self.current = _VisitState(
             system_id64=system_id,
             system_name=system_name,
-            arrived_at=timestamp or self.last_timestamp,
+            arrived_at=at,
             journal_offset=offset,
             journal_file=self.journal_file,
             plan=plan,
@@ -818,13 +857,14 @@ class _FeedbackState:
     def _ensure_current(self, record: dict[str, Any], timestamp: str, offset: int) -> None:
         system_id = _as_int(record.get("SystemAddress"))
         system_name = _as_text(record.get("StarSystem"))
+        at = timestamp or self.last_timestamp
         if self.current is None:
             if system_id or system_name:
-                plan = self._plan_for(system_id, system_name)
+                plan = self._plan_for(system_id, system_name, at)
                 self.current = _VisitState(
                     system_id64=system_id,
                     system_name=system_name,
-                    arrived_at=timestamp or self.last_timestamp,
+                    arrived_at=at,
                     journal_offset=offset,
                     journal_file=self.journal_file,
                     plan=plan,
@@ -832,11 +872,11 @@ class _FeedbackState:
             return
         if system_id and self.current.system_id64 and system_id != self.current.system_id64:
             self._close(timestamp)
-            plan = self._plan_for(system_id, system_name)
+            plan = self._plan_for(system_id, system_name, at)
             self.current = _VisitState(
                 system_id64=system_id,
                 system_name=system_name,
-                arrived_at=timestamp or self.last_timestamp,
+                arrived_at=at,
                 journal_offset=offset,
                 journal_file=self.journal_file,
                 plan=plan,

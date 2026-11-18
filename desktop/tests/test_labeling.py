@@ -49,6 +49,7 @@ def _plan(
     *candidates: PlanCandidate,
     system_id: int = SYSTEM,
     system_name: str = SYSTEM_NAME,
+    created_at: str = "2026-11-18T12:00:00Z",
 ) -> PlanSnapshot:
     if not candidates:
         candidates = (
@@ -58,7 +59,7 @@ def _plan(
     return PlanSnapshot(
         system_id64=system_id,
         system_name=system_name,
-        created_at="2026-11-18T12:00:00Z",
+        created_at=created_at,
         candidates=tuple(candidates),
     )
 
@@ -126,6 +127,18 @@ def test_analyse_of_target_is_positive() -> None:
     assert label.predicted == 0.82
     assert label.surprise_kinds == ()
     assert "Analyse" in label.evidence[0]
+
+
+def test_a_stored_visit_does_not_borrow_a_later_plan() -> None:
+    future = _plan(created_at="2026-11-18T13:00:00Z")
+    visit = _visit(_body(organic=(_target(),)))
+
+    report = label_history(_history(visit, plans=[future]))
+
+    label = _find(report, "A 4")
+    assert label.label == LABEL_POSITIVE
+    assert label.predicted is None
+    assert label.gate == ""
 
 
 @pytest.mark.parametrize("scan_type", ["Sample", "Log"])
