@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stratum Hunter — план маршрута</title>
+<style>
+  :root {
+    --bg0: #05070a;
+    --bg1: #0a1420;
+    --bg2: #0d1a28;
+    --card: rgba(9, 18, 27, .82);
+    --line: rgba(80, 230, 160, .18);
+    --line-strong: rgba(80, 230, 160, .45);
+    --green: #5dffae;
+    --green-dim: #2f9d69;
+    --text: #d7e6df;
+    --muted: #7d93a6;
+    --amber: #ffc861;
+    --red: #ff6b6b;
+    --blue: #6db7ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    color: var(--text);
+    font: 14px/1.55 "Segoe UI", system-ui, sans-serif;
+    background:
+      linear-gradient(135deg, #05070a 0%, #081019 45%, #0f2a45 100%) fixed;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: 0;
+    background:
+      radial-gradient(900px 520px at 88% -8%, rgba(70, 210, 150, .16), transparent 60%),
+      radial-gradient(700px 420px at 4% 104%, rgba(40, 120, 200, .16), transparent 60%);
+    pointer-events: none;
+  }
+  .wrap { position: relative; max-width: 1240px; margin: 0 auto; padding: 28px 22px 56px; }
+
+  header.top { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; justify-content: space-between; }
+  .brand h1 {
+    margin: 0; font-size: 30px; letter-spacing: .14em; font-weight: 700;
+    color: var(--green);
+  }
+  .brand .sub { color: var(--muted); margin-top: 6px; font-size: 13px; }
+  .brand .sub b { color: var(--text); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    padding: 5px 11px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--line); background: rgba(10, 22, 32, .7);
+    color: var(--muted);
+  }
+  .chip b { color: var(--text); font-weight: 600; }
+  .chip.ok { border-color: rgba(93, 255, 174, .45); color: var(--green); }
+  .chip.warn { border-color: rgba(255, 200, 97, .45); color: var(--amber); }
+
+  .rule { height: 2px; margin: 20px 0 26px; background: linear-gradient(90deg, var(--green), rgba(93,255,174,0)); opacity: .8; }
+
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 26px; }
+  .metric {
+    padding: 13px 15px; border-radius: 14px; border: 1px solid var(--line);
+    background: var(--card);
+  }
+  .metric .v { font-size: 22px; font-weight: 700; color: var(--green); font-variant-numeric: tabular-nums; }
+  .metric .k { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); margin-top: 2px; }
+
+  h2 { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: var(--green); margin: 0 0 14px; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    border: 1px solid var(--line); border-radius: 18px; background: var(--card);
+    padding: 20px 20px 18px; backdrop-filter: blur(3px);
+  }
+  .card + .card { margin-top: 18px; }
+
+  /* timeline */
+  .timeline { position: relative; margin: 4px 0 0; padding-left: 26px; }
+  .timeline::before {
+    content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px;
+    width: 2px; background: linear-gradient(180deg, var(--green), rgba(93,255,174,.08));
+  }
+  .step { position: relative; padding: 0 0 20px 4px; }
+  .step:last-child { padding-bottom: 0; }
+  .step::before {
+    content: ""; position: absolute; left: -25px; top: 4px; width: 12px; height: 12px;
+    border-radius: 50%; background: #0a121a; border: 2px solid var(--green-dim);
+  }
+  .step.done::before { background: var(--green); border-color: var(--green); box-shadow: 0 0 12px rgba(93,255,174,.55); }
+  .step.now::before { background: var(--amber); border-color: var(--amber); box-shadow: 0 0 12px rgba(255,200,97,.55); }
+  .step.later::before { border-color: #3a5468; }
+  .step .t { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+  .step .t b { font-size: 15px; }
+  .step .t .tag { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); }
+  .step .d { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .step .d em { color: var(--text); font-style: normal; }
+  .tag.done { color: var(--green); border-color: rgba(93,255,174,.4); }
+  .tag.now { color: var(--amber); border-color: rgba(255,200,97,.45); }
+  .tag.blk { color: var(--red); border-color: rgba(255,107,107,.45); }
+
+  /* todo */
+  .todo { list-style: none; margin: 0; padding: 0; }
+  .todo li {
+    display: flex; gap: 11px; align-items: flex-start; padding: 9px 10px;
+    border-radius: 10px; border: 1px solid transparent; cursor: pointer;
+  }
+  .todo li:hover { background: rgba(93, 255, 174, .05); border-color: var(--line); }
+  .todo .box {
+    flex: 0 0 18px; width: 18px; height: 18px; margin-top: 2px; border-radius: 5px;
+    border: 2px solid #3a5468; display: grid; place-items: center;
+    font-size: 12px; color: transparent;
+  }
+  .todo li.done .box { border-color: var(--green); background: rgba(93,255,174,.14); color: var(--green); }
+  .todo li.done .txt { color: var(--muted); text-decoration: line-through; }
+  .todo .txt { font-size: 13.5px; }
+  .todo .meta { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .bar { height: 6px; border-radius: 999px; background: rgba(122, 160, 190, .16); overflow: hidden; margin: 4px 0 14px; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--green-dim), var(--green)); transition: width .25s; }
+  .bar-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+
+  /* rules */
+  .rules { display: grid; gap: 10px; }
+  .rule-row { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
+  .rule-row .ico { color: var(--green); flex: 0 0 auto; }
+  .rule-row b { color: var(--text); }
+  .rule-row span { color: var(--muted); }
+
+  .note { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--line-strong); padding: 2px 0 2px 12px; margin-top: 14px; }
+  footer { margin-top: 26px; color: #5d7385; font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <h1>STRATUM HUNTER</h1>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · голова <b>d181b63</b> · обновлён 2026-11-18</div>
+    </div>
+    <div class="chips">
+      <span class="chip ok">● pytest 573/573</span>
+      <span class="chip ok">● mypy чисто</span>
+      <span class="chip warn">● EXE не пересобран</span>
+      <span class="chip ok">● self-test 18/18</span>
+    </div>
+  </header>
+
+  <div class="rule"></div>
+
+  <div class="metrics">
+    <div class="metric"><div class="v">573</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">29</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">15,3k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">7,3k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
+    <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
+    <div class="metric"><div class="v">2/6</div><div class="k">P1-задач</div></div>
+    <div class="metric"><div class="v">0/5</div><div class="k">M-задач</div></div>
+    <div class="metric"><div class="v">1/6</div><div class="k">L-задач</div></div>
+  </div>
+
+  <div class="grid">
+
+    <div>
+      <div class="card">
+        <h2>Маршрут этапов</h2>
+        <div class="timeline">
+
+          <div class="step done">
+            <div class="t"><b>Этап 0 — Корректность</b><span class="tag done">закрыт</span></div>
+            <div class="d">P0-1…P0-7: gate по веткам, полилиния коридора, прыжки, бюджет систем,
+              калибровка на отложенной выборке, версии схем, паспорт seed.</div>
+          </div>
+
+          <div class="step done">
+            <div class="t"><b>Этап UI — Тонкий интерфейс</b><span class="tag done">релиз 17.11</span></div>
+            <div class="d">UI-1…UI-12: карточки, таблицы, «Корабль», статистика, буфер, меню,
+              журнал в настройках, <em>OnStream</em> и <em>инкрементальное чтение</em>.</div>
+          </div>
+
+          <div class="step">
+            <div class="t"><b>Этап 1 — Знания</b><span class="tag done">P1-1, P1-2</span></div>
+            <div class="d"><em>P1-1</em> rule pack SrvSurvey и <em>P1-2</em> правила как
+              признаки закрыты. Осталась <em>P1-3</em> — расширенные атмосферы
+              как опция, после первого этапа режимов.</div>
+          </div>
+
+          <div class="step now">
+            <div class="t"><b>Этап M — Режимы</b><span class="tag now">фокус</span></div>
+            <div class="d"><em>M-1</em> реестр ModeSpec, режим в настройках,
+              миграция схемы 1→2 → <em>M-2</em> нейтронный экран на
+              <em>/api/generic/route</em> → <em>M-3</em> честные заглушки
+              Terraform/Colonization. Затем <em>M-4</em> Terraform (только
+              Terraformable) и <em>M-5</em> Colonization (15 св. лет,
+              «Новая ветка» / «Продолжить ветку»).</div>
+          </div>
+
+          <div class="step later">
+            <div class="t"><b>Этап L — Дообучение</b><span class="tag">проект</span></div>
+            <div class="d"><em>L-0</em> дизайн петли готов: это обучение с учителем,
+              а не RL. <em>L-1</em> журнальные свидетельства
+              (<em>SAASignalsFound</em>, <em>FSSBodySignals</em>, визит,
+              снимок плана) → <em>L-2</em> разметка с покрытием и разбор
+              противоречий → <em>L-3</em> публикация с откатом →
+              <em>L-4</em> интерфейс → <em>L-5</em> активный отбор.
+              Пропуск тела не становится минусом.</div>
+          </div>
+
+          <div class="step later">
+            <div class="t"><b>Пересборка EXE</b><span class="tag blk">отложено</span></div>
+            <div class="d">Не пересобирать до конца <em>P1-1…P1-3</em>, перед
+              игровой сессией на другой машине или перед релизом. Текущий EXE
+              отстаёт от кода.</div>
+          </div>
+
+          <div class="step">
+            <div class="t"><b>Этап 2 — Транзит и регион</b><span class="tag">далее</span></div>
+            <div class="d"><em>P1-4</em> закрыт частично: простой
+              <em>plot_route</em>; отдельный нейтронный режим — это <em>M-2</em>.
+              Остались <em>P1-5</em> регион «центр + радиус» и <em>P1-6</em>
+              экспорт/импорт CSV и NavRoute.</div>
+          </div>
+
+          <div class="step">
+            <div class="t"><b>Этап 3 — Качество</b><span class="tag">потом</span></div>
+            <div class="d">P2-5 журнал <em>сделан</em>; остались P2-2 профиль корабля,
+              P2-3 метрики, <em>P2-4 экономика сканирования</em>, P2-1 офлайн-индекс,
+              P2-6 производительность.</div>
+          </div>
+
+          <div class="step later">
+            <div class="t"><b>Этап 4 — Платформа</b><span class="tag">опционально</span></div>
+            <div class="d">P3-1 headless/CLI, P3-2 плагины, P3-3 общий датасет, P3-4 оверлей.</div>
+          </div>
+
+          <div class="step done">
+            <div class="t"><b>REF-1</b><span class="tag done">закрыт журналом</span></div>
+            <div class="d">Pueloe FF-H b10-31: три HMC просканированы, footfall=false,
+                <em>Stratum Tectonicas</em> подтверждён Analyse на A 4, A 5, B 5.</div>
+          </div>
+
+        </div>
+        <div class="note">Слабый маршрут не предлагается: если пузырь не набирается —
+          ошибка с объяснением, а не «маршрут на троечку».</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>ToDo: ближайшие шаги</h2>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">3 / 11</span></div>
+        <div class="bar"><i id="fill"></i></div>
+        <ul class="todo" id="todo">
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">L-0: дизайн петли дообучения</span>
+              <span class="meta">docs/learning-loop.md: supervised, не RL; плюс только Analyse, минус только после DSS без рода; пропуск не минус</span></span>
+          </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">P1-2: правила как признаки</span>
+              <span class="meta">совпавшие ветки и факторы в карточке тела; 573 теста, mypy, self-test 18/18</span></span>
+          </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">ADR-0002 и план первого этапа</span>
+              <span class="meta">четыре режима, ModeSpec, RouteOptions, границы; docs/mode-stage1-plan.md</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">M-1: реестр режимов и настройки</span>
+              <span class="meta">ModeSpec, режим в settings.json, миграция схемы 1→2; тесты</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">M-2: нейтронный экран</span>
+              <span class="meta">/api/generic/route, нейтроны вкл/выкл, цель min_jumps, отмена, таблица</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">M-3: заглушки Terraform и Colonization</span>
+              <span class="meta">честный экран без выдуманных результатов; режим переключается</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">M-4: Terraform</span>
+              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">M-5: Colonization</span>
+              <span class="meta">15 св. лет между системами; «Новая ветка» от начальной, «Продолжить» от последнего порта</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">P1-3: расширенные атмосферы</span>
+              <span class="meta">CO2-rich, O2, Water — настройкой; по умолчанию три</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">L-1…L-5: петля дообучения</span>
+              <span class="meta">парсер свидетельств, feedback.jsonl, разметка с покрытием, публикация с откатом, интерфейс, активный отбор</span></span>
+          </li>
+          <li>
+            <span class="box">✓</span>
+            <span><span class="txt">Живой тур дальше 3000 св. лет</span>
+              <span class="meta">старт из журнала, тур на реальных данных, без ручных костылей</span></span>
+          </li>
+        </ul>
+        <div class="note">Клик по строке — отметить. Счётчик и полоса обновляются
+          локально; страница ничего никуда не отправляет.</div>
+      </div>
+
+      <div class="card">
+        <h2>Границы</h2>
+        <div class="rules">
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Только чтение журналов.</b> <span>Ни процесса, ни памяти, ни инжекта
+              ввода, ни перехвата трафика.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>В Saved Games не пишем.</b> <span>Папка игры остаётся чужой.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>DSS руками.</b> <span>Приложение читает готовые ScanOrganic,
+              SAAScanComplete, SAASignalsFound.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Метка — только по свидетельству.</b> <span>Плюс — <em>ScanOrganic
+              Analyse</em>; минус — DSS и явное отсутствие рода <em>Stratum</em>;
+              пропуск тела не становится минусом.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Слабый маршрут — отказ.</b> <span>Ошибка с объяснением, а не
+              «маршрут на троечку».</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Режим выбирается настройкой.</b> <span>У каждого режима свой
+              экран, свои настройки и общий блок.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>«Короткий» = минимум прыжков.</b> <span>Нейтроны — отдельный
+              переключатель, а не вторая цель.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Terraform — только флаг игры.</b> <span>По умолчанию
+              <em>Terraformable</em>; landability и подтип не фильтруются.</span></span></div>
+          <div class="rule-row"><span class="ico">■</span>
+            <span><b>Colonization — 15 св. лет между системами.</b> <span>Две операции:
+              «Новая ветка» от начальной системы и «Продолжить ветку» от последнего
+              звездопорта.</span></span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Известные долги</h2>
+        <div class="rules">
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>EXE отстаёт от кода</b> <span>— не пересобираем до конца
+              P1-1…P1-3, перед сессией на другой машине или перед релизом.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Локальная база неполная</b> <span>— импорт оставляет только
+              landable HMC; для Terraform нужен профиль всех тел с
+              <em>terraforming_state</em> или API-поиск.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Нет данных для логистики колонизации</b> <span>— наборы товаров,
+              рынки-поставщики, площадки и бюджеты ещё не подключены.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>P1-3 не закрыт</b> <span>— расширенные атмосферы остаются
+              опцией после первого этапа режимов.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
+              Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Петля дообучения не реализована</b> <span>— дизайн в
+              <em>docs/learning-loop.md</em>; журнального парсера
+              <em>SAASignalsFound</em> и разметки противоречий ещё нет.</span></span></div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <footer>
+    <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
+    <span>Обновлено 2026-11-18 · локальная страница, без сети</span>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var items = Array.prototype.slice.call(document.querySelectorAll('#todo li'));
+    function refresh() {
+      var done = items.filter(function (li) { return li.classList.contains('done'); }).length;
+      document.getElementById('count').textContent = done + ' / ' + items.length;
+      document.getElementById('fill').style.width = (100 * done / items.length) + '%';
+    }
+    items.forEach(function (li) {
+      li.addEventListener('click', function () {
+        li.classList.toggle('done');
+        refresh();
+      });
+    });
+    refresh();
+  })();
+</script>
+</body>
+</html>
