@@ -77,6 +77,16 @@ class Settings:
     neutron_use_neutron: bool = True
     neutron_objective: str = "min_jumps"
     neutron_use_injections: bool = False
+    # Terraform owns its inputs too: it is a radius search with no destination,
+    # and the mode's defaults must not overwrite the route fields.
+    terraform_start_system: str = ""
+    terraform_radius_ly: float = 50.0
+    terraform_limit: int = 50
+    terraform_subtype: str = ""
+    terraform_landable: str = "any"
+    #: Celestial body search has no range filter on this field, so the screen
+    #: applies it locally.  Zero means "no ceiling".
+    terraform_max_arrival_ls: float = 0.0
 
     @property
     def corridor(self) -> float:
@@ -176,6 +186,25 @@ class Settings:
             )
             max_systems_value = defaults.max_systems
 
+        terraform_limit = payload.get("terraform_limit", defaults.terraform_limit)
+        terraform_limit_value = _as_int(terraform_limit)
+        if terraform_limit_value is None or not 1 <= terraform_limit_value <= 500:
+            problems.append(
+                f"«terraform_limit»: значение {terraform_limit!r} недопустимо, "
+                f"взято {defaults.terraform_limit}"
+            )
+            terraform_limit_value = defaults.terraform_limit
+
+        terraform_landable = payload.get(
+            "terraform_landable", defaults.terraform_landable
+        )
+        if terraform_landable not in {"any", "landable", "not_landable"}:
+            problems.append(
+                f"«terraform_landable»: значение {terraform_landable!r} "
+                f"недопустимо, взято {defaults.terraform_landable!r}"
+            )
+            terraform_landable = defaults.terraform_landable
+
         settings = cls(
             source=str(source),
             database_path=text("database_path"),
@@ -198,6 +227,16 @@ class Settings:
             neutron_use_neutron=boolean("neutron_use_neutron"),
             neutron_objective=one_of("neutron_objective", "min_jumps"),
             neutron_use_injections=boolean("neutron_use_injections"),
+            terraform_start_system=text("terraform_start_system"),
+            terraform_radius_ly=number(
+                "terraform_radius_ly", minimum=1.0, maximum=500.0
+            ),
+            terraform_limit=terraform_limit_value,
+            terraform_subtype=" ".join(text("terraform_subtype").split()),
+            terraform_landable=str(terraform_landable),
+            terraform_max_arrival_ls=number(
+                "terraform_max_arrival_ls", minimum=0.0
+            ),
         )
         return settings, problems
 

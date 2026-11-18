@@ -193,6 +193,19 @@ class BodyHit:
     distance: float
 
 
+@dataclass(frozen=True, slots=True)
+class BodySearchPage:
+    """One page of a body search, plus the server's total for those filters.
+
+    ``total`` is the endpoint's ``count`` for the whole filter, not the size of
+    this page.  It is ``None`` when the server did not answer with a number.
+    """
+
+    hits: tuple[BodyHit, ...]
+    total: int | None = None
+    page: int = 0
+
+
 class Galaxy(Protocol):
     def find_system(self, name: str) -> SystemRef | None: ...
 
@@ -623,6 +636,125 @@ class ApiGalaxy:
             if isinstance(item, dict)
             and (hit := _hit_from_cache(item)) is not None
         ]
+
+    # -- terraform search -------------------------------------------------- #
+
+    #: Terraform pages are cached separately: the row set is every subtype and
+    #: both landability values, so sharing ``search2`` would mix a page the
+    #: tour built with a page the terraform screen built.
+    _TERRAFORM_CACHE = "terraform1"
+
+    def terraform_page(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+        subtype: str | None = None,
+        landable: str = "any",
+    ) -> BodySearchPage:
+        """One page of terraformable bodies within ``radius_ly`` of ``reference``.
+
+        ``terraforming_state`` is the game's own flag, not a heuristic.  The
+        filter is case-sensitive on the server: ``Terraformable`` works and
+        ``terraformable`` returns nothing, so the value is a constant here
+        rather than user input.
+
+        Subtype and landability filters are pushed to the server when asked
+        for, but every row is checked again locally: the search endpoint has
+        rounded boundaries and a cached page may predate a filter.  The rows
+        are not HMC-only and are not dropped for being unlandable -- those two
+        gates belong to the Stratum tour, not to this mode.
+        """
+        name = reference.name if isinstance(reference, SystemRef) else str(reference)
+        name = name.strip()
+        if not name:
+            return BodySearchPage(hits=(), total=None, page=max(0, int(page)))
+        radius = max(0.0, float(radius_ly))
+        first = max(0, int(page))
+        size = max(1, min(int(size), SEARCH_PAGE_SIZE))
+        wanted_subtype = _clean_subtype(subtype)
+        wanted_landable = (
+            landable if landable in {"landable", "not_landable"} else "any"
+        )
+        if first * size >= SEARCH_MAX_RESULTS:
+            return BodySearchPage(hits=(), total=None, page=first)
+
+        key = "|".join(
+            (
+                name.casefold(),
+                f"{radius:g}",
+                str(first),
+                str(size),
+                wanted_subtype.casefold(),
+                wanted_landable,
+            )
+        )
+        cached = self._cache_get(self._TERRAFORM_CACHE, key)
+        if not isinstance(cached, dict):
+            filters: dict[str, Any] = {
+                "distance": {"max": f"{radius:.2f}"},
+                "terraforming_state": {
+                    "value": ["Terraformable"],
+                    "comparison": "in",
+                },
+            }
+            if wanted_subtype:
+                filters["subtype"] = {
+                    "value": [wanted_subtype],
+                    "comparison": "in",
+                }
+            if wanted_landable == "landable":
+                filters["is_landable"] = {"value": True}
+            elif wanted_landable == "not_landable":
+                filters["is_landable"] = {"value": False}
+            query = {
+                "size": size,
+                "page": first,
+                "reference_system": name,
+                "filters": filters,
+                "sort": [{"distance": {"direction": "asc"}}],
+            }
+            try:
+                payload = self._post("/bodies/search", query)
+            except GalaxyError as exc:
+                if "10000 results" in str(exc):
+                    return BodySearchPage(hits=(), total=None, page=first)
+                raise
+            rows = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                rows = []
+            cached_hits = [
+                item
+                for row in rows
+                if isinstance(row, dict)
+                if (
+                    item := _terraform_hit_to_cache(
+                        row,
+                        radius,
+                        subtype=wanted_subtype,
+                        landable=wanted_landable,
+                    )
+                )
+                is not None
+            ]
+            total = payload.get("count") if isinstance(payload, dict) else None
+            cached = {"total": _as_int(total), "hits": cached_hits}
+            self._cache_put(self._TERRAFORM_CACHE, key, cached)
+
+        items = cached.get("hits")
+        if not isinstance(items, list):
+            items = []
+        hits = [
+            hit
+            for item in items
+            if isinstance(item, dict)
+            and (hit := _hit_from_cache(item)) is not None
+        ]
+        return BodySearchPage(
+            hits=tuple(hits), total=_as_int(cached.get("total")), page=first
+        )
 
     # -- route ------------------------------------------------------------ #
 
@@ -1066,6 +1198,55 @@ def _hit_to_cache(item: dict[str, Any], radius_ly: float) -> dict[str, Any] | No
         distance = math.dist(system.position, (0.0, 0.0, 0.0))
     # The server sorts by distance and filters, but a rounded ``max`` can let a
     # borderline row through; the ring itself must stay exact.
+    if distance > radius_ly + 1e-6:
+        return None
+    return {
+        "body": body.to_dict(),
+        "system": {
+            "id64": system.id64,
+            "name": system.name,
+            "x": system.x,
+            "y": system.y,
+            "z": system.z,
+        },
+        "distance": distance,
+    }
+
+
+def _clean_subtype(value: Any) -> str:
+    """Spansh subtypes are display names; collapse stray whitespace only."""
+    text = str(value).strip() if value is not None else ""
+    return " ".join(text.split())
+
+
+def _terraform_hit_to_cache(
+    item: dict[str, Any],
+    radius_ly: float,
+    *,
+    subtype: str = "",
+    landable: str = "any",
+) -> dict[str, Any] | None:
+    """A terraform-search row reduced to a body hit, ready for JSON.
+
+    Unlike :func:`_hit_to_cache`, this keeps every subtype and both landing
+    states: the mode deliberately shows water worlds, earth-likes and bodies a
+    commander cannot land on.
+    """
+    system = _system_from_body_row(item)
+    if system is None:
+        return None
+    body = Body.from_spansh(item, system.id64)
+    if body.id64 <= 0 or body.terraformable is not True:
+        return None
+    if subtype and _clean_subtype(body.subtype).casefold() != subtype.casefold():
+        return None
+    if landable == "landable" and body.is_landable is not True:
+        return None
+    if landable == "not_landable" and body.is_landable is not False:
+        return None
+    distance = _as_float(item.get("distance"))
+    if distance is None:
+        return None
     if distance > radius_ly + 1e-6:
         return None
     return {

@@ -31,6 +31,12 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.neutron_objective == "min_jumps"
     assert settings.neutron_use_injections is False
     assert settings.extended_atmospheres is False
+    assert settings.terraform_start_system == ""
+    assert settings.terraform_radius_ly == 50.0
+    assert settings.terraform_limit == 50
+    assert settings.terraform_subtype == ""
+    assert settings.terraform_landable == "any"
+    assert settings.terraform_max_arrival_ls == 0.0
 
 
 def test_corridor_defaults_to_the_jump_range() -> None:
@@ -269,6 +275,34 @@ def test_an_unsupported_neutron_objective_warns() -> None:
 
     assert settings.neutron_objective == "min_jumps"
     assert any("neutron_objective" in problem for problem in problems)
+
+
+def test_a_bad_terraform_radius_warns_and_falls_back() -> None:
+    settings, problems = Settings.coerce({"terraform_radius_ly": "много"})
+
+    assert settings.terraform_radius_ly == 50.0
+    assert any("terraform_radius_ly" in problem for problem in problems)
+
+
+def test_a_bad_terraform_limit_warns_and_falls_back() -> None:
+    settings, problems = Settings.coerce({"terraform_limit": 0})
+
+    assert settings.terraform_limit == 50
+    assert any("terraform_limit" in problem for problem in problems)
+
+
+def test_a_bad_terraform_landable_warns_and_falls_back() -> None:
+    settings, problems = Settings.coerce({"terraform_landable": "maybe"})
+
+    assert settings.terraform_landable == "any"
+    assert any("terraform_landable" in problem for problem in problems)
+
+
+def test_a_bad_terraform_arrival_warns_and_falls_back() -> None:
+    settings, problems = Settings.coerce({"terraform_max_arrival_ls": "много"})
+
+    assert settings.terraform_max_arrival_ls == 0.0
+    assert any("terraform_max_arrival_ls" in problem for problem in problems)
 
 
 def test_store_refuses_a_newer_schema(tmp_path: Path) -> None:

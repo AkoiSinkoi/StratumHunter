@@ -8,11 +8,16 @@ from typing import Callable
 
 from .modes import MODE_SPECS
 from .settings import Settings
+from .terraform import LANDABLE_CHOICES, SUBTYPES
 from .theme import THEMES, Theme, get_theme
 from .widgets import Card, add_backdrop
 
 SOURCE_API = "api"
 SOURCE_DATABASE = "database"
+_ANY_SUBTYPE = "Любой"
+_LANDABLE_LABELS = tuple(label for label, _ in LANDABLE_CHOICES)
+_LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
+_LANDABLE_LABEL = {value: label for label, value in LANDABLE_CHOICES}
 
 
 class SettingsTab(ttk.Frame):
@@ -67,6 +72,14 @@ class SettingsTab(ttk.Frame):
         self.mode_var = tk.StringVar(value="stratum")
         self.neutron_jump_var = tk.StringVar(value="20")
         self.neutron_use_var = tk.BooleanVar(value=True)
+        self.terraform_start_var = tk.StringVar()
+        self.terraform_radius_var = tk.StringVar(value="50")
+        self.terraform_limit_var = tk.StringVar(value="50")
+        self.terraform_subtype_var = tk.StringVar(value=_ANY_SUBTYPE)
+        self.terraform_landable_var = tk.StringVar(
+            value=_LANDABLE_LABEL["any"]
+        )
+        self.terraform_arrival_var = tk.StringVar()
         self.status_var = tk.StringVar(value="")
         self.database_var.trace_add("write", lambda *_args: self._sync_state())
 
@@ -426,8 +439,10 @@ class SettingsTab(ttk.Frame):
         mode.columnconfigure(0, weight=1)
         for index, spec in enumerate(MODE_SPECS.values()):
             label = spec.title
-            if spec.key in {"terraform", "colonization"}:
+            if spec.key == "colonization":
                 label += " — экран-заглушка, данные ещё не подключены"
+            elif spec.key == "terraform":
+                label += " — поиск тел по terraforming_state"
             ttk.Radiobutton(
                 mode,
                 text=label,
@@ -482,6 +497,94 @@ class SettingsTab(ttk.Frame):
             justify="left",
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
+        terraform_card = Card(
+            self,
+            title="Терраформирование",
+            note=(
+                "Значения по умолчанию для следующего поиска. Радиус — вокруг "
+                "стартовой системы; дальность прибытия — необязательный "
+                "локальный фильтр."
+            ),
+            theme=self.theme,
+        )
+        terraform_card.grid(
+            row=4, column=0, columnspan=2, sticky="nsew", pady=(10, 0)
+        )
+        terraform = terraform_card.body
+        terraform.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            terraform, text="Стартовая система", style="Card.TLabel"
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Entry(
+            terraform,
+            textvariable=self.terraform_start_var,
+            width=32,
+            style="Card.TEntry",
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(
+            terraform, text="Радиус, св. лет", style="Card.TLabel"
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(
+            terraform,
+            textvariable=self.terraform_radius_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            terraform, text="Лимит результатов", style="Card.TLabel"
+        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(
+            terraform,
+            textvariable=self.terraform_limit_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            terraform, text="Подтип", style="Card.TLabel"
+        ).grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Combobox(
+            terraform,
+            textvariable=self.terraform_subtype_var,
+            values=(_ANY_SUBTYPE, *SUBTYPES),
+            state="readonly",
+            width=30,
+            style="Card.TCombobox",
+        ).grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            terraform, text="Посадка", style="Card.TLabel"
+        ).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        ttk.Combobox(
+            terraform,
+            textvariable=self.terraform_landable_var,
+            values=_LANDABLE_LABELS,
+            state="readonly",
+            width=22,
+            style="Card.TCombobox",
+        ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            terraform,
+            text="Дальность прибытия, св. секунд",
+            style="Card.TLabel",
+        ).grid(row=5, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(
+            terraform,
+            textvariable=self.terraform_arrival_var,
+            width=12,
+            style="Card.TEntry",
+        ).grid(row=5, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Label(
+            terraform,
+            text=(
+                "По умолчанию показываются только тела со статусом "
+                "Terraformable; посадка и подтип не ограничены. Локальная "
+                "база для этого режима не подходит."
+            ),
+            style="CardHint.TLabel",
+            wraplength=980,
+            justify="left",
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
     # ------------------------------------------------------------------ #
 
     def apply(self, settings: Settings) -> None:
@@ -501,7 +604,23 @@ class SettingsTab(ttk.Frame):
         self.mode_var.set(settings.mode)
         self.neutron_jump_var.set(f"{settings.neutron_jump_range:g}")
         self.neutron_use_var.set(settings.neutron_use_neutron)
+        self.apply_terraform(settings)
         self._sync_state()
+
+    def apply_terraform(self, settings: Settings) -> None:
+        self.terraform_start_var.set(settings.terraform_start_system)
+        self.terraform_radius_var.set(f"{settings.terraform_radius_ly:g}")
+        self.terraform_limit_var.set(str(settings.terraform_limit))
+        self.terraform_subtype_var.set(
+            settings.terraform_subtype or _ANY_SUBTYPE
+        )
+        self.terraform_landable_var.set(
+            _LANDABLE_LABEL.get(
+                settings.terraform_landable, _LANDABLE_LABEL["any"]
+            )
+        )
+        arrival = settings.terraform_max_arrival_ls
+        self.terraform_arrival_var.set(f"{arrival:g}" if arrival > 0 else "")
 
     def collect(self, settings: Settings) -> Settings:
         settings.source = (
@@ -526,6 +645,23 @@ class SettingsTab(ttk.Frame):
             200.0, max(1.0, _as_float(self.neutron_jump_var.get(), 20.0))
         )
         settings.neutron_use_neutron = bool(self.neutron_use_var.get())
+        settings.terraform_start_system = (
+            self.terraform_start_var.get().strip()
+        )
+        settings.terraform_radius_ly = min(
+            500.0, max(1.0, _as_float(self.terraform_radius_var.get(), 50.0))
+        )
+        settings.terraform_limit = min(
+            500, max(1, int(_as_float(self.terraform_limit_var.get(), 50.0)))
+        )
+        subtype = self.terraform_subtype_var.get().strip()
+        settings.terraform_subtype = "" if subtype == _ANY_SUBTYPE else subtype
+        settings.terraform_landable = _LANDABLE_BY_LABEL.get(
+            self.terraform_landable_var.get(), "any"
+        )
+        settings.terraform_max_arrival_ls = max(
+            0.0, _as_float(self.terraform_arrival_var.get(), 0.0)
+        )
         return settings
 
     def set_status(self, text: str) -> None:

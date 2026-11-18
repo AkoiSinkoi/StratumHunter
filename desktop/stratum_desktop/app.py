@@ -37,6 +37,7 @@ from .labeling import (
 )
 from .galaxy import (
     ApiGalaxy,
+    BodySearchPage,
     Galaxy,
     GalaxyError,
     RouteWaypoint,
@@ -115,7 +116,14 @@ from .tabs_neutron import NeutronTab
 from .tabs_placeholder import ModePlaceholder
 from .tabs_settings import SettingsTab
 from .tabs_stats import StatsTab
+from .tabs_terraform import TerraformTab
 from .tabs_training import TrainingTab
+from .terraform import (
+    TerraformCancelled,
+    TerraformQuery,
+    TerraformResult,
+    collect_terraform_hits,
+)
 from .theme import get_theme
 from .widgets import (
     GradientCanvas,
@@ -287,6 +295,7 @@ class StratumApp:
         self.manual_ship: str | None = None
         self.current_page = mode_spec(self.settings.mode).page
         self.neutron_route: NeutronRoute | None = None
+        self.terraform_result: TerraformResult | None = None
         self._pages: dict[str, Any] = {}
         self._page_titles = {
             "route": "Маршрут",
@@ -483,10 +492,11 @@ class StratumApp:
             data_directory=str(self.paths.directory),
             theme=self.theme,
         )
-        self.terraform_tab = ModePlaceholder(
+        self.terraform_tab = TerraformTab(
             self.page_host,
-            spec=mode_spec("terraform"),
-            on_open_settings=lambda: self.show_page("settings"),
+            on_search=self._on_terraform_search,
+            on_cancel=self._on_cancel,
+            on_suggest=self._suggest_systems,
             theme=self.theme,
         )
         self.colonization_tab = ModePlaceholder(
@@ -553,6 +563,7 @@ class StratumApp:
         self.route_tab.end_var.set(self.settings.end_system)
         self.route_tab.set_jump_range(self.settings.jump_range)
         self.neutron_tab.apply(self.settings)
+        self.terraform_tab.apply(self.settings)
 
     def _rebuild_ui(self) -> None:
         """Recreate the window contents after a theme switch."""
@@ -564,6 +575,7 @@ class StratumApp:
             self.neutron_tab.jump_var.get(),
             self.neutron_tab.use_neutron(),
         )
+        terraform_values = self.terraform_tab.form_state()
         self.services_window = None
         for child in self.root.winfo_children():
             child.destroy()
@@ -573,6 +585,7 @@ class StratumApp:
         self.neutron_tab.end_var.set(neutron_values[1])
         self.neutron_tab.jump_var.set(neutron_values[2])
         self.neutron_tab.neutron_var.set(neutron_values[3])
+        self.terraform_tab.restore_form_state(terraform_values)
         self._update_service_views()
         if typed:
             self.route_tab.restore_found_texts(typed)
@@ -582,6 +595,8 @@ class StratumApp:
             )
         if self.neutron_route is not None:
             self.neutron_tab.show_route(self.neutron_route)
+        if self.terraform_result is not None:
+            self.terraform_tab.show_result(self.terraform_result)
         self.show_page(previous_page)
         self._refresh_report()
         self._refresh_stats()
@@ -825,6 +840,14 @@ class StratumApp:
             settings.neutron_end_system = self.neutron_tab.end_system()
             settings.neutron_jump_range = self.neutron_tab.jump_range()
             settings.neutron_use_neutron = self.neutron_tab.use_neutron()
+        if self.current_page == "terraform":
+            settings.terraform_start_system = self.terraform_tab.start_system()
+            settings.terraform_radius_ly = self.terraform_tab.radius_ly()
+            settings.terraform_limit = self.terraform_tab.limit()
+            settings.terraform_subtype = self.terraform_tab.subtype()
+            settings.terraform_landable = self.terraform_tab.landable()
+            arrival = self.terraform_tab.max_arrival_ls()
+            settings.terraform_max_arrival_ls = arrival or 0.0
         return settings
 
     def _on_save_settings(self) -> None:
@@ -1881,6 +1904,159 @@ class StratumApp:
                 galaxy.close()
             self._post("neutron_finished", None)
 
+    def _on_terraform_search(self) -> None:
+        if self._busy:
+            return
+        try:
+            settings = self._collect_settings()
+        except ValueError as exc:
+            messagebox.showerror("Терраформируемые", str(exc))
+            return
+        if settings.source != "api":
+            messagebox.showerror(
+                "Терраформируемые",
+                "Поиск терраформируемых тел идёт только через Spansh API. "
+                "Локальная база хранит лишь landable HMC и не содержит "
+                "остальные тела с terraforming_state.",
+            )
+            return
+
+        start = self.terraform_tab.start_system()
+        if not start:
+            messagebox.showwarning(
+                "Терраформируемые", "Укажите начальную систему"
+            )
+            return
+        try:
+            radius = self.terraform_tab.radius_ly()
+            limit = self.terraform_tab.limit()
+            subtype = self.terraform_tab.subtype()
+            landable = self.terraform_tab.landable()
+            arrival = self.terraform_tab.max_arrival_ls()
+        except ValueError as exc:
+            messagebox.showerror("Терраформируемые", str(exc))
+            return
+
+        settings.terraform_start_system = start
+        settings.terraform_radius_ly = radius
+        settings.terraform_limit = limit
+        settings.terraform_subtype = subtype
+        settings.terraform_landable = landable
+        settings.terraform_max_arrival_ls = arrival or 0.0
+        self.settings = settings
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror(
+                "Терраформируемые", f"Не удалось сохранить: {exc}"
+            )
+            return
+        self.settings_tab.apply_terraform(settings)
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self._run_started = time.monotonic()
+        self._elapsed_shown = -1
+        self.terraform_result = None
+        self.terraform_tab.clear_result("Идёт поиск...")
+        self.terraform_tab.set_progress(None, "Соединение со Spansh…")
+
+        self._worker = threading.Thread(
+            target=self._terraform_worker,
+            args=(settings, start, radius, limit, subtype, landable, arrival),
+            daemon=True,
+        )
+        self._worker.start()
+
+    def _terraform_worker(
+        self,
+        settings: Settings,
+        start_name: str,
+        radius: float,
+        limit: int,
+        subtype: str,
+        landable: str,
+        arrival: float | None,
+    ) -> None:
+        """Resolve the reference system, then walk the terraform pages."""
+        galaxy: Galaxy | None = None
+        try:
+            galaxy = open_galaxy(
+                database=None,
+                cache_directory=self.paths.cache,
+                base_url=settings.base_url,
+            )
+            if not isinstance(galaxy, ApiGalaxy):
+                raise GalaxyError(
+                    "Поиск терраформируемых тел идёт только через Spansh API."
+                )
+            api = galaxy
+            reference = api.find_system(start_name)
+            if reference is None:
+                raise GalaxyError(f"Система «{start_name}» не найдена")
+            query = TerraformQuery(
+                reference=reference,
+                radius_ly=radius,
+                limit=limit,
+                subtype=subtype,
+                landable=landable,
+                max_arrival_ls=arrival,
+            )
+            self._post(
+                "terraform_progress",
+                (
+                    None,
+                    f"Ищу Terraformable вокруг {reference.name} "
+                    f"в радиусе {radius:g} св. лет…",
+                ),
+            )
+
+            def fetch(page: int, size: int) -> BodySearchPage:
+                return api.terraform_page(
+                    reference,
+                    radius,
+                    page=page,
+                    size=size,
+                    subtype=subtype or None,
+                    landable=landable,
+                )
+
+            def on_page(scanned: int, total: int | None, accepted: int) -> None:
+                fraction = (
+                    min(1.0, scanned / total)
+                    if total is not None and total > 0
+                    else None
+                )
+                message = f"Просмотрено строк: {scanned}"
+                if total is not None:
+                    message += f" из {total}"
+                message += f"; подходит тел: {accepted}"
+                self._post("terraform_progress", (fraction, message))
+
+            result = collect_terraform_hits(
+                fetch,
+                query,
+                on_page=on_page,
+                cancel=self._cancel.is_set,
+            )
+            self._post("terraform_results", result)
+        except TerraformCancelled:
+            self._post("terraform_cancelled", None)
+        except (GalaxyError, ValueError, OSError) as exc:
+            if self._cancel.is_set():
+                self._post("terraform_cancelled", None)
+            else:
+                self._post("terraform_error", str(exc))
+        except Exception as exc:  # pragma: no cover - defensive
+            self._post(
+                "terraform_error",
+                f"Неожиданная ошибка: {type(exc).__name__}: {exc}",
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+            self._post("terraform_finished", None)
+
     def _build_plan(
         self,
         galaxy: Galaxy,
@@ -2137,6 +2313,7 @@ class StratumApp:
             self.route_tab.set_status("Останавливаюсь...")
             self.settings_tab.set_status("Останавливаюсь...")
             self.neutron_tab.set_status("Останавливаюсь...")
+            self.terraform_tab.set_status("Останавливаюсь...")
 
     # ------------------------------------------------------------------ #
     # Learning
@@ -2776,6 +2953,26 @@ class StratumApp:
                 self.neutron_tab.clear_route("Расчёт отменён")
             elif kind == "neutron_finished":
                 self._set_busy(False)
+            elif kind == "terraform_progress":
+                fraction, message = payload
+                self.terraform_tab.set_progress(fraction, str(message))
+            elif kind == "terraform_results":
+                self._set_busy(False)
+                self.terraform_result = payload
+                self.terraform_tab.show_result(payload)
+                self.show_page("terraform")
+                self.settings_tab.set_status("Поиск терраформируемых тел завершён")
+            elif kind == "terraform_error":
+                self._set_busy(False)
+                self.terraform_result = None
+                self.terraform_tab.clear_result("Ошибка — поиск не выполнен")
+                messagebox.showerror("Терраформируемые", str(payload))
+            elif kind == "terraform_cancelled":
+                self._set_busy(False)
+                self.terraform_result = None
+                self.terraform_tab.clear_result("Поиск отменён")
+            elif kind == "terraform_finished":
+                self._set_busy(False)
             elif kind == "journal":
                 result, reapply, force = payload
                 self._apply_journal_result(
@@ -2837,6 +3034,8 @@ class StratumApp:
         self._elapsed_shown = half
         if self.current_page == "neutron":
             self.neutron_tab.set_progress_elapsed(half / 2)
+        elif self.current_page == "terraform":
+            self.terraform_tab.set_progress_elapsed(half / 2)
         else:
             self.route_tab.set_progress_elapsed(half / 2)
 
@@ -2897,6 +3096,7 @@ class StratumApp:
             self._run_started = None
         self.route_tab.set_busy(busy)
         self.neutron_tab.set_busy(busy)
+        self.terraform_tab.set_busy(busy)
         self.settings_tab.set_busy(busy, downloading=downloading)
 
     def _on_close(self) -> None:
@@ -2914,6 +3114,21 @@ class StratumApp:
             except ValueError:
                 # Keep the last valid defaults rather than refusing to close
                 # because a field on another page holds half-typed text.
+                pass
+            try:
+                self.settings.terraform_start_system = (
+                    self.terraform_tab.start_system()
+                )
+                self.settings.terraform_radius_ly = (
+                    self.terraform_tab.radius_ly()
+                )
+                self.settings.terraform_limit = self.terraform_tab.limit()
+                self.settings.terraform_subtype = self.terraform_tab.subtype()
+                self.settings.terraform_landable = self.terraform_tab.landable()
+                self.settings.terraform_max_arrival_ls = (
+                    self.terraform_tab.max_arrival_ls() or 0.0
+                )
+            except ValueError:
                 pass
             self.settings_store.save(self.settings)
         except Exception:
