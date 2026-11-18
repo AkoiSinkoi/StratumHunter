@@ -60,6 +60,7 @@ class SettingsTab(ttk.Frame):
         self.max_systems_var = tk.StringVar(value="200")
         self.base_url_var = tk.StringVar(value="https://spansh.co.uk/api")
         self.min_probability_var = tk.StringVar(value="0")
+        self.extended_var = tk.BooleanVar(value=False)
         self.theme_var = tk.StringVar(value=Settings().theme)
         self.journal_var = tk.StringVar()
         self.journal_status_var = tk.StringVar(value="")
@@ -240,6 +241,24 @@ class SettingsTab(ttk.Frame):
             wraplength=230,
             justify="left",
         ).grid(row=row, column=2, sticky="w", padx=(10, 0), pady=(6, 0))
+        row += 1
+        ttk.Checkbutton(
+            search,
+            text="Расширенные атмосферы: CO2-rich, O2, Water",
+            variable=self.extended_var,
+            style="Card.TCheckbutton",
+        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        row += 1
+        ttk.Label(
+            search,
+            text=(
+                "По умолчанию только три ветки (NH3, CO2, SO2). "
+                "Расширенные редки и добавляются в поиск лишь по этой галочке."
+            ),
+            style="CardHint.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(2, 0))
         row += 1
         ttk.Label(search, text="Адрес API", style="Card.TLabel").grid(
             row=row, column=0, sticky="w", pady=(6, 0)
@@ -477,6 +496,7 @@ class SettingsTab(ttk.Frame):
         self.max_systems_var.set(str(settings.max_systems))
         self.base_url_var.set(settings.base_url)
         self.min_probability_var.set(f"{settings.min_probability:g}")
+        self.extended_var.set(settings.extended_atmospheres)
         self.theme_var.set(settings.theme)
         self.mode_var.set(settings.mode)
         self.neutron_jump_var.set(f"{settings.neutron_jump_range:g}")
@@ -496,6 +516,7 @@ class SettingsTab(ttk.Frame):
         )
         probability = _as_float(self.min_probability_var.get(), 0.0)
         settings.min_probability = min(1.0, max(0.0, probability))
+        settings.extended_atmospheres = bool(self.extended_var.get())
         theme = self.theme_var.get().strip().casefold()
         settings.theme = theme if theme in THEMES else settings.theme
         mode = self.mode_var.get()

@@ -308,6 +308,16 @@ def test_settings_carry_the_journal_folder_through_the_form(root: tk.Tk) -> None
     assert tab.journal_var.get() == "C:/Journals"
 
 
+def test_settings_carry_the_extended_atmospheres_flag(root: tk.Tk) -> None:
+    tab = make_settings(root, {})
+
+    tab.extended_var.set(True)
+    assert tab.collect(Settings()).extended_atmospheres is True
+
+    tab.apply(Settings(extended_atmospheres=False))
+    assert tab.extended_var.get() is False
+
+
 def test_journal_buttons_call_their_handlers(root: tk.Tk) -> None:
     calls: list[str] = []
     tab = SettingsTab(

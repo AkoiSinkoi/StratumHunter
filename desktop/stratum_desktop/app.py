@@ -391,6 +391,7 @@ class StratumApp:
             on_suggest=self._suggest_systems,
             rule_pack=self.rule_pack,
             rule_pack_error=self._rule_pack_error,
+            include_optional=self.settings.extended_atmospheres,
         )
         self.neutron_tab = NeutronTab(
             self.page_host,
@@ -778,6 +779,7 @@ class StratumApp:
             return
         self.settings_tab.set_status("Сохранено")
         self.route_tab.set_status("Настройки сохранены")
+        self.route_tab.set_include_optional(self.settings.extended_atmospheres)
         self._refresh_database_status()
         self._update_service_views()
         if self.settings.source == "api" and not self._service_checking:
@@ -1891,6 +1893,7 @@ class StratumApp:
             scorer,
             min_probability=settings.min_probability,
             min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
+            extended_atmospheres=settings.extended_atmospheres,
             footfalled=snapshot.footfalled_keys if snapshot is not None else (),
             analysed=snapshot.analysed_keys if snapshot is not None else (),
             ask_more=self._ask_more_time,
@@ -2017,6 +2020,7 @@ class StratumApp:
                     scorer,
                     min_probability=settings.min_probability,
                     max_systems=settings.max_systems,
+                    extended_atmospheres=settings.extended_atmospheres,
                     progress=self._progress,
                     cancel=self._cancel,
                 )

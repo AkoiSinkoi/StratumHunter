@@ -365,6 +365,35 @@ def test_collect_keeps_only_predicate_matches() -> None:
     assert [item.body.id64 for item in results[0].bodies] == [11]
 
 
+def test_collect_needs_opt_in_for_extended_atmospheres() -> None:
+    first = system(1, 0.0)
+    second = system(2, 10.0)
+    galaxy = FakeGalaxy(
+        [first, second],
+        {
+            1: [
+                candidate(
+                    11,
+                    1,
+                    atmosphere="Thin Oxygen",
+                    temperature=300.0,
+                    gravity=0.3,
+                    pressure=0.03,
+                )
+            ]
+        },
+    )
+    plan = _plan_two_systems(first, second)
+
+    hidden, _ = collect_candidates(galaxy, plan, PriorScorer())
+    assert hidden == []
+
+    shown, _ = collect_candidates(
+        galaxy, plan, PriorScorer(), extended_atmospheres=True
+    )
+    assert [item.body.id64 for item in shown[0].bodies] == [11]
+
+
 def test_collect_accepts_hot_co2_and_so2() -> None:
     first = system(1, 0.0)
     second = system(2, 10.0)

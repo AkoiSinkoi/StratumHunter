@@ -11,23 +11,45 @@ branch, and it cut carbon-dioxide/sulphur-dioxide worlds that the branch rules
 allow.  The constants below come from the SrvSurvey Tectonicas branch rules
 (``docs/srvsurvey-review.md``) and the physical ceiling of the ammonia branch.
 
+Three extended atmospheres -- carbon-dioxide-rich, oxygen and water -- are in
+the same rule pack but are off by default.  They are rare enough that including
+them silently would drown the default route in low-value stops; the commander
+opts in through ``Settings.extended_atmospheres``.  Their windows are copied
+from the pack, including the unbounded fields the source leaves open.
+
 The predicate is a *gate*, not a probability: it decides which bodies are worth
 scoring at all.  Ranking inside the gate is the scorer's job.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 HMC_SUBTYPE = "High metal content world"
 
+#: The three branches every route screens by default.
 CANDIDATE_ATMOSPHERES: tuple[str, ...] = (
     "Thin Ammonia",
     "Thin Carbon dioxide",
     "Thin Sulphur dioxide",
 )
 
-#: Global envelope.  Branch-specific rules can narrow it, never widen it.
+#: Branches from the pack that stay off until the commander opts in.
+EXTENDED_ATMOSPHERES: tuple[str, ...] = (
+    "Thin Carbon dioxide rich",
+    "Thin Oxygen",
+    "Thin Water",
+)
+
+#: Every branch the gate knows, default first.
+ALL_ATMOSPHERES: tuple[str, ...] = (
+    *CANDIDATE_ATMOSPHERES,
+    *EXTENDED_ATMOSPHERES,
+)
+
+#: Default envelope of the three original branches.  Extended branches use the
+#: exact windows of the rule pack instead; the source leaves some fields open.
 MIN_GRAVITY = 0.05
 MAX_GRAVITY = 0.62
 MIN_TEMPERATURE = 165.0
@@ -45,9 +67,12 @@ class AtmosphereRule:
     """The hard window for one Tectonicas atmosphere branch."""
 
     name: str
-    max_temperature: float
-    max_gravity: float
+    max_temperature: float = math.inf
+    max_gravity: float = math.inf
     min_gravity: float = MIN_GRAVITY
+    min_temperature: float = MIN_TEMPERATURE
+    min_temperature_inclusive: bool = False
+    min_pressure: float = 0.0
     max_pressure: float = MAX_PRESSURE
     high_max_temperature: float = HIGH_MAX_TEMPERATURE
     high_min_gravity: float = HIGH_MIN_GRAVITY
@@ -56,10 +81,15 @@ class AtmosphereRule:
     def matches(
         self, *, gravity: float, temperature: float, pressure: float
     ) -> bool:
+        if self.min_temperature_inclusive:
+            warm_enough = temperature >= self.min_temperature
+        else:
+            warm_enough = temperature > self.min_temperature
         return (
             self.min_gravity <= gravity <= self.max_gravity
-            and MIN_TEMPERATURE < temperature <= self.max_temperature
-            and 0.0 <= pressure < self.max_pressure
+            and warm_enough
+            and temperature <= self.max_temperature
+            and self.min_pressure <= pressure < self.max_pressure
         )
 
     def is_high(
@@ -72,12 +102,18 @@ class AtmosphereRule:
         )
 
 
-#: Branch rules for the three atmospheres the app gates by default.
+#: Branch rules.  The first three are always active; the extended three are
+#: consulted only when :func:`rule_for` is asked for them explicitly.
 #:
 #: * Ammonia: the SrvSurvey rule gives only ``temp >= 165``; the physical ceiling
 #:   of the branch (176.7 K, 0.376 g, 0.0133 MPa) is used as a safety cap.
 #: * Carbon dioxide: ``165..430 K``, ``g <= 0.61``.
 #: * Sulphur dioxide: ``165..450 K``, ``0.28 <= g <= 0.62``.
+#: * Carbon dioxide rich: ``165 < T <= 246``, ``0.05 <= g <= 0.61``,
+#:   ``0.007 <= P < 0.10``.
+#: * Oxygen: ``T > 165``, ``g <= 0.52``, ``0.02 <= P < 0.10``; the source sets
+#:   no upper temperature and no lower gravity.
+#: * Water: ``T >= 390``; the source sets no gravity or pressure bound.
 ATMOSPHERE_RULES: dict[str, AtmosphereRule] = {
     "Thin Ammonia": AtmosphereRule(
         name="Thin Ammonia",
@@ -99,6 +135,25 @@ ATMOSPHERE_RULES: dict[str, AtmosphereRule] = {
         max_gravity=0.62,
         high_min_gravity=0.28,
     ),
+    "Thin Carbon dioxide rich": AtmosphereRule(
+        name="Thin Carbon dioxide rich",
+        max_temperature=246.0,
+        max_gravity=0.61,
+        min_pressure=0.007,
+    ),
+    "Thin Oxygen": AtmosphereRule(
+        name="Thin Oxygen",
+        min_gravity=0.0,
+        max_gravity=0.52,
+        min_pressure=0.02,
+    ),
+    "Thin Water": AtmosphereRule(
+        name="Thin Water",
+        min_gravity=0.0,
+        min_temperature=390.0,
+        min_temperature_inclusive=True,
+        max_pressure=math.inf,
+    ),
 }
 
 #: Case-insensitive lookup, because the sources disagree on capitalisation
@@ -106,6 +161,12 @@ ATMOSPHERE_RULES: dict[str, AtmosphereRule] = {
 _ATMOSPHERE_LOOKUP: dict[str, str] = {
     name.casefold(): name for name in ATMOSPHERE_RULES
 }
+
+#: Extended branch names, casefolded, so a lookup can refuse them by default
+#: without a second table.
+_EXTENDED_LOOKUP: frozenset[str] = frozenset(
+    name.casefold() for name in EXTENDED_ATMOSPHERES
+)
 
 #: Same problem for the subtype: the dump, the API and older exports disagree
 #: on capitalisation, so an exact string comparison would silently turn every
@@ -129,13 +190,29 @@ def normalise_atmosphere(value: object) -> str:
     return _ATMOSPHERE_LOOKUP.get(text.casefold(), text)
 
 
-def is_candidate_atmosphere(atmosphere: object) -> bool:
-    return normalise_atmosphere(atmosphere).casefold() in _ATMOSPHERE_LOOKUP
+def is_candidate_atmosphere(
+    atmosphere: object, *, include_extended: bool = False
+) -> bool:
+    """True for a branch the gate screens, extended ones only on request."""
+    return rule_for(atmosphere, include_extended=include_extended) is not None
 
 
-def rule_for(atmosphere: object) -> AtmosphereRule | None:
-    """Return the branch rule for ``atmosphere``, or ``None``."""
-    return ATMOSPHERE_RULES.get(normalise_atmosphere(atmosphere))
+def rule_for(
+    atmosphere: object, *, include_extended: bool = False
+) -> AtmosphereRule | None:
+    """Return the branch rule for ``atmosphere``, or ``None``.
+
+    ``include_extended`` defaults to ``False``: the three extended branches are
+    known names (so they normalise and can be shown in the body card) but are
+    not candidates until the commander enables them.
+    """
+    name = normalise_atmosphere(atmosphere)
+    folded = name.casefold()
+    if folded not in _ATMOSPHERE_LOOKUP:
+        return None
+    if not include_extended and folded in _EXTENDED_LOOKUP:
+        return None
+    return ATMOSPHERE_RULES.get(name)
 
 
 def is_candidate(
@@ -145,13 +222,14 @@ def is_candidate(
     temperature: float | None,
     pressure: float | None,
     subtype: object = HMC_SUBTYPE,
+    include_extended: bool = False,
 ) -> bool:
     """True when the body passes the static window of its atmosphere branch."""
     if subtype is not None and not is_hmc_subtype(subtype):
         return False
     if gravity is None or temperature is None or pressure is None:
         return False
-    rule = rule_for(atmosphere)
+    rule = rule_for(atmosphere, include_extended=include_extended)
     if rule is None:
         return False
     return rule.matches(
@@ -167,6 +245,7 @@ def tier(
     temperature: float,
     pressure: float,
     atmosphere: object,
+    include_extended: bool = False,
 ) -> str:
     """``"high"`` for the tight sub-band, ``"standard"`` for the rest."""
     if not is_candidate(
@@ -174,9 +253,10 @@ def tier(
         gravity=gravity,
         temperature=temperature,
         pressure=pressure,
+        include_extended=include_extended,
     ):
         return "none"
-    rule = rule_for(atmosphere)
+    rule = rule_for(atmosphere, include_extended=include_extended)
     if rule is not None and rule.is_high(
         gravity=gravity,
         temperature=temperature,
@@ -187,9 +267,11 @@ def tier(
 
 
 __all__ = [
+    "ALL_ATMOSPHERES",
     "ATMOSPHERE_RULES",
     "AtmosphereRule",
     "CANDIDATE_ATMOSPHERES",
+    "EXTENDED_ATMOSPHERES",
     "HMC_SUBTYPE",
     "HIGH_MAX_GRAVITY",
     "HIGH_MAX_TEMPERATURE",

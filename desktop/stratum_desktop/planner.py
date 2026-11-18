@@ -239,6 +239,7 @@ def plan_system_tour(
     max_rings: int = _MAX_RINGS,
     max_pages: int = _MAX_SEARCH_PAGES,
     min_sol_distance: float = 0.0,
+    extended_atmospheres: bool = False,
     footfalled: Collection[tuple[int, str]] = (),
     analysed: Collection[tuple[int, str]] = (),
     time_budget: float = TOUR_TIME_BUDGET,
@@ -406,7 +407,12 @@ def plan_system_tour(
         ranked = [
             item
             for item in rank_systems(
-                systems, bodies, start, scorer, min_probability=min_probability
+                systems,
+                bodies,
+                start,
+                scorer,
+                min_probability=min_probability,
+                extended_atmospheres=extended_atmospheres,
             )
             if item.system.id64 != start.id64
         ]
@@ -516,6 +522,7 @@ def rank_systems(
     scorer: Scorer,
     *,
     min_probability: float = 0.0,
+    extended_atmospheres: bool = False,
 ) -> list[SystemCandidates]:
     """Score every body and sort systems by the sum of their probabilities."""
     ranked: list[SystemCandidates] = []
@@ -531,6 +538,7 @@ def rank_systems(
                 temperature=body.temperature,
                 pressure=body.pressure,
                 subtype=body.subtype or predicate.HMC_SUBTYPE,
+                include_extended=extended_atmospheres,
             ):
                 continue
             probability = scorer.probability(body)
@@ -545,6 +553,7 @@ def rank_systems(
                         gravity=body.gravity or 0.0,
                         temperature=body.temperature or 0.0,
                         pressure=body.pressure or 0.0,
+                        include_extended=extended_atmospheres,
                     ),
                 )
             )
@@ -1211,6 +1220,7 @@ def collect_candidates(
     *,
     min_probability: float = 0.0,
     max_systems: int = 250,
+    extended_atmospheres: bool = False,
     progress: Progress | None = None,
     cancel: object | None = None,
 ) -> tuple[list[SystemCandidates], list[str]]:
@@ -1237,6 +1247,7 @@ def collect_candidates(
                 temperature=body.temperature,
                 pressure=body.pressure,
                 subtype=body.subtype or predicate.HMC_SUBTYPE,
+                include_extended=extended_atmospheres,
             ):
                 continue
             probability = scorer.probability(body)
@@ -1251,6 +1262,7 @@ def collect_candidates(
                         gravity=body.gravity or 0.0,
                         temperature=body.temperature or 0.0,
                         pressure=body.pressure or 0.0,
+                        include_extended=extended_atmospheres,
                     ),
                 )
             )

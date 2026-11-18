@@ -28,16 +28,24 @@ def system(index: int, x: float, y: float = 0.0, name: str | None = None) -> Sys
     return SystemRef(id64=index + 1, name=name or f"S{index}", x=x, y=y, z=0.0)
 
 
-def body(body_id: int, system_id: int, *, temperature: float = 181.0) -> Body:
+def body(
+    body_id: int,
+    system_id: int,
+    *,
+    temperature: float = 181.0,
+    atmosphere: str = "Thin Carbon dioxide",
+    gravity: float = 0.2,
+    pressure: float = 0.03,
+) -> Body:
     return Body(
         id64=body_id,
         system_id64=system_id,
         name=f"Body {body_id}",
         subtype="High metal content world",
-        atmosphere="Thin Carbon dioxide",
-        gravity=0.2,
+        atmosphere=atmosphere,
+        gravity=gravity,
         temperature=temperature,
-        pressure=0.03,
+        pressure=pressure,
         is_landable=True,
         distance_to_arrival=500.0,
     )
@@ -209,6 +217,31 @@ def test_systems_without_candidates_are_dropped() -> None:
     assert [item.system.id64 for item in ranked] == [second.id64]
 
 
+def test_extended_atmospheres_are_ranked_only_on_request() -> None:
+    item = system(1, 10.0)
+    oxygen = body(
+        11,
+        item.id64,
+        atmosphere="Thin Oxygen",
+        temperature=300.0,
+        gravity=0.3,
+        pressure=0.03,
+    )
+    systems = {item.id64: item}
+    bodies = {item.id64: [oxygen]}
+
+    assert rank_systems(systems, bodies, system(0, 0.0), PriorScorer()) == []
+    ranked = rank_systems(
+        systems,
+        bodies,
+        system(0, 0.0),
+        PriorScorer(),
+        extended_atmospheres=True,
+    )
+    assert [entry.system.id64 for entry in ranked] == [item.id64]
+    assert ranked[0].bodies[0].body.atmosphere == "Thin Oxygen"
+
+
 def test_the_system_probability_of_many_planets_approaches_one() -> None:
     item = system(1, 10.0)
     ranked = rank_systems(
@@ -300,6 +333,40 @@ def test_the_tour_collects_a_full_set_of_stops() -> None:
     assert plan.end.id64 == plan.systems[-1].id64
     assert plan.total_jumps == sum(hop.jumps for hop in plan.hops)
     assert notes == []
+
+
+def test_the_tour_hides_extended_atmospheres_until_asked() -> None:
+    systems = [system(index, 0.0, index * 9.0) for index in range(3)]
+    bodies = {
+        item.id64: [
+            body(
+                item.id64 * 10,
+                item.id64,
+                atmosphere="Thin Oxygen",
+                temperature=300.0,
+                gravity=0.3,
+                pressure=0.03,
+            )
+        ]
+        for item in systems
+    }
+    galaxy = SearchGalaxy(systems, bodies)
+    start = galaxy.find_system("S0")
+    assert start is not None
+
+    with pytest.raises(PlannerError):
+        plan_system_tour(galaxy, start, 10.0, PriorScorer(), max_systems=2)
+
+    shown_plan, shown, _notes = plan_system_tour(
+        galaxy,
+        start,
+        10.0,
+        PriorScorer(),
+        max_systems=2,
+        extended_atmospheres=True,
+    )
+    assert shown
+    assert shown_plan.systems
 
 
 def test_the_tour_marks_the_jumps_to_each_stop() -> None:

@@ -61,6 +61,9 @@ class Settings:
     corridor_ly: float = 0.0  # 0 means "same as the jump range"
     min_probability: float = 0.0
     max_systems: int = 200
+    #: Off by default: the three extended branches are rare and would otherwise
+    #: dominate the ten-stop tour with low-value bodies.
+    extended_atmospheres: bool = False
     base_url: str = "https://spansh.co.uk/api"
     start_system: str = ""
     end_system: str = ""
@@ -181,6 +184,7 @@ class Settings:
             corridor_ly=number("corridor_ly", minimum=0.0),
             min_probability=number("min_probability", minimum=0.0, maximum=1.0),
             max_systems=max_systems_value,
+            extended_atmospheres=boolean("extended_atmospheres"),
             base_url=text("base_url").strip() or defaults.base_url,
             start_system=text("start_system"),
             end_system=text("end_system"),

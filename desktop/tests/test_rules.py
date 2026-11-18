@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 from stratum_desktop.filter import (
     ATMOSPHERE_RULES,
     CANDIDATE_ATMOSPHERES,
+    EXTENDED_ATMOSPHERES,
     MIN_TEMPERATURE,
 )
 from stratum_desktop.learning import load_seed
@@ -92,6 +94,43 @@ def test_default_bounds_match_the_gate(
     assert temperature.maximum == pytest.approx(gate.max_temperature)
     assert pressure.maximum == pytest.approx(gate.max_pressure)
     assert pressure.max_inclusive is False
+
+
+@pytest.mark.parametrize("atmosphere", EXTENDED_ATMOSPHERES)
+def test_optional_bounds_match_the_gate(
+    pack: RulePack, atmosphere: str
+) -> None:
+    rule = pack.rules_for_atmosphere(atmosphere, include_optional=True)[0]
+    gate = ATMOSPHERE_RULES[atmosphere]
+    gravity = rule.bound("gravity")
+    temperature = rule.bound("temperature")
+    pressure = rule.bound("pressure")
+    assert temperature is not None
+    assert temperature.minimum == pytest.approx(gate.min_temperature)
+    assert temperature.min_inclusive is gate.min_temperature_inclusive
+    if temperature.maximum is None:
+        assert math.isinf(gate.max_temperature)
+    else:
+        assert temperature.maximum == pytest.approx(gate.max_temperature)
+    if gravity is None:
+        # No source bound: the gate must not invent one.
+        assert gate.min_gravity == pytest.approx(0.0)
+        assert math.isinf(gate.max_gravity)
+    else:
+        expected_min = 0.0 if gravity.minimum is None else gravity.minimum
+        assert gate.min_gravity == pytest.approx(expected_min)
+        if gravity.maximum is None:
+            assert math.isinf(gate.max_gravity)
+        else:
+            assert gate.max_gravity == pytest.approx(gravity.maximum)
+    if pressure is None:
+        assert gate.min_pressure == pytest.approx(0.0)
+        assert math.isinf(gate.max_pressure)
+    else:
+        expected_min = 0.0 if pressure.minimum is None else pressure.minimum
+        assert gate.min_pressure == pytest.approx(expected_min)
+        assert gate.max_pressure == pytest.approx(pressure.maximum)
+        assert pressure.max_inclusive is False
 
 
 def test_matches_uses_the_numeric_window(pack: RulePack) -> None:

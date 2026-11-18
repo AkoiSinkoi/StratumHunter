@@ -88,11 +88,13 @@ class RouteTab(ttk.Frame):
         on_suggest: Callable[[str], list[str]] | None = None,
         rule_pack: RulePack | None = None,
         rule_pack_error: str = "",
+        include_optional: bool = False,
     ) -> None:
         super().__init__(master, padding=10)
         self.theme = theme
         self._rule_pack = rule_pack
         self._rule_pack_error = rule_pack_error
+        self._include_optional = include_optional
         self._body_window: BodyCardWindow | None = None
         self._on_calculate = on_calculate
         self._on_cancel = on_cancel
@@ -827,12 +829,20 @@ class RouteTab(ttk.Frame):
             pack=self._rule_pack,
             picks=self._picks,
             selected=target,
+            include_optional=self._include_optional,
             on_close=self._forget_body_window,
         )
         self._body_window = window
         window.lift()
         window.focus_set()
         return window
+
+    def set_include_optional(self, enabled: bool) -> None:
+        """Show or hide the optional branches in an already open body card."""
+        self._include_optional = bool(enabled)
+        window = self._body_window
+        if window is not None and window.winfo_exists():
+            window.set_include_optional(self._include_optional)
 
     def _forget_body_window(self) -> None:
         self._body_window = None

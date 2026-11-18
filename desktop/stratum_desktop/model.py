@@ -170,7 +170,13 @@ class PriorScorer:
 
     def probability(self, body: Body) -> float:
         atmosphere = predicate.normalise_atmosphere(body.atmosphere)
-        if not predicate.is_candidate_atmosphere(atmosphere):
+        # The scorer ranks every branch the gate can ever admit.  Whether an
+        # extended branch is actually a stop is the route setting's business;
+        # the probability itself must not depend on it, or the same body would
+        # change its score when the commander ticks a filter box.
+        if not predicate.is_candidate_atmosphere(
+            atmosphere, include_extended=True
+        ):
             return 0.01
         if body.gravity is None or body.temperature is None or body.pressure is None:
             return 0.01
@@ -186,6 +192,7 @@ class PriorScorer:
             temperature=body.temperature,
             pressure=body.pressure,
             subtype=predicate.HMC_SUBTYPE,
+            include_extended=True,
         ):
             return min(0.92, 0.02 + 0.90 * score)
         # Outside the gate a body is not a stop at all, so it must rank below

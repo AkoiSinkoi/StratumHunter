@@ -92,6 +92,11 @@ class BodyCardWindow(tk.Toplevel):
         """Show ``pick`` if it is one of the planets this card was opened on."""
         self.select(self._index_of(pick))
 
+    def set_include_optional(self, enabled: bool) -> None:
+        """Include or hide the optional branches without reopening the card."""
+        self._include_optional = bool(enabled)
+        self._refresh()
+
     # -- layout ---------------------------------------------------------- #
 
     def _build(self) -> None:

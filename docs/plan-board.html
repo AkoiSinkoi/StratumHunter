@@ -155,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · M-1…M-3 закрыты</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3 и M-1…M-3 закрыты</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 641/641</span>
+      <span class="chip ok">● pytest 661/661</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -168,13 +168,13 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">641</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">661</div><div class="k">тестов</div></div>
     <div class="metric"><div class="v">33</div><div class="k">модулей</div></div>
-    <div class="metric"><div class="v">16,5k</div><div class="k">строк кода</div></div>
-    <div class="metric"><div class="v">8,0k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">16,7k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">8,3k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
-    <div class="metric"><div class="v">2/6</div><div class="k">P1-задач</div></div>
+    <div class="metric"><div class="v">3/6</div><div class="k">P1-задач</div></div>
     <div class="metric"><div class="v">3/5</div><div class="k">M-задач</div></div>
     <div class="metric"><div class="v">1/6</div><div class="k">L-задач</div></div>
   </div>
@@ -199,10 +199,11 @@
           </div>
 
           <div class="step">
-            <div class="t"><b>Этап 1 — Знания</b><span class="tag done">P1-1, P1-2</span></div>
-            <div class="d"><em>P1-1</em> rule pack SrvSurvey и <em>P1-2</em> правила как
-              признаки закрыты. Осталась <em>P1-3</em> — расширенные атмосферы
-              как опция, после первого этапа режимов.</div>
+            <div class="t"><b>Этап 1 — Знания</b><span class="tag done">P1-1…P1-3 закрыты</span></div>
+            <div class="d"><em>P1-1</em> rule pack SrvSurvey, <em>P1-2</em> правила как
+              признаки и <em>P1-3</em> расширенные атмосферы закрыты. CO2-rich,
+              O2 и Water включаются галочкой в настройках; по умолчанию
+              остаются три основные ветки.</div>
           </div>
 
           <div class="step now">
@@ -230,9 +231,9 @@
 
           <div class="step later">
             <div class="t"><b>Пересборка EXE</b><span class="tag blk">отложено</span></div>
-            <div class="d">Не пересобирать до конца <em>P1-1…P1-3</em>, перед
-              игровой сессией на другой машине или перед релизом. Текущий EXE
-              отстаёт от кода.</div>
+            <div class="d">P1-1…P1-3 закрыты, но EXE пока отстаёт от кода:
+              пересобрать перед игровой сессией на другой машине или перед
+              релизом.</div>
           </div>
 
           <div class="step">
@@ -270,7 +271,7 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">6 / 11</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">7 / 11</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
@@ -313,10 +314,10 @@
             <span><span class="txt">M-5: Colonization</span>
               <span class="meta">15 св. лет между системами; «Новая ветка» от начальной, «Продолжить» от последнего порта</span></span>
           </li>
-          <li>
+          <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">P1-3: расширенные атмосферы</span>
-              <span class="meta">CO2-rich, O2, Water — настройкой; по умолчанию три</span></span>
+              <span class="meta">CO2-rich, O2, Water включаются настройкой; по умолчанию три; 661 тест, mypy, self-test 18/18</span></span>
           </li>
           <li>
             <span class="box">✓</span>
@@ -371,8 +372,8 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE отстаёт от кода</b> <span>— не пересобираем до конца
-              P1-1…P1-3, перед сессией на другой машине или перед релизом.</span></span></div>
+            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3 уже в коде;
+              пересобрать перед сессией на другой машине или перед релизом.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
               landable HMC; для Terraform нужен профиль всех тел с
@@ -380,9 +381,6 @@
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Нет данных для логистики колонизации</b> <span>— наборы товаров,
               рынки-поставщики, площадки и бюджеты ещё не подключены.</span></span></div>
-          <div class="rule-row"><span class="ico">●</span>
-            <span><b>P1-3 не закрыт</b> <span>— расширенные атмосферы остаются
-              опцией после первого этапа режимов.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
               Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>
@@ -398,7 +396,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · M-4 текущий · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · P1-3 закрыт, M-4 текущий · локальная страница, без сети</span>
   </footer>
 </div>
 

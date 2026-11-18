@@ -78,6 +78,24 @@ def test_prior_rejects_wrong_atmosphere() -> None:
     assert PriorScorer().probability(body(atmosphere="Thick Carbon dioxide")) <= 0.01
 
 
+def test_prior_scores_extended_branches_without_the_route_filter() -> None:
+    prior = PriorScorer()
+    for atmosphere in ("Thin Carbon dioxide rich", "Thin Oxygen"):
+        value = prior.probability(
+            body(atmosphere=atmosphere, temperature=180.0, gravity=0.3, pressure=0.03)
+        )
+        assert value > 0.5, atmosphere
+    water = prior.probability(
+        body(
+            atmosphere="Thin Water",
+            temperature=400.0,
+            gravity=0.3,
+            pressure=0.03,
+        )
+    )
+    assert water > 0.5
+
+
 def test_prior_probabilities_stay_bounded() -> None:
     prior = PriorScorer()
     for temperature in (150.0, 165.0, 185.0, 240.0, 260.0):

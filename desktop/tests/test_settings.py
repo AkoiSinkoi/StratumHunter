@@ -30,6 +30,7 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.neutron_use_neutron is True
     assert settings.neutron_objective == "min_jumps"
     assert settings.neutron_use_injections is False
+    assert settings.extended_atmospheres is False
 
 
 def test_corridor_defaults_to_the_jump_range() -> None:
@@ -226,6 +227,20 @@ def test_store_roundtrips_the_selected_mode(tmp_path: Path) -> None:
     assert settings.neutron_end_system == "Colonia"
     assert settings.neutron_jump_range == pytest.approx(49.6)
     assert settings.neutron_use_neutron is False
+
+
+def test_store_roundtrips_the_extended_atmospheres_flag(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.save(Settings(extended_atmospheres=True))
+
+    assert store.load().extended_atmospheres is True
+
+
+def test_the_extended_atmospheres_flag_must_be_a_bool() -> None:
+    settings, problems = Settings.coerce({"extended_atmospheres": "yes"})
+
+    assert settings.extended_atmospheres is False
+    assert any("extended_atmospheres" in problem for problem in problems)
 
 
 def test_an_unknown_mode_warns_and_falls_back_to_stratum() -> None:
