@@ -8,7 +8,9 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Sequence
 
+from .arrival import ArrivalSummary
 from .body_card import BodyCardWindow
+from .labeling import BodyLabel
 from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
 from .rules import RulePack
 from .ships import ShipContext
@@ -89,6 +91,9 @@ class RouteTab(ttk.Frame):
         rule_pack: RulePack | None = None,
         rule_pack_error: str = "",
         include_optional: bool = False,
+        on_review_arrival: Callable[[ArrivalSummary], None] | None = None,
+        on_arrival_dismiss: Callable[[ArrivalSummary], None] | None = None,
+        label_for: Callable[[PlanetPick], BodyLabel | None] | None = None,
     ) -> None:
         super().__init__(master, padding=10)
         self.theme = theme
@@ -105,6 +110,10 @@ class RouteTab(ttk.Frame):
         self._ship_reload = on_ship_reload
         self._ship_pick = on_ship_pick
         self._suggest = on_suggest
+        self._on_review_arrival = on_review_arrival
+        self._on_arrival_dismiss = on_arrival_dismiss
+        self._label_for = label_for
+        self._arrival: ArrivalSummary | None = None
         self._suggest_queue: queue.Queue[tuple[int, list[str]]] = queue.Queue()
         self._suggest_pending = 0
         self._suggest_job: str | None = None
@@ -130,6 +139,8 @@ class RouteTab(ttk.Frame):
         self.progress_var = tk.StringVar(value="")
         self.copy_hint_var = tk.StringVar(value="")
         self.journal_var = tk.StringVar(value="Журнал: —")
+        self.arrival_title_var = tk.StringVar(value="")
+        self.arrival_detail_var = tk.StringVar(value="")
 
         self._build()
         add_backdrop(self, self.theme or get_theme(None))
@@ -141,7 +152,7 @@ class RouteTab(ttk.Frame):
 
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
 
         # The ship card shares the top row with the route inputs: the hull and
         # the route it flies must not live on two separate screens.
@@ -296,13 +307,52 @@ class RouteTab(ttk.Frame):
             style="CardHint.TLabel",
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
+        self.arrival_card = Card(
+            self,
+            title="Прибытие",
+            note="Что было в плане до прилёта и что успел увидеть журнал.",
+            theme=self.theme,
+        )
+        self.arrival_card.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self.arrival_card.grid_remove()
+        self.arrival_card.body.columnconfigure(0, weight=1)
+        palette = self.theme or get_theme(None)
+        tk.Label(
+            self.arrival_card.body,
+            textvariable=self.arrival_title_var,
+            background=palette.panel_bg,
+            foreground=palette.text_fg,
+            font=("Segoe UI", 11, "bold"),
+            anchor="w",
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew")
+        self._arrival_detail = tk.Label(
+            self.arrival_card.body,
+            textvariable=self.arrival_detail_var,
+            background=palette.panel_bg,
+            foreground=palette.muted_fg,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+        )
+        self._arrival_detail.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.arrival_card.body.bind("<Configure>", self._on_arrival_configure)
+        actions = ttk.Frame(self.arrival_card.body, style="Card.TFrame")
+        actions.grid(row=0, column=1, rowspan=2, sticky="ne", padx=(12, 0))
+        ttk.Button(actions, text="Разобрать", command=self._on_arrival_review).grid(
+            row=0, column=0
+        )
+        ttk.Button(actions, text="Не сейчас", command=self._on_arrival_skip).grid(
+            row=0, column=1, padx=(8, 0)
+        )
+
         results_card = Card(
             self,
             title="Результаты",
             note="10 самых выгодных систем маршрута; топ-10 планет — порядок облёта.",
             theme=self.theme,
         )
-        results_card.grid(row=2, column=0, sticky="nsew")
+        results_card.grid(row=3, column=0, sticky="nsew")
         results_card.body.rowconfigure(0, weight=1)
         results_card.body.columnconfigure(0, weight=1)
         notebook = CardTabs(results_card.body, theme=self.theme)
@@ -352,7 +402,10 @@ class RouteTab(ttk.Frame):
         results_actions.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         results_actions.columnconfigure(4, weight=1)
         self._learn_button = ttk.Button(
-            results_actions, text="Донастроить", command=self._on_learn, state="disabled"
+            results_actions,
+            text="Проверить дообучение",
+            command=self._on_learn,
+            state="disabled",
         )
         self._learn_button.grid(row=0, column=0)
         ttk.Button(
@@ -396,6 +449,59 @@ class RouteTab(ttk.Frame):
 
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
+
+    def set_arrival(self, summary: ArrivalSummary) -> None:
+        """Show the L-4 arrival card without opening a modal over the route."""
+        self._arrival = summary
+        self.arrival_title_var.set(summary.system_name or "Текущая система")
+        parts: list[str] = []
+        if summary.planned:
+            best = (
+                f" · лучшее {summary.best_body} {summary.best_probability:.0%}"
+                if summary.best_body and summary.best_probability is not None
+                else ""
+            )
+            parts.append(f"План на прилёт: {summary.planned} тел{best}")
+        elif summary.plan_missing:
+            parts.append("Плана на прилёт не было")
+        else:
+            parts.append("План: —")
+        parts.append(f"DSS: {summary.dss}")
+        parts.append(f"Находки: {summary.finds}")
+        if summary.positives or summary.negatives or summary.unknown:
+            parts.append(
+                f"метки +{summary.positives} / −{summary.negatives} / "
+                f"?{summary.unknown}"
+            )
+        if summary.contradictions:
+            parts.append(f"противоречий: {summary.contradictions}")
+        if summary.note:
+            parts.append(summary.note)
+        self.arrival_detail_var.set(" · ".join(parts))
+        self.arrival_card.grid()
+
+    def clear_arrival(self) -> None:
+        self._arrival = None
+        self.arrival_title_var.set("")
+        self.arrival_detail_var.set("")
+        self.arrival_card.grid_remove()
+
+    @property
+    def arrival(self) -> ArrivalSummary | None:
+        return self._arrival
+
+    def _on_arrival_review(self) -> None:
+        if self._arrival is not None and self._on_review_arrival is not None:
+            self._on_review_arrival(self._arrival)
+
+    def _on_arrival_skip(self) -> None:
+        summary = self._arrival
+        if summary is not None and self._on_arrival_dismiss is not None:
+            self._on_arrival_dismiss(summary)
+        self.clear_arrival()
+
+    def _on_arrival_configure(self, event: tk.Event) -> None:
+        self._arrival_detail.configure(wraplength=max(320, int(event.width) - 220))
 
     def set_progress(self, fraction: float | None, text: str) -> None:
         """Show calculation progress next to the button that started it."""
@@ -830,6 +936,7 @@ class RouteTab(ttk.Frame):
             picks=self._picks,
             selected=target,
             include_optional=self._include_optional,
+            label_for=self._label_for,
             on_close=self._forget_body_window,
         )
         self._body_window = window

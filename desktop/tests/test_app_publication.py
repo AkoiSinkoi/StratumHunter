@@ -1,0 +1,118 @@
+"""The app must stage a candidate first and publish only after a confirmation."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from stratum_desktop import app as app_module
+from stratum_desktop.app import StratumApp
+from stratum_desktop.journal import JournalReadResult, JournalScan
+from stratum_desktop.labeling import LabelReport
+from stratum_desktop.model import FEATURE_NAMES, LogisticScorer
+from stratum_desktop.publication import DatasetReport, PublicationOutcome
+
+
+class QuietJournalReader:
+    """Never touch ``Saved Games`` in a UI test."""
+
+    def probe(self, directory: Any = None, *, force: bool = False) -> JournalScan:
+        return JournalScan(path=Path("journal.log"), reload=False)
+
+    def read(self, directory: Any = None, *, force: bool = False) -> JournalReadResult:
+        return JournalReadResult(
+            snapshot=None,
+            changed=False,
+            reloaded=False,
+            bytes_read=0,
+        )
+
+
+@pytest.fixture()
+def root() -> Iterator[tk.Tk]:
+    try:
+        window = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk недоступен: {exc}")
+    window.withdraw()
+    try:
+        yield window
+    finally:
+        window.destroy()
+
+
+def test_learning_only_stages_a_candidate_and_apply_confirms(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first action stages a candidate; only "yes" writes model.json."""
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=lambda **_kwargs: (),
+        journal_reader=QuietJournalReader(),
+    )
+    scorer = LogisticScorer(weights=(0.0,) * len(FEATURE_NAMES))
+    outcome = PublicationOutcome(
+        scorer=scorer,
+        reason="holdout пройден",
+        dataset_hash="dataset-hash",
+    )
+    dataset = DatasetReport()
+    shown: list[tuple[Any, ...]] = []
+    warnings: list[tuple[Any, ...]] = []
+
+    monkeypatch.setattr(app.route_tab, "entries", lambda: [])
+    monkeypatch.setattr(app, "results", [object()])
+    monkeypatch.setattr(
+        app, "_learning_dataset", lambda: ([], dataset, LabelReport())
+    )
+    monkeypatch.setattr(
+        app_module, "evaluate_publication", lambda _rows, _scorer: outcome
+    )
+    monkeypatch.setattr(app, "_refresh_report", lambda: None)
+    monkeypatch.setattr(app, "_refresh_stats", lambda: None)
+    monkeypatch.setattr(
+        app_module.messagebox,
+        "showinfo",
+        lambda *args, **_kwargs: shown.append(args),
+    )
+    monkeypatch.setattr(
+        app_module.messagebox,
+        "showwarning",
+        lambda *args, **_kwargs: warnings.append(args),
+    )
+
+    app._on_learn()
+
+    assert warnings == []
+    assert app._pending_publication is outcome
+    assert app._pending_dataset is dataset
+    assert not app.paths.model.exists()
+
+    # A declined confirmation is not a publication.
+    monkeypatch.setattr(
+        app_module.messagebox, "askyesno", lambda *_args, **_kwargs: False
+    )
+    app._on_apply_model()
+
+    assert app._pending_publication is outcome
+    assert not app.paths.model.exists()
+
+    # Only the explicit "yes" writes the active model.
+    monkeypatch.setattr(
+        app_module.messagebox, "askyesno", lambda *_args, **_kwargs: True
+    )
+    app.results = []
+    app._on_apply_model()
+
+    assert app._pending_publication is None
+    assert app._pending_dataset is None
+    assert app.paths.model.exists()
+    assert isinstance(app.scorer, LogisticScorer)
+    assert app.scorer.version == 1
+    assert app.scorer.dataset_hash == "dataset-hash"
+    assert any("опубликована" in str(args[0]) for args in shown)

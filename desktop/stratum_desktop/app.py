@@ -26,8 +26,15 @@ from .connectivity import (
     default_statuses,
 )
 from .downloader import DownloadCancelled, DownloadError, download
-from .feedback import FeedbackError, FeedbackStore
-from .labeling import apply_labels, label_history
+from .arrival import ArrivalSummary, build_arrival_summary
+from .feedback import FeedbackError, FeedbackHistory, FeedbackStore
+from .labeling import (
+    BodyLabel,
+    LabelReport,
+    Surprise,
+    apply_labels,
+    label_history,
+)
 from .galaxy import (
     ApiGalaxy,
     Galaxy,
@@ -85,8 +92,16 @@ from .planner import (
 )
 from .publication import (
     DatasetReport,
+    PublicationOutcome,
     build_feedback_dataset,
     evaluate_publication,
+)
+from .reviews import (
+    RESOLUTION_UNREVIEWED,
+    ReviewEntry,
+    ReviewError,
+    ReviewState,
+    ReviewStore,
 )
 from .rules import RulePack, RulePackError, load_rule_pack
 from .services_window import ServicesWindow
@@ -215,6 +230,17 @@ class StratumApp:
             self.feedback_store = FeedbackStore(self.paths.feedback)
         except FeedbackError as exc:
             self.startup_warnings.append(f"feedback.jsonl отключён: {exc}")
+        self.review_store: ReviewStore | None = None
+        self.reviews = ReviewState()
+        try:
+            self.review_store = ReviewStore(self.paths.reviews)
+            self.reviews = self.review_store.load()
+            self.startup_warnings.extend(
+                f"surprise-reviews.jsonl: {warning}"
+                for warning in self.reviews.warnings
+            )
+        except ReviewError as exc:
+            self.startup_warnings.append(f"surprise-reviews.jsonl отключён: {exc}")
         self.model_store = ModelStore(self.paths.model)
         self.scorer: Scorer = self.model_store.load()
         self.startup_warnings.extend(self.model_store.warnings)
@@ -242,6 +268,14 @@ class StratumApp:
         self.picks: list[PlanetPick] = []
         self._last_note = ""
         self._last_fit_reason = ""
+        #: A candidate built by "Донастроить" waits here until "Применить".
+        #: It is never written to ``model.json`` on its own.
+        self._pending_publication: PublicationOutcome | None = None
+        self._pending_dataset: DatasetReport | None = None
+        self.label_report: LabelReport | None = None
+        self._feedback_history = FeedbackHistory()
+        #: Arrival cards are dismissed per visit, not globally.
+        self._arrival_dismissed = ""
 
         self.services_window: ServicesWindow | None = None
         self.status_pill: StatusPill | None = None
@@ -413,6 +447,9 @@ class StratumApp:
             rule_pack=self.rule_pack,
             rule_pack_error=self._rule_pack_error,
             include_optional=self.settings.extended_atmospheres,
+            on_review_arrival=self._on_review_arrival,
+            on_arrival_dismiss=self._on_arrival_dismiss,
+            label_for=self._label_for_pick,
         )
         self.neutron_tab = NeutronTab(
             self.page_host,
@@ -464,6 +501,8 @@ class StratumApp:
             on_reset=self._on_reset_model,
             on_rollback=self._on_rollback_model,
             on_open_observations=self._on_open_observations,
+            on_apply=self._on_apply_model,
+            on_resolve=self._on_resolve_review,
             theme=self.theme,
         )
         self._pages = {
@@ -1350,6 +1389,7 @@ class StratumApp:
     def _ingest_feedback(self, snapshot: JournalSnapshot) -> None:
         """Collect evidence, seal labels and keep write errors non-fatal."""
         if self.feedback_store is None or not snapshot.journal_file:
+            self._refresh_arrival()
             return
         try:
             history = self.feedback_store.ingest(snapshot.journal_file)
@@ -1358,6 +1398,8 @@ class StratumApp:
             self._feedback_error = ""
         except (OSError, FeedbackError) as exc:
             self._feedback_error = str(exc)
+        self._refresh_report()
+        self._refresh_arrival()
 
     def _apply_journal(
         self, snapshot: JournalSnapshot, *, reapply: bool = False
@@ -2149,95 +2191,229 @@ class StratumApp:
         except OSError as exc:
             self.startup_warnings.append(f"Статистика не сохранена: {exc}")
 
-        rows, dataset = self._learning_dataset()
+        rows, dataset, _label_report = self._learning_dataset()
         outcome = evaluate_publication(rows, self.scorer)
         if outcome.ok and outcome.scorer is not None:
-            try:
-                saved = self.model_store.publish(
-                    outcome.scorer,
-                    dataset_hash=outcome.dataset_hash,
-                    reason=outcome.reason,
-                )
-            except (OSError, ValueError) as exc:
-                self._last_fit_reason = f"публикация не записана: {exc}"
-                messagebox.showerror(
-                    "Обучение", f"Модель не опубликована: {exc}"
-                )
-                self._refresh_report()
-                self._refresh_stats()
-                return
-            self.scorer = saved
+            # Build the candidate, but do not touch model.json: publication is
+            # an explicit second action on the training page.
+            self._pending_publication = outcome
+            self._pending_dataset = dataset
             self._last_fit_reason = ""
-            self._rescore()
-            self.route_tab.clear_entries()
-            metrics = saved.metrics
-            lines = [
-                f"Размечено тел: {dataset.labelled}; строк обучения: "
-                f"{dataset.used} (seed {dataset.seed_rows}, "
-                f"feedback {dataset.feedback_rows}); систем: {dataset.systems}.",
-                f"Опубликована версия v{saved.version}; "
-                f"признаки v{saved.features_version}.",
-            ]
-            if metrics.auc is not None:
-                lines.append(f"AUC на обучающей выборке: {metrics.auc:.3f}")
-            if metrics.baseline_auc is not None:
-                lines.append(f"AUC приора: {metrics.baseline_auc:.3f}")
-            lines.append(
-                f"Строк: {metrics.n_positives} positive, "
-                f"{metrics.n_negatives} negative."
+            self._refresh_report()
+            self._refresh_stats()
+            messagebox.showinfo(
+                "Кандидат готов",
+                "\n".join(self._publication_lines(outcome, dataset))
+                + "\n\nАктивная модель не изменена. Проверьте метрики и нажмите "
+                "«Применить» на вкладке «Дообучение».",
             )
-            if outcome.holdout is not None:
-                holdout = outcome.holdout
-                lines.append("")
-                lines.append(
-                    "Time holdout: "
-                    f"Brier {outcome.previous.brier if outcome.previous else 'n/a'} "
-                    f"-> {holdout.brier}; "
-                    f"AUC {outcome.previous.auc if outcome.previous else 'n/a'} "
-                    f"-> {holdout.auc}; "
-                    f"ECE {outcome.previous.ece if outcome.previous else 'n/a'} "
-                    f"-> {holdout.ece}"
-                )
-            lines.append("")
-            lines.append(f"Причина: {outcome.reason}")
-            lines.append("")
-            lines.append(
-                "Напоминание: вероятности — это гипотезы. Проверяйте тела "
-                "в игре, а не доверяйте проценту вслепую."
-            )
-            messagebox.showinfo("Модель опубликована", "\n".join(lines))
-        else:
-            self._last_fit_reason = outcome.reason
-            details = (
-                f"Размечено тел: {dataset.labelled}; строк: {dataset.used}; "
-                f"систем: {dataset.systems}."
-            )
-            messagebox.showwarning(
-                "Модель не опубликована",
-                outcome.reason
-                + "\n\n"
-                + details
-                + "\n\nТекущая модель не изменена.",
-            )
+            return
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = outcome.reason
+        details = (
+            f"Размечено тел: {dataset.labelled}; строк: {dataset.used}; "
+            f"систем: {dataset.systems}."
+        )
+        messagebox.showwarning(
+            "Модель не обучена",
+            outcome.reason + "\n\n" + details + "\n\nТекущая модель не изменена.",
+        )
         self._refresh_report()
         self._refresh_stats()
 
-    def _learning_dataset(self) -> tuple[list[TrainingRow], DatasetReport]:
-        """Rows from frozen plan features plus the seed positives."""
-        seed_rows = seed_training_rows(self.seed)
-        if self.feedback_store is None:
-            report = DatasetReport().with_seed(seed_rows)
-            return list(report.rows), report
+    def _publication_lines(
+        self, outcome: PublicationOutcome, dataset: DatasetReport
+    ) -> list[str]:
+        """The same short candidate summary for the dialog and the tab."""
+        scorer = outcome.scorer
+        lines = [
+            f"Строк обучения: {dataset.used} "
+            f"(seed {dataset.seed_rows}, feedback {dataset.feedback_rows}); "
+            f"систем: {dataset.systems}.",
+            f"Размечено тел: {dataset.labelled}; "
+            f"исключено разбором противоречий: {dataset.skipped_reviewed}.",
+        ]
+        if scorer is not None:
+            metrics = scorer.metrics
+            if metrics.auc is not None:
+                lines.append(
+                    f"AUC на обучении {metrics.auc:.3f}; "
+                    f"строк {metrics.n_positives} positive / "
+                    f"{metrics.n_negatives} negative."
+                )
+            if outcome.holdout is not None:
+                holdout = outcome.holdout
+                previous = outcome.previous
+                lines.append(
+                    "Time holdout: "
+                    f"Brier {previous.brier if previous else 'n/a'} -> "
+                    f"{holdout.brier}; "
+                    f"AUC {previous.auc if previous else 'n/a'} -> "
+                    f"{holdout.auc}; "
+                    f"ECE {previous.ece if previous else 'n/a'} -> "
+                    f"{holdout.ece}"
+                )
+        lines.append(f"Причина: {outcome.reason}")
+        return lines
+
+    def _on_apply_model(self) -> None:
+        """Publish the waiting candidate after an explicit confirmation."""
+        outcome = self._pending_publication
+        dataset = self._pending_dataset
+        if outcome is None or outcome.scorer is None or dataset is None:
+            messagebox.showinfo(
+                "Применить модель",
+                "Сначала проверьте дообучение: кандидата на публикацию нет.",
+            )
+            return
+        if self._busy:
+            messagebox.showinfo(
+                "Применить модель", "Дождитесь окончания текущей операции"
+            )
+            return
+        if not messagebox.askyesno(
+            "Применить модель",
+            "\n".join(self._publication_lines(outcome, dataset))
+            + "\n\nТекущая модель будет заменена. Продолжить?",
+        ):
+            return
         try:
-            history = self.feedback_store.load()
-            report = build_feedback_dataset(history).with_seed(seed_rows)
-            if history.warnings:
-                self._feedback_error = "; ".join(history.warnings)
-            return list(report.rows), report
+            saved = self.model_store.publish(
+                outcome.scorer,
+                dataset_hash=outcome.dataset_hash,
+                reason=outcome.reason,
+            )
+        except (OSError, ValueError) as exc:
+            self._last_fit_reason = f"публикация не записана: {exc}"
+            self._refresh_report()
+            messagebox.showerror(
+                "Применить модель", f"Модель не опубликована: {exc}"
+            )
+            return
+        self.scorer = saved
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = ""
+        if self.results:
+            self._rescore()
+        self.route_tab.clear_entries()
+        self._refresh_report()
+        self._refresh_stats()
+        messagebox.showinfo(
+            "Модель опубликована",
+            f"Активная версия: v{saved.version}; "
+            f"признаки v{saved.features_version}.\n\n"
+            "Напоминание: вероятности — это гипотезы. Проверяйте тела "
+            "в игре, а не доверяйте проценту вслепую.",
+        )
+
+    # ------------------------------------------------------------------ #
+    # Arrival card and contradiction review
+    # ------------------------------------------------------------------ #
+
+    def _refresh_arrival(self) -> None:
+        snapshot = self._journal_snapshot
+        if snapshot is None:
+            self.route_tab.clear_arrival()
+            return
+        summary = build_arrival_summary(
+            snapshot,
+            self._feedback_history,
+            self.label_report or LabelReport(),
+        )
+        if summary is None:
+            self.route_tab.clear_arrival()
+            return
+        key = f"{summary.system_id64}:{summary.visit_id or summary.system_name}"
+        if key == self._arrival_dismissed:
+            self.route_tab.clear_arrival()
+            return
+        self.route_tab.set_arrival(summary)
+
+    def _on_arrival_dismiss(self, summary: ArrivalSummary) -> None:
+        self._arrival_dismissed = (
+            f"{summary.system_id64}:{summary.visit_id or summary.system_name}"
+        )
+
+    def _on_review_arrival(self, summary: ArrivalSummary) -> None:
+        """The arrival card opens the review tab, never a modal over the route."""
+        self.show_page("training")
+        self.training_tab.focus_review()
+
+    def _label_for_pick(self, pick: PlanetPick) -> BodyLabel | None:
+        report = self.label_report
+        if report is None:
+            return None
+        return report.for_body(
+            pick.system.id64,
+            pick.body.name,
+            system_name=pick.system.name,
+        )
+
+    def _on_resolve_review(self, surprise: Surprise, resolution: str) -> None:
+        if self.review_store is None:
+            messagebox.showerror(
+                "Противоречия",
+                "Файл surprise-reviews.jsonl отключён: разбор не сохранится.",
+            )
+            return
+        entry = ReviewEntry(
+            kind=surprise.kind,
+            system_id64=surprise.system_id64,
+            system_name=surprise.system_name,
+            body_name=surprise.body_name,
+            label=surprise.label,
+            predicted=surprise.predicted,
+            resolution=resolution,
+            note="",
+        )
+        try:
+            self.review_store.record(entry)
+            self.reviews = self.review_store.load()
+        except (OSError, ReviewError) as exc:
+            messagebox.showerror("Противоречия", f"Разбор не сохранён: {exc}")
+            return
+        if self._pending_publication is not None:
+            self._pending_publication = None
+            self._pending_dataset = None
+            self._last_fit_reason = (
+                "Состав датасета изменился после разбора противоречия; "
+                "кандидат снят, проверьте дообучение заново."
+            )
+        self._refresh_report()
+        self._refresh_arrival()
+
+    def _learning_dataset(
+        self,
+    ) -> tuple[list[TrainingRow], DatasetReport, LabelReport]:
+        """Rows from frozen plan features plus the seed positives.
+
+        Recomputes the label report at the same time: the body card and the
+        review tab need the same snapshot the dataset was built from.
+        """
+        seed_rows = seed_training_rows(self.seed)
+        history = FeedbackHistory()
+        if self.feedback_store is not None:
+            try:
+                history = self.feedback_store.load()
+                if history.warnings:
+                    self._feedback_error = "; ".join(history.warnings)
+                else:
+                    self._feedback_error = ""
+            except (OSError, FeedbackError, ValueError) as exc:
+                self._feedback_error = str(exc)
+        self._feedback_history = history
+        labels = label_history(history)
+        self.label_report = labels
+        try:
+            dataset = build_feedback_dataset(
+                history, reviews=self.reviews
+            ).with_seed(seed_rows)
         except (OSError, FeedbackError, ValueError) as exc:
             self._feedback_error = str(exc)
-            report = DatasetReport().with_seed(seed_rows)
-            return list(report.rows), report
+            dataset = DatasetReport().with_seed(seed_rows)
+        return list(dataset.rows), dataset, labels
 
     def _remember_plan_snapshots(
         self, plan: RoutePlan, results: list[SystemCandidates]
@@ -2277,6 +2453,8 @@ class StratumApp:
             messagebox.showwarning("Откат модели", outcome.reason)
             return
         self.scorer = outcome.scorer
+        self._pending_publication = None
+        self._pending_dataset = None
         self._last_fit_reason = outcome.reason
         if self.results:
             self._rescore()
@@ -2318,6 +2496,8 @@ class StratumApp:
             return
         self.model_store.clear()
         self.scorer = PriorScorer()
+        self._pending_publication = None
+        self._pending_dataset = None
         self._last_fit_reason = ""
         if self.results:
             self._rescore()
@@ -2353,7 +2533,7 @@ class StratumApp:
         return sum(1 for item in observations if item.scorer_kind == "learned")
 
     def _refresh_report(self) -> None:
-        rows, dataset = self._learning_dataset()
+        rows, dataset, labels = self._learning_dataset()
         extra = [
             f"Размечено тел: {dataset.labelled}; строк обучения: {dataset.used} "
             f"(seed {dataset.seed_rows}, feedback {dataset.feedback_rows}); "
@@ -2363,7 +2543,8 @@ class StratumApp:
             f"без плана {dataset.skipped_missing_plan}, "
             f"без кандидата {dataset.skipped_missing_candidate}, "
             f"старые признаки {dataset.skipped_legacy_features}, "
-            f"без признаков {dataset.skipped_missing_features}.",
+            f"без признаков {dataset.skipped_missing_features}, "
+            f"разобрано как недоверенное {dataset.skipped_reviewed}.",
             f"Версия признаков: {FEATURES_VERSION}; "
             f"версия меток: {dataset.label_version}.",
             f"Файл меток: {self.paths.feedback}",
@@ -2418,6 +2599,40 @@ class StratumApp:
             ]
         )
         self.training_tab.set_report(report(self.scorer, extra="\n".join(extra)))
+
+        resolutions = {
+            surprise.key: self.reviews.resolution_for(
+                surprise.kind, surprise.system_id64, surprise.body_name
+            )
+            for surprise in labels.surprises
+        }
+        self.training_tab.set_review(labels.surprises, resolutions)
+
+        pending = self._pending_publication
+        pending_dataset = self._pending_dataset
+        if pending is not None and pending_dataset is not None:
+            self.training_tab.set_learning(
+                summary="Кандидат готов. Проверьте метрики и нажмите «Применить».",
+                detail=" · ".join(
+                    self._publication_lines(pending, pending_dataset)
+                ),
+                ready=True,
+            )
+        elif self._last_fit_reason:
+            self.training_tab.set_learning(
+                summary="Кандидат не прошёл проверку; активная модель не изменена.",
+                detail=self._last_fit_reason,
+                ready=False,
+            )
+        else:
+            self.training_tab.set_learning(
+                summary="Кандидата на публикацию нет.",
+                detail=(
+                    "Нажмите «Проверить дообучение» на странице маршрута. "
+                    "Кандидат появится здесь и будет ждать «Применить»."
+                ),
+                ready=False,
+            )
 
     # ------------------------------------------------------------------ #
     # Export

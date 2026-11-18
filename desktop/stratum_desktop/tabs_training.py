@@ -1,13 +1,64 @@
-"""The "Обучение" tab: what the model currently is and how to reset it."""
+"""The "Обучение" tab: a gated model update and the contradiction review.
+
+The model must never be replaced silently.  "Проверить дообучение" only builds
+a candidate and leaves it on screen; the active model changes when the
+commander presses "Применить" and confirms.  Contradictions live on the second
+tab, where a verdict either keeps the row in training (model or rule error) or
+removes it from the next dataset (stale data, skipped body, bad evidence).
+"""
 
 from __future__ import annotations
 
 import tkinter as tk
+from functools import partial
 from tkinter import ttk
-from typing import Callable
+from typing import Callable, Mapping, Sequence
 
+from .labeling import (
+    SURPRISE_RULE_ERROR,
+    SURPRISE_UNEXPECTED_NEGATIVE,
+    SURPRISE_UNEXPECTED_POSITIVE,
+    Surprise,
+)
+from .reviews import (
+    RESOLUTION_BAD_EVIDENCE,
+    RESOLUTION_MODEL_ERROR,
+    RESOLUTION_PLAYER_SKIPPED,
+    RESOLUTION_RULE_ERROR,
+    RESOLUTION_STALE_DATA,
+    RESOLUTION_TITLES,
+    RESOLUTION_UNREVIEWED,
+)
 from .theme import Theme, get_theme
-from .widgets import Card, add_backdrop
+from .widgets import Card, CardTabs, Column, RowSpec, ScrollTable, add_backdrop
+
+REVIEW_COLUMNS: tuple[Column, ...] = (
+    Column("system", "Система", 150, "w"),
+    Column("body", "Тело", 170, "w"),
+    Column("kind", "Противоречие", 150, "w"),
+    Column("label", "Метка", 85, "center"),
+    Column("predicted", "Прогноз", 75, "center"),
+    Column("evidence", "Доказательства", 300, "w"),
+    Column("resolution", "Разбор", 130, "w"),
+)
+
+_KIND_TITLES = {
+    SURPRISE_RULE_ERROR: "ошибка правила",
+    SURPRISE_UNEXPECTED_POSITIVE: "неожиданная находка",
+    SURPRISE_UNEXPECTED_NEGATIVE: "неожиданная пустота",
+}
+
+_LABEL_TITLES = {
+    "positive": "находка",
+    "negative": "пусто",
+    "unknown": "неизвестно",
+    "censored": "не проверено",
+}
+
+
+def _short(text: str, limit: int = 140) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class TrainingTab(ttk.Frame):
@@ -19,92 +70,305 @@ class TrainingTab(ttk.Frame):
         on_reset: Callable[[], None],
         on_rollback: Callable[[], None],
         on_open_observations: Callable[[], None],
+        on_apply: Callable[[], None] | None = None,
+        on_resolve: Callable[[Surprise, str], None] | None = None,
         theme: Theme | None = None,
     ) -> None:
         super().__init__(master, padding=14)
         self.theme = theme or get_theme(None)
+        self._on_apply = on_apply
+        self._on_resolve = on_resolve
+        self._surprises: tuple[Surprise, ...] = ()
+        self._resolutions: dict[tuple[str, int, str], str] = {}
+        self._selected: int | None = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
         header = ttk.Frame(self)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        header.columnconfigure(1, weight=1)
+        header.columnconfigure(4, weight=1)
         add_backdrop(header, self.theme)
+        ttk.Button(header, text="Пересчитать отчёт", command=on_refresh).grid(
+            row=0, column=0
+        )
+        ttk.Button(header, text="Сбросить модель", command=on_reset).grid(
+            row=0, column=1, padx=(8, 0)
+        )
+        ttk.Button(header, text="Откатить модель", command=on_rollback).grid(
+            row=0, column=2, padx=(8, 0)
+        )
         ttk.Button(
-            header, text="Пересчитать отчёт", command=on_refresh
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
-            header, text="Показать журнал наблюдений", command=on_open_observations
-        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+            header, text="Файл наблюдений", command=on_open_observations
+        ).grid(row=0, column=3, padx=(8, 0))
 
-        report_card = Card(
+        card = Card(
             self,
-            title="Отчёт по модели",
-            note="Приор, обученная модель и калибровка — отдельные слои; отчёт говорит, что применено.",
-            theme=self.theme,
-        )
-        report_card.grid(row=1, column=0, sticky="nsew")
-        report_card.body.rowconfigure(0, weight=1)
-        report_card.body.columnconfigure(0, weight=1)
-        self.text = tk.Text(
-            report_card.body,
-            wrap="word",
-            height=26,
-            padx=12,
-            pady=12,
-            background=self.theme.cell_bg,
-            foreground=self.theme.text_fg,
-            insertbackground=self.theme.insert_fg,
-            selectbackground=self.theme.selection_bg,
-            selectforeground=self.theme.accent_fg,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=self.theme.border_fg,
-            font=("Consolas", 10),
-        )
-        self.text.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(
-            report_card.body, orient="vertical", command=self.text.yview
-        )
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.text.configure(yscrollcommand=scrollbar.set, state="disabled")
-        buttons = ttk.Frame(report_card.body)
-        buttons.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        ttk.Button(
-            buttons, text="Сбросить обучение", command=on_reset
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
-            buttons, text="Откатить модель", command=on_rollback
-        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
-
-        hint = Card(
-            self,
-            title="Как читать отчёт",
-            theme=self.theme,
-        )
-        hint.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        ttk.Label(
-            hint.body,
-            text=(
-                "До появления проверенных пустых систем "
-                "приложение показывает приор — это приоритет, а не вероятность. "
-                "После первого вылета с нулями включается обученная модель. "
-                "Калибровка — отдельный слой: она появляется только если "
-                "отложенная выборка подтверждает улучшение, и строка "
-                "«Калибровка» в отчёте говорит, применена ли она."
+            title="Обучение и противоречия",
+            note=(
+                "Кандидат публикуется только по кнопке «Применить». "
+                "Разбор противоречия решает, попадёт ли строка в следующий датасет."
             ),
-            style="CardHint.TLabel",
-            wraplength=900,
+            theme=self.theme,
+        )
+        card.grid(row=1, column=0, sticky="nsew")
+        card.body.rowconfigure(0, weight=1)
+        card.body.columnconfigure(0, weight=1)
+        self._tabs = CardTabs(card.body, theme=self.theme)
+        self._tabs.grid(row=0, column=0, sticky="nsew")
+
+        self._learn_page = ttk.Frame(
+            self._tabs, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
+        self._build_learn_page(self._learn_page)
+        self._tabs.add(self._learn_page, text="Дообучение")
+
+        self._review_page = ttk.Frame(
+            self._tabs, style="Card.TFrame", padding=(0, 8, 0, 0)
+        )
+        self._build_review_page(self._review_page)
+        self._tabs.add(self._review_page, text="Противоречия")
+
+    # ------------------------------------------------------------------ #
+    # Construction
+    # ------------------------------------------------------------------ #
+
+    def _build_learn_page(self, page: ttk.Frame) -> None:
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(3, weight=1)
+
+        self.learning_summary_var = tk.StringVar(value="Кандидата нет.")
+        self.learning_detail_var = tk.StringVar(value="")
+        ttk.Label(
+            page,
+            textvariable=self.learning_summary_var,
+            style="CardTitle.TLabel",
+            wraplength=760,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            page,
+            textvariable=self.learning_detail_var,
+            style="CardHint.TLabel",
+            wraplength=760,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
-        add_backdrop(self, self.theme)
+        actions = ttk.Frame(page, style="Card.TFrame")
+        actions.grid(row=2, column=0, sticky="w", pady=(10, 8))
+        self.apply_button = ttk.Button(
+            actions,
+            text="Применить",
+            style="Accent.TButton",
+            command=self._apply,
+            state="disabled",
+        )
+        self.apply_button.grid(row=0, column=0)
+        ttk.Label(
+            actions,
+            text="Активная модель не меняется до подтверждения.",
+            style="CardHint.TLabel",
+        ).grid(row=0, column=1, padx=(10, 0))
+
+        text_frame = ttk.Frame(page, style="Card.TFrame")
+        text_frame.grid(row=3, column=0, sticky="nsew")
+        text_frame.columnconfigure(0, weight=1)
+        text_frame.rowconfigure(0, weight=1)
+        self.report_text = tk.Text(
+            text_frame,
+            height=14,
+            wrap="word",
+            background=self.theme.window_bg,
+            foreground=self.theme.text_fg,
+            insertbackground=self.theme.text_fg,
+            relief="flat",
+            font=("Consolas", 9),
+            padx=8,
+            pady=6,
+        )
+        self.report_text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            text_frame, orient="vertical", command=self.report_text.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.report_text.configure(yscrollcommand=scrollbar.set)
+        self.report_text.configure(state="disabled")
+
+    def _build_review_page(self, page: ttk.Frame) -> None:
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+        ttk.Label(
+            page,
+            text=(
+                "Противоречие — это место, где журнал спорит с моделью или "
+                "правилом. Выберите строку и укажите, чья это ошибка. "
+                "«Ошибка модели» и «ошибка правила» остаются в обучении; "
+                "остальные разборы исключают строку из следующего датасета."
+            ),
+            style="CardHint.TLabel",
+            wraplength=820,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.review_table = ScrollTable(
+            page,
+            REVIEW_COLUMNS,
+            height=300,
+            theme=self.theme,
+            on_select=self._on_review_selected,
+        )
+        self.review_table.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+
+        actions = ttk.Frame(page, style="Card.TFrame")
+        actions.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self._resolution_buttons: list[ttk.Button] = []
+        for index, (resolution, title) in enumerate(
+            (
+                (RESOLUTION_MODEL_ERROR, "Ошибка модели"),
+                (RESOLUTION_RULE_ERROR, "Ошибка правила"),
+                (RESOLUTION_STALE_DATA, "Устаревшие данные"),
+                (RESOLUTION_PLAYER_SKIPPED, "Пропущено"),
+                (RESOLUTION_BAD_EVIDENCE, "Плохое доказательство"),
+                (RESOLUTION_UNREVIEWED, "Сбросить разбор"),
+            )
+        ):
+            button = ttk.Button(
+                actions,
+                text=title,
+                command=partial(self._resolve_selected, resolution),
+                state="disabled",
+            )
+            button.grid(
+                row=index // 3,
+                column=index % 3,
+                sticky="w",
+                padx=(0 if index % 3 == 0 else 8, 0),
+                pady=(0 if index < 3 else 6, 0),
+            )
+            self._resolution_buttons.append(button)
+
+        self.review_hint_var = tk.StringVar(value="Противоречий нет.")
+        ttk.Label(
+            page,
+            textvariable=self.review_hint_var,
+            style="CardHint.TLabel",
+            wraplength=820,
+            justify="left",
+        ).grid(row=3, column=0, sticky="w", pady=(8, 0))
+
+    # ------------------------------------------------------------------ #
+    # State
+    # ------------------------------------------------------------------ #
 
     def set_report(self, text: str) -> None:
-        self.text.configure(state="normal")
-        self.text.delete("1.0", "end")
-        self.text.insert("1.0", text)
-        self.text.configure(state="disabled")
+        self.report_text.configure(state="normal")
+        self.report_text.delete("1.0", "end")
+        self.report_text.insert("1.0", text)
+        self.report_text.configure(state="disabled")
+
+    def set_learning(
+        self, *, summary: str, detail: str = "", ready: bool = False
+    ) -> None:
+        """Show whether a candidate waits for the explicit "Применить"."""
+        self.learning_summary_var.set(summary)
+        self.learning_detail_var.set(detail)
+        self.apply_button.configure(state="normal" if ready else "disabled")
+
+    def set_review(
+        self,
+        surprises: Sequence[Surprise],
+        resolutions: Mapping[tuple[str, int, str], str] | None = None,
+    ) -> None:
+        """Replace the contradiction table and the verdict shown for each row."""
+        self._surprises = tuple(surprises)
+        self._resolutions = dict(resolutions or {})
+        if not self._surprises:
+            self._selected = None
+        elif self._selected is None or self._selected >= len(self._surprises):
+            self._selected = 0
+        self._render_reviews()
+
+    def focus_review(self) -> None:
+        """Bring the review tab forward, used by the arrival card."""
+        self._tabs.select(1)
+        for index, surprise in enumerate(self._surprises):
+            if self._resolution_for(surprise) == RESOLUTION_UNREVIEWED:
+                self._selected = index
+                break
+        self._render_reviews()
+
+    def selected_surprise(self) -> Surprise | None:
+        if self._selected is None:
+            return None
+        if 0 <= self._selected < len(self._surprises):
+            return self._surprises[self._selected]
+        return None
+
+    # ------------------------------------------------------------------ #
+    # Review actions
+    # ------------------------------------------------------------------ #
+
+    def _resolution_for(self, surprise: Surprise) -> str:
+        return self._resolutions.get(surprise.key, RESOLUTION_UNREVIEWED)
+
+    def _render_reviews(self) -> None:
+        rows: list[RowSpec] = []
+        for index, surprise in enumerate(self._surprises):
+            resolution = self._resolution_for(surprise)
+            predicted = (
+                f"{surprise.predicted:.0%}"
+                if surprise.predicted is not None
+                else "—"
+            )
+            rows.append(
+                RowSpec(
+                    values={
+                        "system": surprise.system_name or "—",
+                        "body": surprise.body_name,
+                        "kind": _KIND_TITLES.get(surprise.kind, surprise.kind),
+                        "label": _LABEL_TITLES.get(surprise.label, surprise.label),
+                        "predicted": predicted,
+                        "evidence": _short("; ".join(surprise.evidence)),
+                        "resolution": RESOLUTION_TITLES.get(
+                            resolution, resolution
+                        ),
+                    },
+                    highlight=index == self._selected,
+                )
+            )
+        self.review_table.render(rows)
+
+        selected = self.selected_surprise()
+        if selected is None:
+            self.review_hint_var.set(
+                "Противоречий нет. Это не значит, что модель верна: "
+                "просто журнал пока не спорит с ней."
+            )
+        else:
+            resolution = self._resolution_for(selected)
+            evidence = "; ".join(selected.evidence) or "доказательств нет"
+            self.review_hint_var.set(
+                f"{selected.system_name} · {selected.body_name} · "
+                f"{_KIND_TITLES.get(selected.kind, selected.kind)} · "
+                f"сейчас: {RESOLUTION_TITLES.get(resolution, resolution)} · "
+                f"{evidence}"
+            )
+        state = "normal" if selected is not None else "disabled"
+        for button in self._resolution_buttons:
+            button.configure(state=state)
+
+    def _on_review_selected(self, index: int) -> None:
+        if 0 <= index < len(self._surprises):
+            self._selected = index
+            self._render_reviews()
+
+    def _resolve_selected(self, resolution: str) -> None:
+        surprise = self.selected_surprise()
+        if surprise is None or self._on_resolve is None:
+            return
+        self._on_resolve(surprise, resolution)
+
+    def _apply(self) -> None:
+        if self._on_apply is not None:
+            self._on_apply()
 
 
-__all__ = ["TrainingTab"]
+__all__ = ["REVIEW_COLUMNS", "TrainingTab"]

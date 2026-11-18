@@ -276,6 +276,47 @@ class LabelReport:
             "planned_visits": self.planned_visits,
         }
 
+    def for_body(
+        self,
+        system_id64: int,
+        body_name: str,
+        *,
+        system_name: str = "",
+    ) -> BodyLabel | None:
+        """The stored label for one body, or ``None`` when it was never seen.
+
+        The body card asks this for a route planet that may not have been
+        visited yet.  A missing label is a normal answer, not an error: it means
+        the journal has no evidence and the percentage is still a prediction.
+        """
+        wanted = _fold(body_name)
+        if not wanted:
+            return None
+        folded_system = _fold(system_name)
+        for label in self.labels:
+            if system_id64 and label.system_id64 and label.system_id64 != system_id64:
+                continue
+            if not system_id64 and folded_system and label.system_name:
+                if _fold(label.system_name) != folded_system:
+                    continue
+            name = _fold(label.body_name)
+            if name == wanted:
+                return label
+        # The galaxy dump and the journal occasionally disagree by a suffix
+        # (``A 1`` vs ``A 1 a``); the plan matcher already accepts that.
+        for label in self.labels:
+            if system_id64 and label.system_id64 and label.system_id64 != system_id64:
+                continue
+            if not system_id64 and folded_system and label.system_name:
+                if _fold(label.system_name) != folded_system:
+                    continue
+            name = _fold(label.body_name)
+            if name and (
+                name.endswith(" " + wanted) or wanted.endswith(" " + name)
+            ):
+                return label
+        return None
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "label_version": self.version,

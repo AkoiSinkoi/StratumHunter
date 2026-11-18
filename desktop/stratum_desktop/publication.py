@@ -36,6 +36,7 @@ from .model import (
     fingerprint,
     fit,
 )
+from .reviews import ReviewState
 
 #: A publication must beat the previous model on the holdout by more than
 #: rounding noise.  A tie is not evidence that the new model is better.
@@ -63,6 +64,7 @@ class DatasetReport:
     skipped_missing_candidate: int = 0
     skipped_legacy_features: int = 0
     skipped_missing_features: int = 0
+    skipped_reviewed: int = 0
     systems: int = 0
     label_version: int = LABEL_VERSION
 
@@ -87,6 +89,7 @@ class DatasetReport:
             + self.skipped_missing_candidate
             + self.skipped_legacy_features
             + self.skipped_missing_features
+            + self.skipped_reviewed
         )
 
     def with_seed(self, seed_rows: Sequence[TrainingRow]) -> DatasetReport:
@@ -200,12 +203,20 @@ def _valid_features(values: Sequence[float]) -> bool:
     )
 
 
-def build_feedback_dataset(history: FeedbackHistory) -> DatasetReport:
+def build_feedback_dataset(
+    history: FeedbackHistory,
+    *,
+    reviews: ReviewState | None = None,
+) -> DatasetReport:
     """Turn decided labels into rows with the features frozen in the plan.
 
     A label without a plan, a plan without features, or a plan from another
     feature version is skipped and counted.  Reconstructing the vector from the
     current galaxy would leak present-day data into an old decision.
+
+    A contradiction the commander marked as stale, skipped or badly evidenced
+    is skipped too: its stored label may be real, but the evidence cannot be
+    trusted as a training signal.
     """
     report = label_history(history)
     visits_by_id = {visit.visit_id: visit for visit in history.visits}
@@ -223,12 +234,19 @@ def build_feedback_dataset(history: FeedbackHistory) -> DatasetReport:
         "no_candidate": 0,
         "legacy": 0,
         "no_features": 0,
+        "reviewed": 0,
     }
     for label in report.labels:
         if label.label not in (LABEL_POSITIVE, LABEL_NEGATIVE):
             counters["unlabelled"] += 1
             continue
         counters["labelled"] += 1
+        if reviews is not None and any(
+            reviews.is_excluded(kind, label.system_id64, label.body_name)
+            for kind in label.surprise_kinds
+        ):
+            counters["reviewed"] += 1
+            continue
         stored_version = _stored_label_version(label, visits_by_id)
         if stored_version and stored_version != LABEL_VERSION:
             counters["stale"] += 1
@@ -277,6 +295,7 @@ def build_feedback_dataset(history: FeedbackHistory) -> DatasetReport:
         skipped_missing_candidate=counters["no_candidate"],
         skipped_legacy_features=counters["legacy"],
         skipped_missing_features=counters["no_features"],
+        skipped_reviewed=counters["reviewed"],
         systems=len({row.group for row in rows}),
     )
 

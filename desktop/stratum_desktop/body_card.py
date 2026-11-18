@@ -14,6 +14,12 @@ from tkinter import ttk
 from typing import Callable, Sequence, cast
 
 from .explain import BranchVerdict, Explanation, Factor, explain_body
+from .labeling import (
+    LABEL_CENSORED,
+    LABEL_NEGATIVE,
+    LABEL_POSITIVE,
+    BodyLabel,
+)
 from .planner import PlanetPick
 from .rules import RulePack, VariantRule
 from .theme import Theme
@@ -42,6 +48,7 @@ class BodyCardWindow(tk.Toplevel):
         picks: Sequence[PlanetPick],
         selected: PlanetPick | None = None,
         include_optional: bool = False,
+        label_for: Callable[[PlanetPick], BodyLabel | None] | None = None,
         on_close: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(master)
@@ -50,6 +57,7 @@ class BodyCardWindow(tk.Toplevel):
         self._theme = theme
         self._pack = pack
         self._include_optional = include_optional
+        self._label_for = label_for
         self._on_close = on_close
         self.picks = tuple(picks)
         self._index = self._index_of(selected) if selected is not None else 0
@@ -74,6 +82,8 @@ class BodyCardWindow(tk.Toplevel):
         self.rejected_var = tk.StringVar()
         self.unverified_var = tk.StringVar()
         self.provenance_var = tk.StringVar()
+        self.label_var = tk.StringVar()
+        self.evidence_var = tk.StringVar()
 
         self._build()
         self.select(self._index)
@@ -185,8 +195,29 @@ class BodyCardWindow(tk.Toplevel):
             theme=self._theme,
         )
         self.card.grid(row=4, column=0, sticky="nsew", pady=(10, 8))
-        self.card.body.rowconfigure(0, weight=1)
+        self.card.body.rowconfigure(2, weight=1)
         self.card.body.columnconfigure(0, weight=1)
+
+        self._status_label = tk.Label(
+            self.card.body,
+            textvariable=self.label_var,
+            background=self._theme.panel_bg,
+            foreground=self._theme.text_fg,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            justify="left",
+        )
+        self._status_label.grid(row=0, column=0, sticky="ew")
+        self._evidence_label = tk.Label(
+            self.card.body,
+            textvariable=self.evidence_var,
+            background=self._theme.panel_bg,
+            foreground=self._theme.muted_fg,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+        )
+        self._evidence_label.grid(row=1, column=0, sticky="ew", pady=(2, 0))
 
         self.factors_table = ScrollTable(
             self.card.body,
@@ -194,7 +225,7 @@ class BodyCardWindow(tk.Toplevel):
             height=280,
             theme=self._theme,
         )
-        self.factors_table.grid(row=0, column=0, sticky="nsew")
+        self.factors_table.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
 
         self._matched_label = tk.Label(
             self.card.body,
@@ -205,7 +236,7 @@ class BodyCardWindow(tk.Toplevel):
             anchor="w",
             justify="left",
         )
-        self._matched_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._matched_label.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self._rejected_label = tk.Label(
             self.card.body,
             textvariable=self.rejected_var,
@@ -215,7 +246,7 @@ class BodyCardWindow(tk.Toplevel):
             anchor="w",
             justify="left",
         )
-        self._rejected_label.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self._rejected_label.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         self._unverified_label = tk.Label(
             self.card.body,
             textvariable=self.unverified_var,
@@ -225,7 +256,7 @@ class BodyCardWindow(tk.Toplevel):
             anchor="w",
             justify="left",
         )
-        self._unverified_label.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        self._unverified_label.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         self.card.body.bind("<Configure>", self._on_body_configure)
 
         footer = tk.Frame(outer, background=self._theme.window_bg)
@@ -264,6 +295,7 @@ class BodyCardWindow(tk.Toplevel):
             f"{explanation.pack_title} · версия {explanation.pack_version} · "
             f"{explanation.source_name}, проверено {explanation.reviewed}."
         )
+        self._refresh_label(pick)
 
         self.factor_rows = self._rows(explanation)
         self.factors_table.render(self.factor_rows)
@@ -280,6 +312,51 @@ class BodyCardWindow(tk.Toplevel):
             self._unverified_label.grid()
         else:
             self._unverified_label.grid_remove()
+
+    def _refresh_label(self, pick: PlanetPick) -> None:
+        """Show what the journal already knows about this body, if anything."""
+        label = self._label_for(pick) if self._label_for is not None else None
+        if label is None:
+            self.label_var.set(
+                "Метка журнала: нет наблюдений — тело ещё не проверялось."
+            )
+            self.evidence_var.set("")
+            self._status_label.configure(foreground=self._theme.muted_fg)
+            self._evidence_label.grid_remove()
+            return
+
+        title = {
+            LABEL_POSITIVE: "положительная",
+            LABEL_NEGATIVE: "отрицательная",
+            LABEL_CENSORED: "не проверено",
+        }.get(label.label, "пока неизвестна")
+        source = {
+            "journal": "журнал",
+            "manual": "вручную",
+            "plan": "план",
+        }.get(label.source, label.source or "—")
+        text = f"Метка журнала: {title} ({source})"
+        if label.reason:
+            text += f" · {label.reason}"
+        if label.label_version:
+            text += f" · v{label.label_version}"
+        self.label_var.set(text)
+
+        if label.label == LABEL_POSITIVE:
+            colour = self._theme.accent_fg
+        elif label.label == LABEL_NEGATIVE:
+            colour = self._theme.status_off_fg
+        else:
+            colour = self._theme.muted_fg
+        self._status_label.configure(foreground=colour)
+
+        evidence = "; ".join(item for item in label.evidence if item)
+        if evidence:
+            self.evidence_var.set(f"Доказательства: {evidence}")
+            self._evidence_label.grid()
+        else:
+            self.evidence_var.set("")
+            self._evidence_label.grid_remove()
 
     def _rows(self, explanation: Explanation) -> list[RowSpec]:
         shown: tuple[BranchVerdict, ...] = (
@@ -317,6 +394,8 @@ class BodyCardWindow(tk.Toplevel):
     def _on_body_configure(self, event: tk.Event) -> None:
         wrap = max(320, int(event.width) - 40)
         for label in (
+            self._status_label,
+            self._evidence_label,
             self._matched_label,
             self._rejected_label,
             self._unverified_label,

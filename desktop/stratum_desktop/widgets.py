@@ -456,8 +456,10 @@ class ScrollTable(ttk.Frame):
     """Header plus rows, scrolled vertically, rebuilt on every render.
 
     ``on_activate`` is called with the 0-based row index on a double click.
-    Editable cells keep their own double-click (selecting a word), so only the
-    frame and the read-only labels carry the handler.
+    ``on_select`` is called on a single click; the training review uses it to
+    pick the contradiction the buttons below the table act on.  Editable cells
+    keep their own double-click (selecting a word), so only the frame and the
+    read-only labels carry the handler.
     """
 
     def __init__(
@@ -468,12 +470,14 @@ class ScrollTable(ttk.Frame):
         height: int = 360,
         theme: Theme | None = None,
         on_activate: Callable[[int], None] | None = None,
+        on_select: Callable[[int], None] | None = None,
     ) -> None:
         super().__init__(master)
         self._columns = tuple(columns)
         self.theme = theme or get_theme("light")
         self._entries: list[ttk.Entry] = []
         self._on_activate = on_activate
+        self._on_select = on_select
 
         # ttk widgets cannot draw a border, so the warm 1 px outline of the
         # dashboard cards is a tk.Frame with a 1 px inset around the canvas
@@ -630,6 +634,8 @@ class ScrollTable(ttk.Frame):
             frame.bind(
                 "<Double-Button-1>", partial(self._activate, index - 1)
             )
+        if self._on_select is not None:
+            frame.bind("<Button-1>", partial(self._select, index - 1))
         for column_index, column in enumerate(self._columns):
             value = row.values.get(column.key, "")
             widget: tk.Misc
@@ -671,9 +677,20 @@ class ScrollTable(ttk.Frame):
                     "<Double-Button-1>", partial(self._activate, index - 1)
                 )
                 widget.configure(cursor="hand2")
+            if self._on_select is not None and not column.editable:
+                widget.bind(
+                    "<Button-1>", partial(self._select, index - 1)
+                )
+                widget.configure(cursor="hand2")
 
     def _activate(self, index: int, _event: tk.Event) -> str:
         callback = self._on_activate
+        if callback is not None and 0 <= index < len(self._rows):
+            callback(index)
+        return "break"
+
+    def _select(self, index: int, _event: tk.Event) -> str:
+        callback = self._on_select
         if callback is not None and 0 <= index < len(self._rows):
             callback(index)
         return "break"

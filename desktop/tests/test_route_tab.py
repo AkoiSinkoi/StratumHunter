@@ -12,11 +12,13 @@ import math
 import time
 import tkinter as tk
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from stratum_desktop import tabs_route
+from stratum_desktop.arrival import ArrivalSummary
 from stratum_desktop.galaxy import Body, SystemRef
 from stratum_desktop.planner import (
     BodyScore,
@@ -886,3 +888,76 @@ def test_the_card_is_opened_once_and_then_reused(
     assert tab._body_window is None
     window.exists = False
     assert tab.open_body_card(picks[0]) is not window
+
+
+def _arrival(**overrides: Any) -> ArrivalSummary:
+    base = ArrivalSummary(
+        system_id64=7,
+        system_name="Test 7",
+        visit_id="visit-7",
+        plan_id="plan-7",
+    )
+    return replace(base, **overrides)
+
+
+def test_the_arrival_card_can_be_shown_and_dismissed(tab: RouteTab) -> None:
+    assert tab.arrival is None
+    assert not tab.arrival_card.grid_info()
+
+    tab.set_arrival(
+        _arrival(
+            planned=4,
+            best_body="A 1",
+            best_probability=0.8,
+            dss=2,
+            finds=3,
+            positives=2,
+            negatives=1,
+        )
+    )
+
+    assert tab.arrival is not None
+    assert tab.arrival_card.grid_info()
+    assert tab.arrival_title_var.get() == "Test 7"
+    detail = tab.arrival_detail_var.get()
+    assert "План на прилёт: 4 тел" in detail
+    assert "DSS: 2" in detail
+    assert "Находки: 3" in detail
+
+    tab._on_arrival_skip()
+
+    assert tab.arrival is None
+    assert not tab.arrival_card.grid_info()
+
+
+def test_the_arrival_card_reports_a_missing_plan(tab: RouteTab) -> None:
+    tab.set_arrival(_arrival(plan_missing=True, note="маршрут построен после прилёта"))
+
+    detail = tab.arrival_detail_var.get()
+    assert "Плана на прилёт не было" in detail
+    assert "маршрут построен после прилёта" in detail
+
+
+def test_reviewing_an_arrival_calls_the_callback_without_a_modal(
+    root: tk.Tk,
+) -> None:
+    seen: list[ArrivalSummary] = []
+    tab = RouteTab(
+        root,
+        on_calculate=lambda: None,
+        on_cancel=lambda: None,
+        on_learn=lambda: None,
+        on_export=lambda: None,
+        on_copy_planets=lambda: None,
+        on_review_arrival=seen.append,
+    )
+    try:
+        summary = _arrival()
+        tab.set_arrival(summary)
+
+        tab._on_arrival_review()
+
+        assert seen == [summary]
+        assert tab.arrival is summary
+    finally:
+        tab.destroy()

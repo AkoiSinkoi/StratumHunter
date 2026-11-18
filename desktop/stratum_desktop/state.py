@@ -37,6 +37,10 @@ class AppPaths:
         return self.directory / "feedback.jsonl"
 
     @property
+    def reviews(self) -> Path:
+        return self.directory / "surprise-reviews.jsonl"
+
+    @property
     def model(self) -> Path:
         return self.directory / "model.json"
 
