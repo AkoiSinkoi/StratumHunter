@@ -87,6 +87,12 @@ class Settings:
     #: Celestial body search has no range filter on this field, so the screen
     #: applies it locally.  Zero means "no ceiling".
     terraform_max_arrival_ls: float = 0.0
+    # Colonisation owns its inputs too.  The radius is a game rule fixed at
+    # 15 ly, so it is not a setting; the anchor, result limit and the "hide
+    # systems with a permanent port" switch are.
+    colonization_start_system: str = ""
+    colonization_limit: int = 50
+    colonization_hide_occupied: bool = True
 
     @property
     def corridor(self) -> float:
@@ -205,6 +211,23 @@ class Settings:
             )
             terraform_landable = defaults.terraform_landable
 
+        # Keep this ceiling in step with ``colonization.MAX_LIMIT``.  Importing
+        # the mode module here would drag galaxy/httpx into settings for one
+        # integer, so the number is repeated with a test pinning the pair.
+        colonization_limit = payload.get(
+            "colonization_limit", defaults.colonization_limit
+        )
+        colonization_limit_value = _as_int(colonization_limit)
+        if (
+            colonization_limit_value is None
+            or not 1 <= colonization_limit_value <= 200
+        ):
+            problems.append(
+                f"«colonization_limit»: значение {colonization_limit!r} "
+                f"недопустимо, взято {defaults.colonization_limit}"
+            )
+            colonization_limit_value = defaults.colonization_limit
+
         settings = cls(
             source=str(source),
             database_path=text("database_path"),
@@ -237,6 +260,9 @@ class Settings:
             terraform_max_arrival_ls=number(
                 "terraform_max_arrival_ls", minimum=0.0
             ),
+            colonization_start_system=text("colonization_start_system"),
+            colonization_limit=colonization_limit_value,
+            colonization_hide_occupied=boolean("colonization_hide_occupied"),
         )
         return settings, problems
 

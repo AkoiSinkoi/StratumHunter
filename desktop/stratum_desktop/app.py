@@ -41,8 +41,17 @@ from .galaxy import (
     Galaxy,
     GalaxyError,
     RouteWaypoint,
+    StationSearchPage,
     SystemRef,
+    SystemSearchPage,
     open_galaxy,
+)
+from .colonization import (
+    Branch,
+    ColonizationCancelled,
+    ColonizationQuery,
+    ColonizationResult,
+    collect_colony_systems,
 )
 from .importer import DumpError, ImportCancelled, import_dump
 from .journal import (
@@ -112,8 +121,8 @@ from .snapshots import snapshot_plans
 from .state import AppPaths, ModelStore
 from .stats import Confirmation, StatsStore, observation_key
 from .tabs_route import RouteTab
+from .tabs_colonization import ColonizationTab
 from .tabs_neutron import NeutronTab
-from .tabs_placeholder import ModePlaceholder
 from .tabs_settings import SettingsTab
 from .tabs_stats import StatsTab
 from .tabs_terraform import TerraformTab
@@ -296,6 +305,10 @@ class StratumApp:
         self.current_page = mode_spec(self.settings.mode).page
         self.neutron_route: NeutronRoute | None = None
         self.terraform_result: TerraformResult | None = None
+        self.colonization_result: ColonizationResult | None = None
+        self.colonization_branch: Branch | None = None
+        self.colonization_stations: StationSearchPage | None = None
+        self.colonization_station_note = ""
         self._pages: dict[str, Any] = {}
         self._page_titles = {
             "route": "Маршрут",
@@ -499,10 +512,12 @@ class StratumApp:
             on_suggest=self._suggest_systems,
             theme=self.theme,
         )
-        self.colonization_tab = ModePlaceholder(
+        self.colonization_tab = ColonizationTab(
             self.page_host,
-            spec=mode_spec("colonization"),
-            on_open_settings=lambda: self.show_page("settings"),
+            on_new_branch=self._on_colonization_new,
+            on_continue_branch=self._on_colonization_continue,
+            on_cancel=self._on_cancel,
+            on_suggest=self._suggest_systems,
             theme=self.theme,
         )
         self.training_tab = TrainingTab(
@@ -564,6 +579,7 @@ class StratumApp:
         self.route_tab.set_jump_range(self.settings.jump_range)
         self.neutron_tab.apply(self.settings)
         self.terraform_tab.apply(self.settings)
+        self.colonization_tab.apply(self.settings)
 
     def _rebuild_ui(self) -> None:
         """Recreate the window contents after a theme switch."""
@@ -576,6 +592,7 @@ class StratumApp:
             self.neutron_tab.use_neutron(),
         )
         terraform_values = self.terraform_tab.form_state()
+        colonization_values = self.colonization_tab.form_state()
         self.services_window = None
         for child in self.root.winfo_children():
             child.destroy()
@@ -586,6 +603,7 @@ class StratumApp:
         self.neutron_tab.jump_var.set(neutron_values[2])
         self.neutron_tab.neutron_var.set(neutron_values[3])
         self.terraform_tab.restore_form_state(terraform_values)
+        self.colonization_tab.restore_form_state(colonization_values)
         self._update_service_views()
         if typed:
             self.route_tab.restore_found_texts(typed)
@@ -597,6 +615,16 @@ class StratumApp:
             self.neutron_tab.show_route(self.neutron_route)
         if self.terraform_result is not None:
             self.terraform_tab.show_result(self.terraform_result)
+        if (
+            self.colonization_result is not None
+            and self.colonization_branch is not None
+        ):
+            self.colonization_tab.show_result(
+                self.colonization_result,
+                self.colonization_branch,
+                self.colonization_stations,
+                self.colonization_station_note,
+            )
         self.show_page(previous_page)
         self._refresh_report()
         self._refresh_stats()
@@ -848,6 +876,14 @@ class StratumApp:
             settings.terraform_landable = self.terraform_tab.landable()
             arrival = self.terraform_tab.max_arrival_ls()
             settings.terraform_max_arrival_ls = arrival or 0.0
+        if self.current_page == "colonization":
+            settings.colonization_start_system = (
+                self.colonization_tab.start_system()
+            )
+            settings.colonization_limit = self.colonization_tab.limit()
+            settings.colonization_hide_occupied = (
+                self.colonization_tab.hide_occupied()
+            )
         return settings
 
     def _on_save_settings(self) -> None:
@@ -2057,6 +2093,230 @@ class StratumApp:
                 galaxy.close()
             self._post("terraform_finished", None)
 
+    # ------------------------------------------------------------------ #
+    # Colonisation
+    # ------------------------------------------------------------------ #
+
+    def _on_colonization_new(self) -> None:
+        if self._busy:
+            return
+        try:
+            settings = self._collect_settings()
+            start = self.colonization_tab.start_system()
+            limit = self.colonization_tab.limit()
+            hide = self.colonization_tab.hide_occupied()
+        except ValueError as exc:
+            messagebox.showerror("Колонизация", str(exc))
+            return
+        if settings.source != "api":
+            messagebox.showerror(
+                "Колонизация",
+                "Поиск систем для колонизации идёт только через Spansh API. "
+                "Локальная база хранит лишь landable HMC и не знает "
+                "население, флаги колонизации и станции.",
+            )
+            return
+        if not start:
+            messagebox.showwarning("Колонизация", "Укажите начальную систему")
+            return
+
+        settings.colonization_start_system = start
+        settings.colonization_limit = limit
+        settings.colonization_hide_occupied = hide
+        self.settings = settings
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror("Колонизация", f"Не удалось сохранить: {exc}")
+            return
+        self.settings_tab.apply_colonization(settings)
+
+        self.colonization_result = None
+        self.colonization_branch = None
+        self.colonization_stations = None
+        self.colonization_station_note = ""
+        self.colonization_tab.reset_branch()
+        self._begin_colonization(settings, start, limit, hide, None)
+
+    def _on_colonization_continue(self) -> None:
+        if self._busy:
+            return
+        branch = self.colonization_tab.branch()
+        selected = self.colonization_tab.selected_system()
+        if branch is None:
+            messagebox.showwarning(
+                "Колонизация",
+                "Сначала начните ветку: «Продолжить» требует готовую цепочку.",
+            )
+            return
+        if selected is None:
+            messagebox.showwarning(
+                "Колонизация",
+                "Выберите следующую систему в таблице результатов.",
+            )
+            return
+        try:
+            next_branch = branch.extend(selected)
+        except ValueError as exc:
+            messagebox.showerror("Колонизация", str(exc))
+            return
+        try:
+            settings = self._collect_settings()
+            limit = self.colonization_tab.limit()
+            hide = self.colonization_tab.hide_occupied()
+        except ValueError as exc:
+            messagebox.showerror("Колонизация", str(exc))
+            return
+        if settings.source != "api":
+            messagebox.showerror(
+                "Колонизация",
+                "Продолжение ветки идёт только через Spansh API.",
+            )
+            return
+
+        settings.colonization_limit = limit
+        settings.colonization_hide_occupied = hide
+        self.settings = settings
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror("Колонизация", f"Не удалось сохранить: {exc}")
+            return
+        self.settings_tab.apply_colonization(settings)
+
+        self.colonization_result = None
+        self.colonization_stations = None
+        self.colonization_station_note = ""
+        self._begin_colonization(
+            settings, selected.name, limit, hide, next_branch
+        )
+
+    def _begin_colonization(
+        self,
+        settings: Settings,
+        start_name: str,
+        limit: int,
+        hide: bool,
+        branch: Branch | None,
+    ) -> None:
+        self._cancel.clear()
+        self._set_busy(True)
+        self._run_started = time.monotonic()
+        self._elapsed_shown = -1
+        self.colonization_tab.clear_result("Идёт поиск...")
+        self.colonization_tab.set_progress(None, "Соединение со Spansh…")
+        self._worker = threading.Thread(
+            target=self._colonization_worker,
+            args=(settings, start_name, limit, hide, branch),
+            daemon=True,
+        )
+        self._worker.start()
+
+    def _colonization_worker(
+        self,
+        settings: Settings,
+        start_name: str,
+        limit: int,
+        hide: bool,
+        branch: Branch | None,
+    ) -> None:
+        """Resolve the anchor, walk claimable systems, then read stations.
+
+        The station call is deliberately separate: a system search that
+        succeeds must still show its candidates when the station endpoint is
+        unavailable.  The logistics card then says the station list was not
+        read instead of pretending there is no site.
+        """
+        galaxy: Galaxy | None = None
+        try:
+            galaxy = open_galaxy(
+                database=None,
+                cache_directory=self.paths.cache,
+                base_url=settings.base_url,
+            )
+            if not isinstance(galaxy, ApiGalaxy):
+                raise GalaxyError(
+                    "Поиск систем для колонизации идёт только через Spansh API."
+                )
+            api = galaxy
+            if branch is None:
+                anchor = api.find_system(start_name)
+                if anchor is None:
+                    raise GalaxyError(f"Система «{start_name}» не найдена")
+                branch = Branch.start(anchor)
+            else:
+                anchor = branch.last
+            query = ColonizationQuery(
+                anchor=anchor,
+                limit=limit,
+                hide_occupied=hide,
+            )
+            self._post(
+                "colonization_progress",
+                (
+                    None,
+                    f"Ищу свободные системы вокруг {anchor.name} "
+                    f"в радиусе 15 св. лет…",
+                ),
+            )
+
+            def fetch(page: int, size: int) -> SystemSearchPage:
+                return api.colonization_systems(
+                    anchor, query.radius_ly, page=page, size=size
+                )
+
+            def on_page(scanned: int, total: int | None, accepted: int) -> None:
+                fraction = (
+                    min(1.0, scanned / total)
+                    if total is not None and total > 0
+                    else None
+                )
+                message = f"Просмотрено строк: {scanned}"
+                if total is not None:
+                    message += f" из {total}"
+                message += f"; подходит систем: {accepted}"
+                self._post("colonization_progress", (fraction, message))
+
+            result = collect_colony_systems(
+                fetch,
+                query,
+                on_page=on_page,
+                cancel=self._cancel.is_set,
+            )
+            if self._cancel.is_set():
+                raise ColonizationCancelled
+
+            self._post(
+                "colonization_progress",
+                (None, "Читаю станции якоря…"),
+            )
+            stations: StationSearchPage | None = None
+            station_note = ""
+            try:
+                stations = api.stations_in_system(anchor)
+            except (GalaxyError, OSError) as exc:
+                station_note = str(exc)
+            self._post(
+                "colonization_results",
+                (result, branch, stations, station_note),
+            )
+        except ColonizationCancelled:
+            self._post("colonization_cancelled", None)
+        except (GalaxyError, ValueError, OSError) as exc:
+            if self._cancel.is_set():
+                self._post("colonization_cancelled", None)
+            else:
+                self._post("colonization_error", str(exc))
+        except Exception as exc:  # pragma: no cover - defensive
+            self._post(
+                "colonization_error",
+                f"Неожиданная ошибка: {type(exc).__name__}: {exc}",
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+            self._post("colonization_finished", None)
+
     def _build_plan(
         self,
         galaxy: Galaxy,
@@ -2314,6 +2574,7 @@ class StratumApp:
             self.settings_tab.set_status("Останавливаюсь...")
             self.neutron_tab.set_status("Останавливаюсь...")
             self.terraform_tab.set_status("Останавливаюсь...")
+            self.colonization_tab.set_status("Останавливаюсь...")
 
     # ------------------------------------------------------------------ #
     # Learning
@@ -2973,6 +3234,40 @@ class StratumApp:
                 self.terraform_tab.clear_result("Поиск отменён")
             elif kind == "terraform_finished":
                 self._set_busy(False)
+            elif kind == "colonization_progress":
+                fraction, message = payload
+                self.colonization_tab.set_progress(fraction, str(message))
+            elif kind == "colonization_results":
+                self._set_busy(False)
+                result, branch, stations, station_note = payload
+                self.colonization_result = result
+                self.colonization_branch = branch
+                self.colonization_stations = stations
+                self.colonization_station_note = station_note
+                self.colonization_tab.show_result(
+                    result, branch, stations, station_note
+                )
+                self.show_page("colonization")
+                self.settings_tab.set_status(
+                    "Поиск систем для колонизации завершён"
+                )
+            elif kind == "colonization_error":
+                self._set_busy(False)
+                self.colonization_result = None
+                self.colonization_stations = None
+                self.colonization_station_note = ""
+                self.colonization_tab.clear_result(
+                    "Ошибка — поиск не выполнен"
+                )
+                messagebox.showerror("Колонизация", str(payload))
+            elif kind == "colonization_cancelled":
+                self._set_busy(False)
+                self.colonization_result = None
+                self.colonization_stations = None
+                self.colonization_station_note = ""
+                self.colonization_tab.clear_result("Поиск отменён")
+            elif kind == "colonization_finished":
+                self._set_busy(False)
             elif kind == "journal":
                 result, reapply, force = payload
                 self._apply_journal_result(
@@ -3036,6 +3331,8 @@ class StratumApp:
             self.neutron_tab.set_progress_elapsed(half / 2)
         elif self.current_page == "terraform":
             self.terraform_tab.set_progress_elapsed(half / 2)
+        elif self.current_page == "colonization":
+            self.colonization_tab.set_progress_elapsed(half / 2)
         else:
             self.route_tab.set_progress_elapsed(half / 2)
 
@@ -3097,6 +3394,7 @@ class StratumApp:
         self.route_tab.set_busy(busy)
         self.neutron_tab.set_busy(busy)
         self.terraform_tab.set_busy(busy)
+        self.colonization_tab.set_busy(busy)
         self.settings_tab.set_busy(busy, downloading=downloading)
 
     def _on_close(self) -> None:
@@ -3127,6 +3425,16 @@ class StratumApp:
                 self.settings.terraform_landable = self.terraform_tab.landable()
                 self.settings.terraform_max_arrival_ls = (
                     self.terraform_tab.max_arrival_ls() or 0.0
+                )
+            except ValueError:
+                pass
+            try:
+                self.settings.colonization_start_system = (
+                    self.colonization_tab.start_system()
+                )
+                self.settings.colonization_limit = self.colonization_tab.limit()
+                self.settings.colonization_hide_occupied = (
+                    self.colonization_tab.hide_occupied()
                 )
             except ValueError:
                 pass

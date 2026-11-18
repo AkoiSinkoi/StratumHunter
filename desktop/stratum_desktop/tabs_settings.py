@@ -80,6 +80,9 @@ class SettingsTab(ttk.Frame):
             value=_LANDABLE_LABEL["any"]
         )
         self.terraform_arrival_var = tk.StringVar()
+        self.colonization_start_var = tk.StringVar()
+        self.colonization_limit_var = tk.StringVar(value="50")
+        self.colonization_hide_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="")
         self.database_var.trace_add("write", lambda *_args: self._sync_state())
 
@@ -440,7 +443,7 @@ class SettingsTab(ttk.Frame):
         for index, spec in enumerate(MODE_SPECS.values()):
             label = spec.title
             if spec.key == "colonization":
-                label += " — экран-заглушка, данные ещё не подключены"
+                label += " — свободные системы в 15 св. годах"
             elif spec.key == "terraform":
                 label += " — поиск тел по terraforming_state"
             ttk.Radiobutton(
@@ -585,6 +588,58 @@ class SettingsTab(ttk.Frame):
             justify="left",
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
+        colonization_card = Card(
+            self,
+            title="Колонизация",
+            note=(
+                "Значения по умолчанию для следующего поиска. Радиус — "
+                "правило игры: 15 св. лет между станциями ветки."
+            ),
+            theme=self.theme,
+        )
+        colonization_card.grid(
+            row=5, column=0, columnspan=2, sticky="nsew", pady=(10, 0)
+        )
+        colonization = colonization_card.body
+        colonization.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            colonization, text="Начальная система", style="Card.TLabel"
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Entry(
+            colonization,
+            textvariable=self.colonization_start_var,
+            width=32,
+            style="Card.TEntry",
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(
+            colonization, text="Лимит результатов", style="Card.TLabel"
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(
+            colonization,
+            textvariable=self.colonization_limit_var,
+            width=10,
+            style="Card.TEntry",
+        ).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        ttk.Checkbutton(
+            colonization,
+            text="Скрывать системы с постоянным портом",
+            variable=self.colonization_hide_var,
+            style="Card.TCheckbutton",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(
+            colonization,
+            text=(
+                "Кандидат: население 0, нет флага колонизации, нет требования "
+                "пропуска, есть тела. Системы с постоянным портом — не новая "
+                "претензия, поэтому по умолчанию скрыты. Локальная база для "
+                "этого режима не подходит."
+            ),
+            style="CardHint.TLabel",
+            wraplength=980,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
     # ------------------------------------------------------------------ #
 
     def apply(self, settings: Settings) -> None:
@@ -605,6 +660,7 @@ class SettingsTab(ttk.Frame):
         self.neutron_jump_var.set(f"{settings.neutron_jump_range:g}")
         self.neutron_use_var.set(settings.neutron_use_neutron)
         self.apply_terraform(settings)
+        self.apply_colonization(settings)
         self._sync_state()
 
     def apply_terraform(self, settings: Settings) -> None:
@@ -621,6 +677,11 @@ class SettingsTab(ttk.Frame):
         )
         arrival = settings.terraform_max_arrival_ls
         self.terraform_arrival_var.set(f"{arrival:g}" if arrival > 0 else "")
+
+    def apply_colonization(self, settings: Settings) -> None:
+        self.colonization_start_var.set(settings.colonization_start_system)
+        self.colonization_limit_var.set(str(settings.colonization_limit))
+        self.colonization_hide_var.set(settings.colonization_hide_occupied)
 
     def collect(self, settings: Settings) -> Settings:
         settings.source = (
@@ -661,6 +722,19 @@ class SettingsTab(ttk.Frame):
         )
         settings.terraform_max_arrival_ls = max(
             0.0, _as_float(self.terraform_arrival_var.get(), 0.0)
+        )
+        settings.colonization_start_system = (
+            self.colonization_start_var.get().strip()
+        )
+        settings.colonization_limit = min(
+            200,
+            max(
+                1,
+                int(_as_float(self.colonization_limit_var.get(), 50.0)),
+            ),
+        )
+        settings.colonization_hide_occupied = bool(
+            self.colonization_hide_var.get()
         )
         return settings
 

@@ -206,6 +206,119 @@ class BodySearchPage:
     page: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class MarketEntry:
+    """One commodity row of a station market.
+
+    Construction depots expose the required commodities but leave ``demand``
+    and ``supply`` at zero: the list is the requirement, not a tonnage.  The
+    screen must not turn those zeros into a quantity.
+    """
+
+    commodity: str
+    category: str = ""
+    buy_price: int = 0
+    sell_price: int = 0
+    demand: int = 0
+    supply: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Station:
+    """A station row from ``/stations/search`` or a system's compact list."""
+
+    id: int
+    name: str
+    type: str = ""
+    system_id64: int = 0
+    system_name: str = ""
+    distance: float = 0.0
+    distance_to_arrival: float | None = None
+    has_market: bool = False
+    is_planetary: bool = False
+    has_large_pad: bool = False
+    large_pads: int = 0
+    medium_pads: int = 0
+    small_pads: int = 0
+    services: tuple[str, ...] = ()
+    market: tuple[MarketEntry, ...] = ()
+    updated_at: str = ""
+
+    @property
+    def is_carrier(self) -> bool:
+        """Fleet carriers move; everything else is a permanent port."""
+        return "carrier" in self.type.casefold()
+
+    @property
+    def is_permanent(self) -> bool:
+        return not self.is_carrier
+
+    @property
+    def is_construction_depot(self) -> bool:
+        return "construction depot" in self.type.casefold()
+
+    @property
+    def has_colonisation_contact(self) -> bool:
+        wanted = {"system colonisation", "system colonization"}
+        return any(service.strip().casefold() in wanted for service in self.services)
+
+
+@dataclass(frozen=True, slots=True)
+class SystemHit:
+    """A system from a radius search, with the fields colonisation needs.
+
+    ``is_colonised`` and ``is_being_colonised`` are often omitted when they are
+    false, so both default to false rather than to an unknown state.  A system
+    is claimable by the game's own tests: no population, no flags, no permit,
+    and at least one body.  Permanent ports are counted separately because the
+    screen hides them by default: a system with a starport is not a new claim.
+    """
+
+    system: SystemRef
+    distance: float = 0.0
+    population: int = 0
+    is_colonised: bool = False
+    is_being_colonised: bool = False
+    needs_permit: bool = False
+    body_count: int = 0
+    station_count: int = 0
+    permanent_station_count: int = 0
+    colonisation_contacts: int = 0
+    construction_depots: int = 0
+
+    @property
+    def inhabited(self) -> bool:
+        return self.population > 0
+
+    @property
+    def claimable(self) -> bool:
+        return (
+            self.population <= 0
+            and not self.is_colonised
+            and not self.is_being_colonised
+            and not self.needs_permit
+            and self.body_count > 0
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SystemSearchPage:
+    """One page of a system search, plus the server's total for the filter."""
+
+    hits: tuple[SystemHit, ...]
+    total: int | None = None
+    page: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class StationSearchPage:
+    """One page of a station search, plus the server's total for the filter."""
+
+    hits: tuple[Station, ...]
+    total: int | None = None
+    page: int = 0
+
+
 class Galaxy(Protocol):
     def find_system(self, name: str) -> SystemRef | None: ...
 
@@ -756,6 +869,146 @@ class ApiGalaxy:
             hits=tuple(hits), total=_as_int(cached.get("total")), page=first
         )
 
+    # -- colonisation search ---------------------------------------------- #
+
+    #: Systems and stations are cached under their own generations.  A system
+    #: search row is a snapshot of a radius (population and flags move), and a
+    #: station page carries markets, so sharing a category would mix shapes.
+    _COLONY_CACHE = "colony1"
+    _STATIONS_CACHE = "stations1"
+
+    def colonization_systems(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float = 15.0,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> SystemSearchPage:
+        """One page of systems within ``radius_ly`` of ``reference``.
+
+        The server filters only by distance and sorts nearest-first.  Claim
+        tests -- population, colonisation flags, permit, body count -- are
+        applied locally by the mode, because a system row may omit a false
+        flag and a server-side ``is_colonised: false`` would be wrong.
+        """
+        name = reference.name if isinstance(reference, SystemRef) else str(reference)
+        name = name.strip()
+        origin = reference if isinstance(reference, SystemRef) else None
+        if not name:
+            return SystemSearchPage(hits=(), total=None, page=max(0, int(page)))
+        radius = max(0.0, float(radius_ly))
+        first = max(0, int(page))
+        size = max(1, min(int(size), SEARCH_PAGE_SIZE))
+        if first * size >= SEARCH_MAX_RESULTS:
+            return SystemSearchPage(hits=(), total=None, page=first)
+
+        key = "|".join((name.casefold(), f"{radius:g}", str(first), str(size)))
+        cached = self._cache_get(self._COLONY_CACHE, key)
+        if not isinstance(cached, dict):
+            query = {
+                "size": size,
+                "page": first,
+                "reference_system": name,
+                "filters": {"distance": {"max": f"{radius:.2f}"}},
+                "sort": [{"distance": {"direction": "asc"}}],
+            }
+            try:
+                payload = self._post("/systems/search", query)
+            except GalaxyError as exc:
+                if "10000 results" in str(exc):
+                    return SystemSearchPage(hits=(), total=None, page=first)
+                raise
+            rows = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                rows = []
+            cached_hits = [
+                item
+                for row in rows
+                if isinstance(row, dict)
+                if (item := _system_hit_to_cache(row, origin, radius)) is not None
+            ]
+            total = payload.get("count") if isinstance(payload, dict) else None
+            cached = {"total": _as_int(total), "hits": cached_hits}
+            self._cache_put(self._COLONY_CACHE, key, cached)
+
+        items = cached.get("hits")
+        if not isinstance(items, list):
+            items = []
+        hits = [
+            hit
+            for item in items
+            if isinstance(item, dict)
+            and (hit := _system_hit_from_cache(item)) is not None
+        ]
+        return SystemSearchPage(
+            hits=tuple(hits), total=_as_int(cached.get("total")), page=first
+        )
+
+    def stations_in_system(
+        self,
+        system: SystemRef,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> StationSearchPage:
+        """One page of stations whose exact ``system_id64`` matches ``system``.
+
+        The system id is sent as an exact value, not a name: names are not
+        unique and a rounded number would miss the station.  Rows carry their
+        market when Spansh has one; construction depots list the required
+        commodities with zero demand and supply.
+        """
+        first = max(0, int(page))
+        size = max(1, min(int(size), SEARCH_PAGE_SIZE))
+        if system.id64 <= 0:
+            return StationSearchPage(hits=(), total=None, page=first)
+        if first * size >= SEARCH_MAX_RESULTS:
+            return StationSearchPage(hits=(), total=None, page=first)
+
+        key = "|".join(
+            (str(system.id64), system.name.casefold(), str(first), str(size))
+        )
+        cached = self._cache_get(self._STATIONS_CACHE, key)
+        if not isinstance(cached, dict):
+            query = {
+                "size": size,
+                "page": first,
+                "reference_system": system.name,
+                "filters": {"system_id64": {"value": int(system.id64)}},
+            }
+            try:
+                payload = self._post("/stations/search", query)
+            except GalaxyError as exc:
+                if "10000 results" in str(exc):
+                    return StationSearchPage(hits=(), total=None, page=first)
+                raise
+            rows = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                rows = []
+            cached_hits = [
+                item
+                for row in rows
+                if isinstance(row, dict)
+                if (item := _station_to_cache(row, system)) is not None
+            ]
+            total = payload.get("count") if isinstance(payload, dict) else None
+            cached = {"total": _as_int(total), "hits": cached_hits}
+            self._cache_put(self._STATIONS_CACHE, key, cached)
+
+        items = cached.get("hits")
+        if not isinstance(items, list):
+            items = []
+        hits = [
+            station
+            for item in items
+            if isinstance(item, dict)
+            and (station := _station_from_cache(item)) is not None
+        ]
+        return StationSearchPage(
+            hits=tuple(hits), total=_as_int(cached.get("total")), page=first
+        )
+
     # -- route ------------------------------------------------------------ #
 
     def plot_route(
@@ -1275,6 +1528,240 @@ def _hit_from_cache(item: dict[str, Any]) -> BodyHit | None:
         body=Body.from_dict(body_payload),
         system=system,
         distance=distance if distance is not None else 0.0,
+    )
+
+
+def _service_names(value: Any) -> tuple[str, ...]:
+    """Service names from either search shape: objects or plain strings.
+
+    A system row's compact station list uses ``["Dock", ...]``; a station
+    search row uses ``[{"name": "Dock"}, ...]``.  Both mean the same thing.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        name = item.get("name") if isinstance(item, dict) else item
+        if not isinstance(name, str):
+            continue
+        text = " ".join(name.split())
+        key = text.casefold()
+        if text and key not in seen:
+            seen.add(key)
+            names.append(text)
+    return tuple(names)
+
+
+def _is_colonisation_service(name: str) -> bool:
+    return name.strip().casefold() in {
+        "system colonisation",
+        "system colonization",
+    }
+
+
+def _station_type(value: Any) -> str:
+    return " ".join(str(value).split()) if value is not None else ""
+
+
+def _system_station_counts(stations: Any) -> tuple[int, int, int, int]:
+    """``(all, permanent, colonisation contacts, construction depots)``."""
+    if not isinstance(stations, list):
+        return (0, 0, 0, 0)
+    total = 0
+    permanent = 0
+    contacts = 0
+    depots = 0
+    for station in stations:
+        if not isinstance(station, dict):
+            continue
+        total += 1
+        kind = _station_type(station.get("type"))
+        if "carrier" not in kind.casefold():
+            permanent += 1
+        services = _service_names(station.get("services"))
+        if any(_is_colonisation_service(name) for name in services):
+            contacts += 1
+        if "construction depot" in kind.casefold():
+            depots += 1
+    return (total, permanent, contacts, depots)
+
+
+def _system_hit_to_cache(
+    item: dict[str, Any],
+    origin: SystemRef | None,
+    radius_ly: float,
+) -> dict[str, Any] | None:
+    """A system-search row reduced to the colonisation fields, ready for JSON."""
+    system = _system_from_row(item)
+    if system is None or system.id64 <= 0:
+        return None
+    distance = _as_float(item.get("distance"))
+    if distance is None:
+        if origin is None:
+            return None
+        distance = math.dist(system.position, origin.position)
+    # The server sorts and filters, but a rounded boundary can let a row past;
+    # the ring itself has to stay exact.
+    if distance > radius_ly + 1e-6:
+        return None
+
+    body_count = _as_int(item.get("body_count"))
+    bodies = item.get("bodies")
+    if (body_count is None or body_count <= 0) and isinstance(bodies, list):
+        body_count = len(bodies)
+    station_count, permanent, contacts, depots = _system_station_counts(
+        item.get("stations")
+    )
+    return {
+        "id64": system.id64,
+        "name": system.name,
+        "x": system.x,
+        "y": system.y,
+        "z": system.z,
+        "distance": distance,
+        "population": max(0, _as_int(item.get("population")) or 0),
+        "is_colonised": _as_bool(item.get("is_colonised")) is True,
+        "is_being_colonised": _as_bool(item.get("is_being_colonised")) is True,
+        "needs_permit": _as_bool(item.get("needs_permit")) is True,
+        "body_count": max(0, body_count or 0),
+        "station_count": station_count,
+        "permanent_station_count": permanent,
+        "colonisation_contacts": contacts,
+        "construction_depots": depots,
+    }
+
+
+def _system_hit_from_cache(item: dict[str, Any]) -> SystemHit | None:
+    system = _system_from_row(item)
+    if system is None or system.id64 <= 0:
+        return None
+    return SystemHit(
+        system=system,
+        distance=_as_float(item.get("distance")) or 0.0,
+        population=max(0, _as_int(item.get("population")) or 0),
+        is_colonised=_as_bool(item.get("is_colonised")) is True,
+        is_being_colonised=_as_bool(item.get("is_being_colonised")) is True,
+        needs_permit=_as_bool(item.get("needs_permit")) is True,
+        body_count=max(0, _as_int(item.get("body_count")) or 0),
+        station_count=max(0, _as_int(item.get("station_count")) or 0),
+        permanent_station_count=max(
+            0, _as_int(item.get("permanent_station_count")) or 0
+        ),
+        colonisation_contacts=max(
+            0, _as_int(item.get("colonisation_contacts")) or 0
+        ),
+        construction_depots=max(
+            0, _as_int(item.get("construction_depots")) or 0
+        ),
+    )
+
+
+def _market_entry(item: Any) -> MarketEntry | None:
+    if not isinstance(item, dict):
+        return None
+    commodity = item.get("commodity")
+    if not isinstance(commodity, str) or not commodity.strip():
+        return None
+    return MarketEntry(
+        commodity=commodity.strip(),
+        category=_as_str(item.get("category")) or "",
+        buy_price=max(0, _as_int(item.get("buy_price")) or 0),
+        sell_price=max(0, _as_int(item.get("sell_price")) or 0),
+        demand=max(0, _as_int(item.get("demand")) or 0),
+        supply=max(0, _as_int(item.get("supply")) or 0),
+    )
+
+
+def _station_to_cache(
+    item: dict[str, Any], system: SystemRef
+) -> dict[str, Any] | None:
+    """A station-search row reduced to the fields the colonisation card uses."""
+    station_id = _as_int(item.get("id"))
+    if station_id is None:
+        station_id = _as_int(item.get("market_id"))
+    name = item.get("name")
+    if station_id is None or station_id <= 0:
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    system_id64 = _as_int(item.get("system_id64"))
+    if system_id64 is not None and system_id64 != system.id64:
+        return None
+    market = item.get("market")
+    entries = (
+        [
+            entry
+            for row in market
+            if (entry := _market_entry(row)) is not None
+        ]
+        if isinstance(market, list)
+        else []
+    )
+    return {
+        "id": station_id,
+        "name": name.strip(),
+        "type": _station_type(item.get("type")),
+        "system_id64": system.id64,
+        "system_name": system.name,
+        "distance": _as_float(item.get("distance")) or 0.0,
+        "distance_to_arrival": _as_float(item.get("distance_to_arrival")),
+        "has_market": _as_bool(item.get("has_market")) is True,
+        "is_planetary": _as_bool(item.get("is_planetary")) is True,
+        "has_large_pad": _as_bool(item.get("has_large_pad")) is True,
+        "large_pads": max(0, _as_int(item.get("large_pads")) or 0),
+        "medium_pads": max(0, _as_int(item.get("medium_pads")) or 0),
+        "small_pads": max(0, _as_int(item.get("small_pads")) or 0),
+        "services": list(_service_names(item.get("services"))),
+        "market": [
+            {
+                "commodity": entry.commodity,
+                "category": entry.category,
+                "buy_price": entry.buy_price,
+                "sell_price": entry.sell_price,
+                "demand": entry.demand,
+                "supply": entry.supply,
+            }
+            for entry in entries
+        ],
+        "updated_at": _as_str(item.get("market_updated_at")) or "",
+    }
+
+
+def _station_from_cache(item: dict[str, Any]) -> Station | None:
+    station_id = _as_int(item.get("id"))
+    name = item.get("name")
+    if station_id is None or station_id <= 0:
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    market = item.get("market")
+    entries = (
+        [
+            entry
+            for row in market
+            if (entry := _market_entry(row)) is not None
+        ]
+        if isinstance(market, list)
+        else []
+    )
+    return Station(
+        id=station_id,
+        name=name.strip(),
+        type=_station_type(item.get("type")),
+        system_id64=max(0, _as_int(item.get("system_id64")) or 0),
+        system_name=_as_str(item.get("system_name")) or "",
+        distance=_as_float(item.get("distance")) or 0.0,
+        distance_to_arrival=_as_float(item.get("distance_to_arrival")),
+        has_market=_as_bool(item.get("has_market")) is True,
+        is_planetary=_as_bool(item.get("is_planetary")) is True,
+        has_large_pad=_as_bool(item.get("has_large_pad")) is True,
+        large_pads=max(0, _as_int(item.get("large_pads")) or 0),
+        medium_pads=max(0, _as_int(item.get("medium_pads")) or 0),
+        small_pads=max(0, _as_int(item.get("small_pads")) or 0),
+        services=_service_names(item.get("services")),
+        market=tuple(entries),
+        updated_at=_as_str(item.get("updated_at")) or "",
     )
 
 

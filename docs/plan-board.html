@@ -155,7 +155,7 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-3, L-1…L-4 закрыты</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-5, L-1…L-4 закрыты</div>
     </div>
     <div class="chips">
       <span class="chip ok">● pytest 741/741</span>
@@ -206,16 +206,15 @@
               остаются три основные ветки.</div>
           </div>
 
-          <div class="step">
-            <div class="t"><b>Этап M — Режимы</b><span class="tag blk">M-4/M-5 ждут данные</span></div>
+          <div class="step done">
+            <div class="t"><b>Этап M — Режимы</b><span class="tag done">M-1…M-5 закрыты</span></div>
             <div class="d"><em>M-1</em> реестр <em>ModeSpec</em>, режим в настройках,
               миграция схемы 1→2; <em>M-2</em> нейтронный экран на
               <em>/api/generic/route</em>; <em>M-3</em> честные заглушки
-              Terraform/Colonization. Дальше <em>M-4</em> Terraform
-              (только Terraformable; нужен импорт всех тел с
-              <em>terraforming_state</em>) и <em>M-5</em> Colonization
-              (15 св. лет, «Новая ветка» / «Продолжить ветку»; нужны данные
-              о портах, товарах и рынках).</div>
+              Terraform/Colonization. <em>M-4</em> Terraform ищет только
+              <em>Terraformable</em> через API. <em>M-5</em> Colonization:
+              15 св. лет, «Новая ветка» / «Продолжить ветку», локальные проверки
+              претензии и логистика только по реальным рыночным строкам.</div>
           </div>
 
           <div class="step done">
@@ -245,7 +244,7 @@
 
           <div class="step later">
             <div class="t"><b>Пересборка EXE</b><span class="tag blk">отложено</span></div>
-            <div class="d">P1-1…P1-3, M-1…M-3 и L-1…L-4 уже в коде, но EXE
+            <div class="d">P1-1…P1-3, M-1…M-5 и L-1…L-4 уже в коде, но EXE
               пока отстаёт: пересобрать перед игровой сессией на другой
               машине или перед релизом.</div>
           </div>
@@ -318,15 +317,15 @@
             <span><span class="txt">M-3: заглушки Terraform и Colonization</span>
               <span class="meta">честный экран без выдуманных результатов; режим переключается и сохраняется</span></span>
           </li>
-          <li>
-            <span class="box">○</span>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
             <span><span class="txt">M-4: Terraform</span>
-              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны; нужен импорт всех тел с terraforming_state</span></span>
+              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны; API-поиск вокруг старта; 800 тестов</span></span>
           </li>
-          <li>
-            <span class="box">○</span>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
             <span><span class="txt">M-5: Colonization</span>
-              <span class="meta">15 св. лет между системами; «Новая ветка» от начальной, «Продолжить» от последнего порта</span></span>
+              <span class="meta">15 св. лет между системами; «Новая ветка» от начальной, «Продолжить» от последнего выбранного шага; локальные проверки претензии, честная логистика; 856 тестов</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
@@ -401,7 +400,7 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3, M-1…M-3 и
+            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3, M-1…M-5 и
               L-1…L-4 уже в коде; пересобрать перед сессией на другой машине
               или перед релизом.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
@@ -409,8 +408,9 @@
               landable HMC; для Terraform нужен профиль всех тел с
               <em>terraforming_state</em> или API-поиск.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>Нет данных для логистики колонизации</b> <span>— наборы товаров,
-              рынки-поставщики, площадки и бюджеты ещё не подключены.</span></span></div>
+            <span><b>Логистика колонизации неполная</b> <span>— площадки
+              строительства и списки товаров уже видны, но <em>demand/supply</em>
+              равны нулю, поэтому тоннаж, поставщики и бюджеты не считаются.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
               Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>

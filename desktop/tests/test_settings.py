@@ -37,6 +37,9 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.terraform_subtype == ""
     assert settings.terraform_landable == "any"
     assert settings.terraform_max_arrival_ls == 0.0
+    assert settings.colonization_start_system == ""
+    assert settings.colonization_limit == 50
+    assert settings.colonization_hide_occupied is True
 
 
 def test_corridor_defaults_to_the_jump_range() -> None:
@@ -303,6 +306,53 @@ def test_a_bad_terraform_arrival_warns_and_falls_back() -> None:
 
     assert settings.terraform_max_arrival_ls == 0.0
     assert any("terraform_max_arrival_ls" in problem for problem in problems)
+
+
+def test_a_bad_colonization_limit_warns_and_falls_back() -> None:
+    settings, problems = Settings.coerce({"colonization_limit": 0})
+
+    assert settings.colonization_limit == 50
+    assert any("colonization_limit" in problem for problem in problems)
+
+
+def test_a_string_boolean_colonization_switch_is_not_silently_coerced() -> None:
+    settings, problems = Settings.coerce({"colonization_hide_occupied": "false"})
+
+    assert settings.colonization_hide_occupied is True
+    assert any("colonization_hide_occupied" in problem for problem in problems)
+
+
+def test_colonization_limit_ceiling_matches_the_mode() -> None:
+    # Settings repeats the ceiling to stay free of galaxy/httpx imports; this
+    # pair must not drift apart.
+    from stratum_desktop.colonization import MAX_LIMIT
+
+    accepted, problems = Settings.coerce({"colonization_limit": MAX_LIMIT})
+    assert accepted.colonization_limit == MAX_LIMIT
+    assert not any("colonization_limit" in problem for problem in problems)
+
+    refused, problems = Settings.coerce(
+        {"colonization_limit": MAX_LIMIT + 1}
+    )
+    assert refused.colonization_limit == 50
+    assert any("colonization_limit" in problem for problem in problems)
+
+
+def test_store_roundtrips_the_colonization_defaults(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.save(
+        Settings(
+            colonization_start_system="Sol",
+            colonization_limit=25,
+            colonization_hide_occupied=False,
+        )
+    )
+
+    loaded = store.load()
+
+    assert loaded.colonization_start_system == "Sol"
+    assert loaded.colonization_limit == 25
+    assert loaded.colonization_hide_occupied is False
 
 
 def test_store_refuses_a_newer_schema(tmp_path: Path) -> None:
