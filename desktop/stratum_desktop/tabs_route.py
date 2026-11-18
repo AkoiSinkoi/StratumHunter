@@ -8,7 +8,9 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Sequence
 
+from .body_card import BodyCardWindow
 from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
+from .rules import RulePack
 from .ships import ShipContext
 from .tabs_ship import ShipPanel
 from .theme import Theme, get_theme
@@ -84,9 +86,14 @@ class RouteTab(ttk.Frame):
         on_ship_reload: Callable[[], None] | None = None,
         on_ship_pick: Callable[[str], None] | None = None,
         on_suggest: Callable[[str], list[str]] | None = None,
+        rule_pack: RulePack | None = None,
+        rule_pack_error: str = "",
     ) -> None:
         super().__init__(master, padding=10)
         self.theme = theme
+        self._rule_pack = rule_pack
+        self._rule_pack_error = rule_pack_error
+        self._body_window: BodyCardWindow | None = None
         self._on_calculate = on_calculate
         self._on_cancel = on_cancel
         self._on_learn = on_learn
@@ -321,12 +328,17 @@ class RouteTab(ttk.Frame):
             planets_frame,
             text=(
                 "Топ-10 планет по вероятности на всём маршруте. "
-                "Это и есть порядок облёта, если времени мало."
+                "Это и есть порядок облёта, если времени мало. "
+                "Двойной щелчок по строке открывает карточку тела."
             ),
             style="CardHint.TLabel",
         ).grid(row=0, column=0, sticky="w")
         self.planets_table = ScrollTable(
-            planets_frame, PLANET_COLUMNS, height=320, theme=self.theme
+            planets_frame,
+            PLANET_COLUMNS,
+            height=320,
+            theme=self.theme,
+            on_activate=self._on_planet_activated,
         )
         self.planets_table.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         notebook.add(planets_frame, text="Топ-10 планет")
@@ -336,7 +348,7 @@ class RouteTab(ttk.Frame):
         # of their own underneath it.
         results_actions = ttk.Frame(results_card.body, style="Card.TFrame")
         results_actions.grid(row=1, column=0, sticky="ew", pady=(10, 0))
-        results_actions.columnconfigure(3, weight=1)
+        results_actions.columnconfigure(4, weight=1)
         self._learn_button = ttk.Button(
             results_actions, text="Донастроить", command=self._on_learn, state="disabled"
         )
@@ -347,12 +359,19 @@ class RouteTab(ttk.Frame):
         ttk.Button(
             results_actions, text="Скопировать топ-10", command=self._on_copy_planets
         ).grid(row=0, column=2, padx=(8, 0))
+        self._body_button = ttk.Button(
+            results_actions,
+            text="Карточка тела",
+            command=self._on_body_card,
+            state="disabled",
+        )
+        self._body_button.grid(row=0, column=3, padx=(8, 0))
         ttk.Label(
             results_actions, textvariable=self.summary_var, style="CardHint.TLabel"
-        ).grid(row=0, column=3, sticky="e")
+        ).grid(row=0, column=4, sticky="e")
         ttk.Label(
             results_actions, textvariable=self.status_var, style="CardHint.TLabel"
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
     # ------------------------------------------------------------------ #
     # State
@@ -766,6 +785,57 @@ class RouteTab(ttk.Frame):
                 )
             )
         self.planets_table.render(rows)
+        self._body_button.configure(
+            state="normal" if self._picks else "disabled"
+        )
+
+    def _on_planet_activated(self, index: int) -> None:
+        """A double click on the planets table asks for that body's card."""
+        if 0 <= index < len(self._picks):
+            self.open_body_card(self._picks[index])
+
+    def _on_body_card(self) -> None:
+        self.open_body_card()
+
+    def open_body_card(
+        self, pick: PlanetPick | None = None
+    ) -> BodyCardWindow | None:
+        """Open (or raise) the card for ``pick`` without touching the tables."""
+        if self._rule_pack is None:
+            detail = self._rule_pack_error or "набор правил не загружен"
+            self.set_status(f"Карточка тела недоступна: {detail}")
+            return None
+        target = pick
+        if target is None and self._picks:
+            target = self._picks[0]
+        if target is None:
+            self.set_status(
+                "Сначала рассчитайте маршрут: карточке нужна планета."
+            )
+            return None
+
+        window = self._body_window
+        if window is not None and window.winfo_exists():
+            window.select_pick(target)
+            window.lift()
+            window.focus_set()
+            return window
+
+        window = BodyCardWindow(
+            self,
+            theme=self.theme or get_theme(None),
+            pack=self._rule_pack,
+            picks=self._picks,
+            selected=target,
+            on_close=self._forget_body_window,
+        )
+        self._body_window = window
+        window.lift()
+        window.focus_set()
+        return window
+
+    def _forget_body_window(self) -> None:
+        self._body_window = None
 
     def _summary(self) -> str:
         bodies = sum(len(system.bodies) for system in self._results)
@@ -830,6 +900,12 @@ class RouteTab(ttk.Frame):
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is not self:
             return
+        if self._body_window is not None:
+            try:
+                self._body_window.destroy()
+            except tk.TclError:
+                pass
+            self._body_window = None
         if self._suggest_job is not None:
             try:
                 self.after_cancel(self._suggest_job)

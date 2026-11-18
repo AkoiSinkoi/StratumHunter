@@ -60,6 +60,7 @@ from .planner import (
     plan_system_tour,
     top_planets,
 )
+from .rules import RulePack, RulePackError, load_rule_pack
 from .services_window import ServicesWindow
 from .settings import Settings, SettingsStore, default_data_directory
 from .ships import ShipContext, ShipStore, ship_profile
@@ -188,6 +189,16 @@ class StratumApp:
         self.startup_warnings.extend(self.ship_store.warnings)
         self._ship_store_error = ""
         self.seed = load_seed()
+        #: The species rules behind the body card.  A damaged pack must not stop
+        #: the planner: the gate is independent, and the card says why it cannot
+        #: explain a body instead of pretending there are no branches.
+        self.rule_pack: RulePack | None = None
+        self._rule_pack_error = ""
+        try:
+            self.rule_pack = load_rule_pack()
+        except RulePackError as exc:
+            self._rule_pack_error = str(exc)
+            self.startup_warnings.append(f"правила не загружены: {exc}")
 
         self.plan: RoutePlan | None = None
         self.results: list[SystemCandidates] = []
@@ -358,6 +369,8 @@ class StratumApp:
             on_ship_reload=self._on_reload_journal,
             on_ship_pick=self._on_ship_picked,
             on_suggest=self._suggest_systems,
+            rule_pack=self.rule_pack,
+            rule_pack_error=self._rule_pack_error,
         )
         self.stats_tab = StatsTab(
             self.page_host,

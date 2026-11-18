@@ -162,3 +162,56 @@ def test_card_tabs_keep_exactly_one_page_mapped(root: tk.Tk) -> None:
 
     assert first.winfo_manager() == ""
     assert second.winfo_manager() == "grid"
+
+
+# --------------------------------------------------------------------------- #
+# Double click on a row
+# --------------------------------------------------------------------------- #
+
+
+def make_activatable_table(root: tk.Tk, seen: list[int]) -> ScrollTable:
+    table = ScrollTable(
+        root,
+        (Column("name", "Имя", 120), Column("found", "Найдено", 80, editable=True)),
+        height=150,
+        theme=DARK,
+        on_activate=seen.append,
+    )
+    table.pack(fill="both", expand=True)
+    table.render([RowSpec({"name": "Alpha", "found": ""})])
+    root.update()
+    return table
+
+
+def test_a_double_click_reports_the_zero_based_row(root: tk.Tk) -> None:
+    seen: list[int] = []
+    table = make_activatable_table(root, seen)
+    table.render(
+        [RowSpec({"name": "Alpha", "found": ""}), RowSpec({"name": "Beta", "found": ""})]
+    )
+
+    table._activate(1, None)  # type: ignore[arg-type]
+
+    assert seen == [1]
+
+
+def test_a_row_that_is_gone_is_not_activated(root: tk.Tk) -> None:
+    seen: list[int] = []
+    table = make_activatable_table(root, seen)
+
+    table._activate(-1, None)  # type: ignore[arg-type]
+    table._activate(5, None)  # type: ignore[arg-type]
+
+    assert seen == []
+
+
+def test_the_editable_cell_keeps_its_own_double_click(root: tk.Tk) -> None:
+    # Selecting a word in the "found" entry must not open the body card.
+    seen: list[int] = []
+    table = make_activatable_table(root, seen)
+    frame = table._holder.winfo_children()[0]
+    name_label, entry = frame.winfo_children()
+
+    assert name_label.bind("<Double-Button-1>")
+    assert frame.bind("<Double-Button-1>")
+    assert entry.bind("<Double-Button-1>") == ""

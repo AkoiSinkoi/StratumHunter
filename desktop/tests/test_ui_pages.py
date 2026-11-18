@@ -35,8 +35,16 @@ from stratum_desktop.theme import get_theme
 
 
 class FakeTable:
-    def __init__(self, master: Any, columns: Any, height: int = 200, theme: Any = None) -> None:
+    def __init__(
+        self,
+        master: Any,
+        columns: Any,
+        height: int = 200,
+        theme: Any = None,
+        on_activate: Any = None,
+    ) -> None:
         self.rows: list[Any] = []
+        self.on_activate = on_activate
 
     def grid(self, *args: Any, **kwargs: Any) -> None:
         return None

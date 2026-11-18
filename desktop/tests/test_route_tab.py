@@ -25,18 +25,32 @@ from stratum_desktop.planner import (
     RoutePlan,
     SystemCandidates,
 )
+from stratum_desktop.rules import load_rule_pack
 from stratum_desktop.tabs_route import RouteTab
 
 
 class FakeTable:
     """Stands in for ``ScrollTable``; keeps the rendered rows for inspection."""
 
-    def __init__(self, master: Any, columns: Any, height: int = 200, theme: Any = None) -> None:
+    def __init__(
+        self,
+        master: Any,
+        columns: Any,
+        height: int = 200,
+        theme: Any = None,
+        on_activate: Any = None,
+    ) -> None:
         self.columns = columns
         self.height = height
         self.rows: list[Any] = []
         self.focused = False
         self.master = master
+        self.on_activate = on_activate
+
+    def activate(self, index: int) -> None:
+        """Stand in for the double click ``ScrollTable`` reports."""
+        if self.on_activate is not None:
+            self.on_activate(index)
 
     def grid(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -754,3 +768,121 @@ def test_the_table_shows_only_the_ten_best_systems(tab: RouteTab) -> None:
     # The other five stay in memory: learning and export need the whole route.
     assert len(tab._results) == 15
     assert "в таблице 10" in tab.summary_var.get()
+
+
+# --------------------------------------------------------------------------- #
+# The body card and the double click that opens it
+# --------------------------------------------------------------------------- #
+
+
+class FakeCard:
+    """Records how the route tab asked for a card."""
+
+    instances: list[FakeCard] = []
+
+    def __init__(self, master: Any, **kwargs: Any) -> None:
+        self.master = master
+        self.kwargs = kwargs
+        self.selected = kwargs.get("selected")
+        self.exists = True
+        self.lifted = 0
+        FakeCard.instances.append(self)
+
+    def winfo_exists(self) -> int:
+        return 1 if self.exists else 0
+
+    def select_pick(self, item: PlanetPick) -> None:
+        self.selected = item
+
+    def lift(self) -> None:
+        self.lifted += 1
+
+    def focus_set(self) -> None:
+        return None
+
+    def destroy(self) -> None:
+        self.exists = False
+
+
+def top_ten(tab: RouteTab, alpha: SystemRef) -> list[PlanetPick]:
+    scored = candidates(alpha, hits=2)
+    picks = [
+        pick(1, alpha, scored.bodies[0], 0.5),
+        pick(2, alpha, scored.bodies[1], 0.3),
+    ]
+    tab.show_results(plan_of(alpha), [scored], picks)
+    return picks
+
+
+def test_the_body_button_follows_the_top_ten(tab: RouteTab) -> None:
+    assert str(tab._body_button["state"]) == "disabled"
+
+    top_ten(tab, system(1, "Alpha", 10.0))
+    assert str(tab._body_button["state"]) == "normal"
+
+    tab.clear_results()
+    assert str(tab._body_button["state"]) == "disabled"
+
+
+def test_a_double_click_opens_the_card_for_that_planet(
+    tab: RouteTab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picks = top_ten(tab, system(1, "Alpha", 10.0))
+    opened: list[PlanetPick] = []
+    monkeypatch.setattr(tab, "open_body_card", opened.append)
+
+    assert isinstance(tab.planets_table, FakeTable)
+    tab.planets_table.activate(1)
+
+    assert opened == [picks[1]]
+
+
+def test_a_double_click_on_an_empty_row_does_nothing(
+    tab: RouteTab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top_ten(tab, system(1, "Alpha", 10.0))
+    opened: list[PlanetPick] = []
+    monkeypatch.setattr(tab, "open_body_card", opened.append)
+
+    assert isinstance(tab.planets_table, FakeTable)
+    tab.planets_table.activate(9)
+
+    assert opened == []
+
+
+def test_the_card_says_why_it_cannot_open_without_rules(tab: RouteTab) -> None:
+    top_ten(tab, system(1, "Alpha", 10.0))
+
+    assert tab.open_body_card() is None
+    assert "недоступна" in tab.status_var.get()
+
+
+def test_the_card_is_opened_once_and_then_reused(
+    tab: RouteTab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeCard.instances.clear()
+    monkeypatch.setattr(tabs_route, "BodyCardWindow", FakeCard)
+    tab._rule_pack = load_rule_pack()
+    picks = top_ten(tab, system(1, "Alpha", 10.0))
+
+    window = tab.open_body_card(picks[0])
+
+    assert window is FakeCard.instances[0]
+    assert window.selected is picks[0]
+    assert window.kwargs["pack"] is tab._rule_pack
+    assert window.kwargs["picks"] == picks
+    assert window.kwargs["on_close"] == tab._forget_body_window
+    assert window.lifted == 1
+
+    again = tab.open_body_card(picks[1])
+
+    assert again is window
+    assert len(FakeCard.instances) == 1
+    assert window.selected is picks[1]
+    assert window.lifted == 2
+
+    # The card reports its own closure; a destroyed window is replaced.
+    window.kwargs["on_close"]()
+    assert tab._body_window is None
+    window.exists = False
+    assert tab.open_body_card(picks[0]) is not window

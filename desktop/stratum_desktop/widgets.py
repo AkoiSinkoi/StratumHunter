@@ -453,7 +453,12 @@ class Card(RoundedFrame):
 
 
 class ScrollTable(ttk.Frame):
-    """Header plus rows, scrolled vertically, rebuilt on every render."""
+    """Header plus rows, scrolled vertically, rebuilt on every render.
+
+    ``on_activate`` is called with the 0-based row index on a double click.
+    Editable cells keep their own double-click (selecting a word), so only the
+    frame and the read-only labels carry the handler.
+    """
 
     def __init__(
         self,
@@ -462,11 +467,13 @@ class ScrollTable(ttk.Frame):
         *,
         height: int = 360,
         theme: Theme | None = None,
+        on_activate: Callable[[int], None] | None = None,
     ) -> None:
         super().__init__(master)
         self._columns = tuple(columns)
         self.theme = theme or get_theme("light")
         self._entries: list[ttk.Entry] = []
+        self._on_activate = on_activate
 
         # ttk widgets cannot draw a border, so the warm 1 px outline of the
         # dashboard cards is a tk.Frame with a 1 px inset around the canvas
@@ -619,6 +626,10 @@ class ScrollTable(ttk.Frame):
             cell_bg = self.theme.row_bg
         frame = tk.Frame(self._holder, background=cell_bg)
         frame.grid(row=index, column=0, sticky="ew", pady=(0, 1))
+        if self._on_activate is not None:
+            frame.bind(
+                "<Double-Button-1>", partial(self._activate, index - 1)
+            )
         for column_index, column in enumerate(self._columns):
             value = row.values.get(column.key, "")
             widget: tk.Misc
@@ -655,6 +666,17 @@ class ScrollTable(ttk.Frame):
                 row=0, column=column_index, padx=6, pady=4, sticky="ew"
             )
             frame.columnconfigure(column_index, minsize=column.pixels)
+            if self._on_activate is not None and not column.editable:
+                widget.bind(
+                    "<Double-Button-1>", partial(self._activate, index - 1)
+                )
+                widget.configure(cursor="hand2")
+
+    def _activate(self, index: int, _event: tk.Event) -> str:
+        callback = self._on_activate
+        if callback is not None and 0 <= index < len(self._rows):
+            callback(index)
+        return "break"
 
     def _on_header_configure(self, event: tk.Event) -> None:
         height = max(24, int(event.height))
