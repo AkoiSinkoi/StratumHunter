@@ -27,6 +27,16 @@ python -m stratum_desktop
 .\dist\StratumHunter.exe # обычный запуск, окно без консоли
 ```
 
+Текущий `dist\StratumHunter.exe` собран 2026-11-18 из коммита `2d73ac7`;
+упакованный `--selftest` — PASS 18/18. Артефакт не хранится в git
+(`desktop/dist/` в `.gitignore`), поэтому переносится отдельно. Перед запуском
+на другой машине проверьте файл:
+
+```powershell
+Get-FileHash .\StratumHunter.exe -Algorithm SHA256
+# SHA256 = 624B548E09E6C19B2681035D1B263F1F3AAF257FE6DD87A2CA80FC8E67C403E5
+```
+
 Проверка сборки без показа окна (пишет отчёт и возвращает код 0/1):
 
 ```powershell

@@ -160,7 +160,7 @@
     <div class="chips">
       <span class="chip ok">● pytest 873/873</span>
       <span class="chip ok">● mypy чисто</span>
-      <span class="chip warn">● EXE не пересобран</span>
+      <span class="chip ok">● EXE собран 18.11</span>
       <span class="chip ok">● self-test 18/18</span>
     </div>
   </header>
@@ -245,11 +245,12 @@
               сессия за пределами пузыря.</div>
           </div>
 
-          <div class="step later">
-            <div class="t"><b>Пересборка EXE</b><span class="tag blk">отложено</span></div>
-            <div class="d">P1-1…P1-3, M-1…M-5 и L-1…L-5 уже в коде, но EXE
-              пока отстаёт: пересобрать перед игровой сессией на другой
-              машине или перед релизом.</div>
+          <div class="step">
+            <div class="t"><b>EXE пересобран</b><span class="tag done">сделано</span></div>
+            <div class="d">Файл собран 2026-11-18 из коммита <em>2d73ac7</em>
+              через <em>build_exe.ps1</em>; упакованный <em>--selftest</em> —
+              PASS 18/18. Артефакт не в git: перенести на другую машину,
+              проверить SHA256 и запустить self-test до игры.</div>
           </div>
 
           <div class="step">
@@ -408,9 +409,9 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3, M-1…M-5 и
-              L-1…L-5 уже в коде; пересобрать перед сессией на другой машине
-              или перед релизом.</span></span></div>
+            <span><b>EXE проверен только self-test</b> <span>— сборка от
+              2026-11-18 прошла 18/18, но живой запуск на другой машине с
+              реальным журналом ещё не выполнен.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
               landable HMC; для Terraform нужен профиль всех тел с
@@ -435,7 +436,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · L-1…L-5 закрыты, текущий шаг — живой тур · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · L-1…L-5 закрыты, EXE пересобран, текущий шаг — живой тур · локальная страница, без сети</span>
   </footer>
 </div>
 
