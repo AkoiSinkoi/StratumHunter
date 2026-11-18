@@ -27,6 +27,7 @@ from stratum_desktop.labeling import (
     LABEL_NEGATIVE,
     LABEL_POSITIVE,
     LABEL_UNKNOWN,
+    LABEL_VERSION,
     SOURCE_JOURNAL,
     SOURCE_PLAN,
     SURPRISE_RULE_ERROR,
@@ -448,3 +449,21 @@ def test_label_history_reads_a_synthetic_journal_end_to_end() -> None:
     assert report.counts[LABEL_POSITIVE] == 1
     assert report.coverage["planned_visits"] == 1
     assert report.coverage["dss"] == 1
+
+
+def test_label_version_is_stamped_and_copied_to_the_visit() -> None:
+    plan = _plan()
+    history = _history(
+        _visit(_body(organic=(_target(),)), plan=plan), plans=[plan]
+    )
+    report = label_history(history)
+
+    assert report.version == LABEL_VERSION
+    assert report.to_dict()["label_version"] == LABEL_VERSION
+    label = _find(report, "A 4")
+    assert label.label_version == LABEL_VERSION
+
+    labelled = apply_labels(history, report)
+
+    assert labelled.visits[0].bodies[0].label == LABEL_POSITIVE
+    assert labelled.visits[0].bodies[0].label_version == LABEL_VERSION

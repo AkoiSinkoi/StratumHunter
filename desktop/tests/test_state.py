@@ -182,3 +182,65 @@ def test_refit_keeps_the_old_model_when_the_sample_is_too_small(
     assert not result.ok
     assert result.reason
     assert store.path.read_text(encoding="utf-8") == saved
+
+
+def test_publish_versions_the_model_and_rollback_restores_the_previous(
+    tmp_path: Path,
+) -> None:
+    store = ModelStore(tmp_path / "model.json")
+    first = fit(rows()).scorer
+    assert first is not None
+    published_first = store.publish(
+        first, dataset_hash="sha1:first", reason="first publication"
+    )
+    published_second = store.publish(
+        first, dataset_hash="sha1:second", reason="second publication"
+    )
+
+    assert published_first.version == 1
+    assert published_second.version == 2
+    assert [item.version for item in store.history()] == [1, 2]
+    assert isinstance(store.load(), LogisticScorer)
+    assert store.load().version == 2  # type: ignore[union-attr]
+
+    outcome = store.rollback(reason="regression on the holdout")
+
+    assert outcome.ok
+    assert outcome.from_version == 2
+    assert outcome.to_version == 1
+    assert outcome.log_written
+    assert isinstance(store.load(), LogisticScorer)
+    assert store.load().version == 1  # type: ignore[union-attr]
+    log = store.rollback_log.read_text(encoding="utf-8").strip().splitlines()
+    assert len(log) == 1
+    payload = json.loads(log[0])
+    assert payload["from_version"] == 2
+    assert payload["to_version"] == 1
+    assert payload["reason"] == "regression on the holdout"
+
+
+def test_publish_requires_a_dataset_hash_and_a_reason(tmp_path: Path) -> None:
+    store = ModelStore(tmp_path / "model.json")
+    scorer = fit(rows()).scorer
+    assert scorer is not None
+
+    for dataset_hash, reason in (("", "reason"), ("sha1:x", "   ")):
+        try:
+            store.publish(scorer, dataset_hash=dataset_hash, reason=reason)
+        except ValueError as exc:
+            assert "required" in str(exc)
+        else:  # pragma: no cover - a missing check is the failure
+            raise AssertionError("publish accepted an empty field")
+
+
+def test_rollback_without_a_previous_version_is_refused(tmp_path: Path) -> None:
+    store = ModelStore(tmp_path / "model.json")
+    scorer = fit(rows()).scorer
+    assert scorer is not None
+    store.publish(scorer, dataset_hash="sha1:only", reason="only version")
+
+    outcome = store.rollback()
+
+    assert not outcome.ok
+    assert "no previous" in outcome.reason
+    assert not store.rollback_log.exists()

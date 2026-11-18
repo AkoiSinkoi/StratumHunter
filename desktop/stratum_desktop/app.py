@@ -27,6 +27,7 @@ from .connectivity import (
 )
 from .downloader import DownloadCancelled, DownloadError, download
 from .feedback import FeedbackError, FeedbackStore
+from .labeling import apply_labels, label_history
 from .galaxy import (
     ApiGalaxy,
     Galaxy,
@@ -48,11 +49,18 @@ from .journal import (
 from .learning import (
     ObservationStore,
     SystemObservation,
-    build_training_rows,
     load_seed,
     merge_observations,
+    seed_training_rows,
 )
-from .model import LogisticScorer, PriorScorer, Scorer, report
+from .model import (
+    FEATURES_VERSION,
+    LogisticScorer,
+    PriorScorer,
+    Scorer,
+    TrainingRow,
+    report,
+)
 from .modes import RouteOptions, mode_spec
 from .neutron import (
     NeutronRoute,
@@ -75,11 +83,17 @@ from .planner import (
     plan_system_tour,
     top_planets,
 )
+from .publication import (
+    DatasetReport,
+    build_feedback_dataset,
+    evaluate_publication,
+)
 from .rules import RulePack, RulePackError, load_rule_pack
 from .services_window import ServicesWindow
 from .settings import Settings, SettingsStore, default_data_directory
 from .ships import ShipContext, ShipStore, ship_profile
-from .state import AppPaths, ModelStore, refit
+from .snapshots import snapshot_plans
+from .state import AppPaths, ModelStore
 from .stats import Confirmation, StatsStore, observation_key
 from .tabs_route import RouteTab
 from .tabs_neutron import NeutronTab
@@ -448,6 +462,7 @@ class StratumApp:
             self.page_host,
             on_refresh=self._refresh_report,
             on_reset=self._on_reset_model,
+            on_rollback=self._on_rollback_model,
             on_open_observations=self._on_open_observations,
             theme=self.theme,
         )
@@ -1333,11 +1348,13 @@ class StratumApp:
             )
 
     def _ingest_feedback(self, snapshot: JournalSnapshot) -> None:
-        """Collect journal evidence without letting a write error stop polling."""
+        """Collect evidence, seal labels and keep write errors non-fatal."""
         if self.feedback_store is None or not snapshot.journal_file:
             return
         try:
-            self.feedback_store.ingest(snapshot.journal_file)
+            history = self.feedback_store.ingest(snapshot.journal_file)
+            labelled = apply_labels(history, label_history(history))
+            self.feedback_store.save(labelled)
             self._feedback_error = ""
         except (OSError, FeedbackError) as exc:
             self._feedback_error = str(exc)
@@ -2086,26 +2103,19 @@ class StratumApp:
     def _on_learn(self) -> None:
         if self._busy:
             messagebox.showinfo(
-                "Донастроить", "Дождитесь завершения текущего расчёта"
+                "Обучение", "Дождитесь окончания текущей операции"
             )
             return
         if not self.results:
-            messagebox.showinfo("Донастроить", "Сначала рассчитайте маршрут")
+            messagebox.showinfo("Обучение", "Сначала постройте маршрут")
             return
         try:
             entries = self.route_tab.entries()
         except ValueError as exc:
-            messagebox.showerror("Донастроить", str(exc))
+            messagebox.showerror("Обучение", str(exc))
             return
-        if not entries:
-            messagebox.showinfo(
-                "Донастроить",
-                "Впишите количество найденных стратумов хотя бы в одну систему.\n"
-                "0 — если осмотрели систему и ничего не нашли: нули тоже нужны, "
-                "без них модель не знает, что бывает «пусто».",
-            )
-            return
-
+        # Manual counts are statistics, not labels: L-3 trains on journal
+        # evidence, so an empty table must not block a journal-only update.
         kind = "learned" if isinstance(self.scorer, LogisticScorer) else "prior"
         reported: list[SystemObservation] = []
         for system, count in entries:
@@ -2129,56 +2139,154 @@ class StratumApp:
         try:
             self.observations.replace(merged)
         except OSError as exc:
-            messagebox.showerror("Донастроить", f"Не удалось записать журнал: {exc}")
+            messagebox.showerror(
+                "Обучение", f"Не удалось записать наблюдения: {exc}"
+            )
             return
-        # Session statistics are a separate file: a failure here must not lose
-        # the observation that was just written.
         try:
             self.stats_store.record_report(reported)
             self.stats_store.save()
         except OSError as exc:
-            self.startup_warnings.append(f"статистика не сохранена: {exc}")
+            self.startup_warnings.append(f"Статистика не сохранена: {exc}")
 
-        rows, used = build_training_rows(self.seed, merged)
-        result = refit(self.model_store, rows)
-        if result.ok and result.scorer is not None:
-            self.scorer = result.scorer
+        rows, dataset = self._learning_dataset()
+        outcome = evaluate_publication(rows, self.scorer)
+        if outcome.ok and outcome.scorer is not None:
+            try:
+                saved = self.model_store.publish(
+                    outcome.scorer,
+                    dataset_hash=outcome.dataset_hash,
+                    reason=outcome.reason,
+                )
+            except (OSError, ValueError) as exc:
+                self._last_fit_reason = f"публикация не записана: {exc}"
+                messagebox.showerror(
+                    "Обучение", f"Модель не опубликована: {exc}"
+                )
+                self._refresh_report()
+                self._refresh_stats()
+                return
+            self.scorer = saved
             self._last_fit_reason = ""
             self._rescore()
             self.route_tab.clear_entries()
-            metrics = result.scorer.metrics
+            metrics = saved.metrics
             lines = [
-                f"Записано систем: {len(reported)} "
-                f"(в журнале {len(merged)}, учтено при обучении: {used})."
+                f"Размечено тел: {dataset.labelled}; строк обучения: "
+                f"{dataset.used} (seed {dataset.seed_rows}, "
+                f"feedback {dataset.feedback_rows}); систем: {dataset.systems}.",
+                f"Опубликована версия v{saved.version}; "
+                f"признаки v{saved.features_version}.",
             ]
             if metrics.auc is not None:
-                lines.append(f"AUC вне выборки: {metrics.auc:.3f}")
+                lines.append(f"AUC на обучающей выборке: {metrics.auc:.3f}")
             if metrics.baseline_auc is not None:
-                lines.append(f"AUC эвристики: {metrics.baseline_auc:.3f}")
+                lines.append(f"AUC приора: {metrics.baseline_auc:.3f}")
             lines.append(
-                f"Метки: {metrics.n_positives} находок, "
-                f"{metrics.n_negatives} пустых планет."
+                f"Строк: {metrics.n_positives} positive, "
+                f"{metrics.n_negatives} negative."
             )
-            if kind == "learned":
+            if outcome.holdout is not None:
+                holdout = outcome.holdout
                 lines.append("")
                 lines.append(
-                    "Внимание: положительные метки выбраны по ранжированию самой "
-                    "модели, поэтому они её подтверждают, а не проверяют. "
-                    "Честная проверка — системы, где находки отмечены до обучения."
+                    "Time holdout: "
+                    f"Brier {outcome.previous.brier if outcome.previous else 'n/a'} "
+                    f"-> {holdout.brier}; "
+                    f"AUC {outcome.previous.auc if outcome.previous else 'n/a'} "
+                    f"-> {holdout.auc}; "
+                    f"ECE {outcome.previous.ece if outcome.previous else 'n/a'} "
+                    f"-> {holdout.ece}"
                 )
             lines.append("")
-            lines.append("Проценты в таблицах пересчитаны по новым весам.")
-            messagebox.showinfo("Модель дообучена", "\n".join(lines))
+            lines.append(f"Причина: {outcome.reason}")
+            lines.append("")
+            lines.append(
+                "Напоминание: вероятности — это гипотезы. Проверяйте тела "
+                "в игре, а не доверяйте проценту вслепую."
+            )
+            messagebox.showinfo("Модель опубликована", "\n".join(lines))
         else:
-            self._last_fit_reason = result.reason
+            self._last_fit_reason = outcome.reason
+            details = (
+                f"Размечено тел: {dataset.labelled}; строк: {dataset.used}; "
+                f"систем: {dataset.systems}."
+            )
             messagebox.showwarning(
-                "Пока рано обучать",
-                result.reason
-                + f"\n\nЗаписано систем: {len(reported)}. Отметки не потеряны — "
-                "модель включится, когда данных хватит.",
+                "Модель не опубликована",
+                outcome.reason
+                + "\n\n"
+                + details
+                + "\n\nТекущая модель не изменена.",
             )
         self._refresh_report()
         self._refresh_stats()
+
+    def _learning_dataset(self) -> tuple[list[TrainingRow], DatasetReport]:
+        """Rows from frozen plan features plus the seed positives."""
+        seed_rows = seed_training_rows(self.seed)
+        if self.feedback_store is None:
+            report = DatasetReport().with_seed(seed_rows)
+            return list(report.rows), report
+        try:
+            history = self.feedback_store.load()
+            report = build_feedback_dataset(history).with_seed(seed_rows)
+            if history.warnings:
+                self._feedback_error = "; ".join(history.warnings)
+            return list(report.rows), report
+        except (OSError, FeedbackError, ValueError) as exc:
+            self._feedback_error = str(exc)
+            report = DatasetReport().with_seed(seed_rows)
+            return list(report.rows), report
+
+    def _remember_plan_snapshots(
+        self, plan: RoutePlan, results: list[SystemCandidates]
+    ) -> None:
+        """Freeze the offered candidates before the journal can change them."""
+        if self.feedback_store is None or not results:
+            return
+        try:
+            snapshots = snapshot_plans(plan, results, self.scorer)
+            if snapshots:
+                self.feedback_store.merge(plans=snapshots)
+            self._feedback_error = ""
+        except (OSError, FeedbackError, ValueError) as exc:
+            self._feedback_error = str(exc)
+
+    def _on_rollback_model(self) -> None:
+        if self._busy:
+            messagebox.showinfo(
+                "Откат модели", "Дождитесь окончания текущей операции"
+            )
+            return
+        if not isinstance(self.scorer, LogisticScorer):
+            messagebox.showinfo(
+                "Откат модели", "Нет активной обученной модели для отката."
+            )
+            return
+        if not messagebox.askyesno(
+            "Откат модели",
+            "Вернуть предыдущую опубликованную версию? "
+            "Текущая версия останется в истории, откат будет записан в журнал.",
+        ):
+            return
+        outcome = self.model_store.rollback(
+            reason="кнопка отката в окне обучения"
+        )
+        if not outcome.ok or outcome.scorer is None:
+            messagebox.showwarning("Откат модели", outcome.reason)
+            return
+        self.scorer = outcome.scorer
+        self._last_fit_reason = outcome.reason
+        if self.results:
+            self._rescore()
+        self._refresh_report()
+        self._refresh_stats()
+        messagebox.showinfo(
+            "Модель откачена",
+            f"{outcome.reason}.\n"
+            f"Активная версия: v{outcome.to_version}.",
+        )
 
     def _rescore(self) -> None:
         """Apply the current scorer to the results already on screen."""
@@ -2245,29 +2353,53 @@ class StratumApp:
         return sum(1 for item in observations if item.scorer_kind == "learned")
 
     def _refresh_report(self) -> None:
-        observations = self.observations.load()
-        rows, used = build_training_rows(self.seed, observations)
-        positives = sum(row.label for row in rows)
-        negatives = len(rows) - positives
+        rows, dataset = self._learning_dataset()
         extra = [
-            f"Находок в базе: {positives} (включая {len(self.seed)} подтверждённых "
-            "находок проекта)",
-            f"Пустых планет: {negatives}",
-            f"Систем в журнале: {len(observations)}, учтено при обучении: {used}",
-            f"Файл наблюдений: {self.paths.observations}",
-            f"Файл модели: {self.paths.model}",
+            f"Размечено тел: {dataset.labelled}; строк обучения: {dataset.used} "
+            f"(seed {dataset.seed_rows}, feedback {dataset.feedback_rows}); "
+            f"систем: {dataset.systems}.",
+            f"Пропущено: без метки {dataset.skipped_unlabelled}, "
+            f"устаревшая метка {dataset.skipped_stale_label}, "
+            f"без плана {dataset.skipped_missing_plan}, "
+            f"без кандидата {dataset.skipped_missing_candidate}, "
+            f"старые признаки {dataset.skipped_legacy_features}, "
+            f"без признаков {dataset.skipped_missing_features}.",
+            f"Версия признаков: {FEATURES_VERSION}; "
+            f"версия меток: {dataset.label_version}.",
+            f"Файл меток: {self.paths.feedback}",
+            f"Активная модель: {self.paths.model}",
+            f"Версии модели: {self.paths.models}",
+            f"Журнал откатов: {self.paths.model_rollbacks}",
         ]
-        self_labelled = self._self_labelled(observations)
-        if self_labelled:
+        if isinstance(self.scorer, LogisticScorer):
             extra.append(
-                f"Из них размечено самой моделью: {self_labelled} — такие метки "
-                "подтверждают текущее ранжирование, а не проверяют его."
+                f"Активная версия: v{self.scorer.version}; "
+                f"датасет {self.scorer.dataset_hash[:12] or 'n/a'}; "
+                f"признаки v{self.scorer.features_version}."
             )
+            if self.scorer.reason:
+                extra.append(f"Причина публикации: {self.scorer.reason}")
+            if self.scorer.holdout is not None:
+                holdout = self.scorer.holdout
+                extra.append(
+                    "Holdout: "
+                    f"Brier {holdout.brier}; AUC {holdout.auc}; "
+                    f"ECE {holdout.ece}; строк {holdout.n_positives + holdout.n_negatives}, "
+                    f"систем {holdout.groups}."
+                )
+        history = self.model_store.history()
+        if history:
+            extra.append(
+                f"Опубликованных версий: {len(history)}; "
+                f"последняя v{history[-1].version}."
+            )
+        if self._feedback_error:
+            extra.append(f"Журнал меток: {self._feedback_error}")
         if self._last_fit_reason:
-            extra.append(f"Последняя попытка обучения: {self._last_fit_reason}")
+            extra.append(f"Последняя попытка: {self._last_fit_reason}")
         if self.observations.warnings:
             extra.append(
-                "Замечания к журналу наблюдений: "
+                "Замечания к наблюдениям: "
                 + "; ".join(self.observations.warnings)
             )
         if self.startup_warnings:
@@ -2279,10 +2411,10 @@ class StratumApp:
             [
                 "",
                 "Правила разметки:",
-                "  • нашли N стратумов — положительными считаются N планет с "
-                "наибольшей вероятностью в этой системе;",
-                "  • вписали 0 — все показанные планеты системы считаются пустыми;",
-                "  • пустое поле — систему не трогали и в обучение она не идёт.",
+                "  positive только после ScanOrganic Analyse по Stratum;",
+                "  negative только после полного DSS, где список genus известен "
+                "и в нём нет Stratum;",
+                "  пропущенные тела остаются unknown/censored и не идут в обучение.",
             ]
         )
         self.training_tab.set_report(report(self.scorer, extra="\n".join(extra)))
@@ -2503,6 +2635,7 @@ class StratumApp:
         self.plan = plan
         self.results = results
         self.picks = picks
+        self._remember_plan_snapshots(plan, results)
         model_note = (
             "обученная модель"
             if isinstance(self.scorer, LogisticScorer)

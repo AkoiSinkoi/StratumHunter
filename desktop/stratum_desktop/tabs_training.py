@@ -17,6 +17,7 @@ class TrainingTab(ttk.Frame):
         *,
         on_refresh: Callable[[], None],
         on_reset: Callable[[], None],
+        on_rollback: Callable[[], None],
         on_open_observations: Callable[[], None],
         theme: Theme | None = None,
     ) -> None:
@@ -67,9 +68,14 @@ class TrainingTab(ttk.Frame):
         )
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.text.configure(yscrollcommand=scrollbar.set, state="disabled")
+        buttons = ttk.Frame(report_card.body)
+        buttons.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ttk.Button(
-            report_card.body, text="Сбросить обучение", command=on_reset
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
+            buttons, text="Сбросить обучение", command=on_reset
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            buttons, text="Откатить модель", command=on_rollback
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
 
         hint = Card(
             self,

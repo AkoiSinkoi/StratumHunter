@@ -27,6 +27,10 @@ from .feedback import (
 )
 from .journal import is_stratum_genus
 
+#: Version of the labelling rules.  Stored with every label and every training
+#: row: when the rules change, old labels must not silently enter a new model.
+LABEL_VERSION = 1
+
 LABEL_POSITIVE = "positive"
 LABEL_NEGATIVE = "negative"
 LABEL_UNKNOWN = "unknown"
@@ -130,6 +134,7 @@ class BodyLabel:
     body_name: str
     body_id: int = 0
     label: str = LABEL_UNKNOWN
+    label_version: int = LABEL_VERSION
     reason: str = ""
     source: str = SOURCE_JOURNAL
     predicted: float | None = None
@@ -173,6 +178,7 @@ class BodyLabel:
             "body_name": self.body_name,
             "body_id": self.body_id,
             "label": self.label,
+            "label_version": self.label_version,
             "reason": self.reason,
             "source": self.source,
             "predicted": self.predicted,
@@ -250,6 +256,7 @@ class LabelReport:
     dss: int = 0
     planned_visits: int = 0
     warnings: tuple[str, ...] = ()
+    version: int = LABEL_VERSION
 
     @property
     def counts(self) -> dict[str, int]:
@@ -271,6 +278,7 @@ class LabelReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "label_version": self.version,
             "counts": self.counts,
             "coverage": self.coverage,
             "labels": [item.to_dict() for item in self.labels],
@@ -844,6 +852,7 @@ def apply_labels(history: FeedbackHistory, report: LabelReport) -> FeedbackHisto
                 replace(
                     body,
                     label=chosen.label,
+                    label_version=chosen.label_version,
                     source=chosen.source,
                     contradiction=chosen.contradiction,
                 )

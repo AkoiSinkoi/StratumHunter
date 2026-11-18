@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -27,8 +28,9 @@ from .journal import (
     is_stratum_genus,
     is_target_species,
 )
+from .model import FEATURE_NAMES, FEATURES_VERSION
 
-FEEDBACK_SCHEMA_VERSION = 1
+FEEDBACK_SCHEMA_VERSION = 2
 RECORD_PLAN = "plan"
 RECORD_VISIT = "visit"
 
@@ -112,6 +114,21 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _feature_tuple(value: Any) -> tuple[float, ...]:
+    """Read a frozen feature vector, rejecting partial or non-finite data."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    if len(value) != len(FEATURE_NAMES):
+        return ()
+    result: list[float] = []
+    for item in value:
+        number = _as_float(item)
+        if number is None or not math.isfinite(number):
+            return ()
+        result.append(number)
+    return tuple(result)
+
+
 # --------------------------------------------------------------------------- #
 # Plan snapshot
 
@@ -126,6 +143,10 @@ class PlanCandidate:
     rule_branches: tuple[str, ...] = ()
     gate: str = "pass"
     body_id: int = 0
+    #: Frozen ``extract_features`` vector captured when the plan was shown.
+    #: Empty means an older record; it is skipped, never reconstructed from
+    #: present-day galaxy data.
+    features: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.body_name.strip():
@@ -134,6 +155,13 @@ class PlanCandidate:
             raise ValueError("p: вероятность должна быть от 0 до 1")
         object.__setattr__(self, "body_name", self.body_name.strip())
         object.__setattr__(self, "rule_branches", _string_tuple(self.rule_branches))
+        features = tuple(float(value) for value in self.features)
+        if features:
+            if len(features) != len(FEATURE_NAMES):
+                raise ValueError("features: wrong feature vector length")
+            if not all(math.isfinite(value) for value in features):
+                raise ValueError("features: non-finite value")
+        object.__setattr__(self, "features", features)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,6 +171,7 @@ class PlanCandidate:
             "rule_branches": list(self.rule_branches),
             "gate": self.gate,
             "body_id": self.body_id,
+            "features": list(self.features),
         }
 
     @classmethod
@@ -157,6 +186,7 @@ class PlanCandidate:
             rule_branches=_string_tuple(data.get("rule_branches")),
             gate=_as_text(data.get("gate")) or "pass",
             body_id=_as_int(data.get("body_id")),
+            features=_feature_tuple(data.get("features")),
         )
 
 
@@ -173,7 +203,7 @@ class PlanSnapshot:
     created_at: str
     objective: str = "min_jumps"
     model_version: str = ""
-    features_version: int = 1
+    features_version: int = FEATURES_VERSION
     candidates: tuple[PlanCandidate, ...] = ()
     plan_id: str = ""
 
@@ -238,7 +268,11 @@ class PlanSnapshot:
             created_at=_as_text(data.get("created_at")),
             objective=_as_text(data.get("objective")) or "min_jumps",
             model_version=_as_text(data.get("model_version")),
-            features_version=_as_int(data.get("features_version")) or 1,
+            features_version=(
+                FEATURES_VERSION
+                if data.get("features_version") is None
+                else _as_int(data.get("features_version"))
+            ),
             candidates=tuple(candidates),
             plan_id=_as_text(data.get("plan_id")),
         )
@@ -354,6 +388,7 @@ class BodyObservation:
     sampled: bool = False
     analysed: bool = False
     label: str = ""
+    label_version: int = 0
     source: str = "journal"
     contradiction: bool = False
 
@@ -392,6 +427,7 @@ class BodyObservation:
             "sampled": self.sampled,
             "analysed": self.analysed,
             "label": self.label,
+            "label_version": self.label_version,
             "source": self.source,
             "contradiction": self.contradiction,
         }
@@ -429,6 +465,7 @@ class BodyObservation:
             sampled=bool(data.get("sampled")),
             analysed=bool(data.get("analysed")),
             label=_as_text(data.get("label")),
+            label_version=_as_int(data.get("label_version")),
             source=_as_text(data.get("source")) or "journal",
             contradiction=bool(data.get("contradiction")),
         )
@@ -460,6 +497,7 @@ class BodyObservation:
             sampled=self.sampled or other.sampled,
             analysed=self.analysed or other.analysed,
             label=self.label or other.label,
+            label_version=max(self.label_version, other.label_version),
             source=self.source or other.source,
             contradiction=self.contradiction or other.contradiction,
         )
@@ -605,15 +643,17 @@ class FeedbackHistory:
     warnings: list[str] = field(default_factory=list)
 
     def plan_for(self, system_id64: int, system_name: str = "") -> PlanSnapshot | None:
-        for plan in self.plans:
-            if plan.system_id64 == system_id64:
-                return plan
-        wanted = _fold(system_name)
-        if wanted:
-            for plan in self.plans:
-                if _fold(plan.system_name) == wanted:
-                    return plan
-        return None
+        """The newest plan for a system, so a re-planned visit is not stale."""
+        matches = [plan for plan in self.plans if plan.system_id64 == system_id64]
+        if not matches:
+            wanted = _fold(system_name)
+            if wanted:
+                matches = [
+                    plan for plan in self.plans if _fold(plan.system_name) == wanted
+                ]
+        if not matches:
+            return None
+        return max(matches, key=lambda plan: (plan.created_at, plan.plan_id))
 
 
 # --------------------------------------------------------------------------- #
@@ -1138,8 +1178,19 @@ class FeedbackStore:
         *,
         plan_snapshots: Sequence[PlanSnapshot] = (),
     ) -> FeedbackHistory:
-        visits = read_feedback(journal_path, plan_snapshots=plan_snapshots)
-        return self.merge(plans=plan_snapshots, visits=visits)
+        """Read a journal and link its visits to the plans already stored.
+
+        Linking here matters: the snapshot was saved when the route was shown,
+        long before the journal line existed.  Without passing those plans back
+        to the parser, every visit would have an empty ``plan_id`` and L-3
+        could not use the frozen feature vector.
+        """
+        known = {plan.plan_id: plan for plan in self.load().plans}
+        for plan in plan_snapshots:
+            known.setdefault(plan.plan_id, plan)
+        plans = list(known.values())
+        visits = read_feedback(journal_path, plan_snapshots=plans)
+        return self.merge(plans=plans, visits=visits)
 
     def save(self, history: FeedbackHistory) -> None:
         self._reject_saved_games()

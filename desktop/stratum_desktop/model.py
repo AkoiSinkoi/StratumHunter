@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -59,6 +60,11 @@ FEATURE_NAMES: tuple[str, ...] = (
     "has_volcanism",
     "terraformed",
 )
+
+#: Version of the frozen feature vector.  Bump it whenever ``FEATURE_NAMES``
+#: or ``extract_features`` changes meaning: plans and models from another
+#: version must not be silently mixed.
+FEATURES_VERSION = 1
 
 # Samples below these floors are not enough to claim a fitted model: the app
 # keeps the prior instead of publishing numbers nobody should trust.
@@ -88,6 +94,10 @@ class TrainingRow:
     features: tuple[float, ...]
     label: int
     group: int
+    #: When the label was observed.  Seed rows are deliberately empty: they are
+    #: always older than a live visit and belong to the training side of a
+    #: time-based holdout.
+    observed_at: str = ""
 
 
 def extract_features(body: Body) -> tuple[float, ...]:
@@ -198,6 +208,28 @@ class PriorScorer:
         # Outside the gate a body is not a stop at all, so it must rank below
         # every in-gate body regardless of its partial score.
         return min(0.019, 0.002 + 0.02 * score)
+
+    def probability_from_features(self, features: Sequence[float]) -> float:
+        """The prior applied to a frozen feature vector.
+
+        This is needed to compare a new model against the prior on the very
+        same holdout rows.  The plan stores only features, not the original
+        ``Body``, so the inverse transform is used.  Plan candidates are always
+        inside the atmosphere gate, which is why the branch flags can stand in
+        for the atmosphere name here.
+        """
+        if len(features) != len(FEATURE_NAMES):
+            return 0.01
+        if not any(features[index] > 0.0 for index in (6, 7, 8, 9)):
+            return 0.01
+        temperature = 200.0 + 40.0 * features[3]
+        gravity = 10 ** features[1]
+        pressure = 10 ** features[2]
+        t_score = _membership(temperature, 175.0, 200.0, 158.0, 248.0)
+        g_score = _membership(gravity, 0.15, 0.45, 0.03, 0.64)
+        p_score = _membership(pressure, 0.0, 0.05, -0.001, 0.112)
+        score = 0.45 * t_score + 0.35 * g_score + 0.20 * p_score
+        return min(0.92, 0.02 + 0.90 * score)
 
 
 # --------------------------------------------------------------------------- #
@@ -348,14 +380,28 @@ class LogisticScorer:
     kind: str = "learned"
     feature_names: tuple[str, ...] = FEATURE_NAMES
     calibration: Calibration | None = None
+    features_version: int = FEATURES_VERSION
+    dataset_hash: str = ""
+    reason: str = ""
+    version: int = 0
+    holdout: ModelMetrics | None = None
 
     def raw_probability(self, body: Body) -> float:
         """The model's own sigmoid, before any calibration."""
-        values = extract_features(body)
+        return self.raw_probability_from_features(extract_features(body))
+
+    def raw_probability_from_features(self, features: Sequence[float]) -> float:
+        """The uncalibrated sigmoid for an already frozen feature vector."""
         score = 0.0
-        for weight, value in zip(self.weights, values):
+        for weight, value in zip(self.weights, features):
             score += weight * value
         return _sigmoid(score)
+
+    def probability_from_features(self, features: Sequence[float]) -> float:
+        raw = self.raw_probability_from_features(features)
+        if self.calibration is None:
+            return raw
+        return self.calibration.apply(raw)
 
     def probability(self, body: Body) -> float:
         raw = self.raw_probability(body)
@@ -367,8 +413,15 @@ class LogisticScorer:
         return {
             "kind": self.kind,
             "feature_names": list(self.feature_names),
+            "features_version": self.features_version,
             "weights": list(self.weights),
             "metrics": self.metrics.to_dict(),
+            "holdout": (
+                self.holdout.to_dict() if self.holdout is not None else None
+            ),
+            "dataset_hash": self.dataset_hash,
+            "version": self.version,
+            "reason": self.reason,
             "trained_at": self.trained_at,
             "calibration": (
                 self.calibration.to_dict()
@@ -382,6 +435,9 @@ class LogisticScorer:
         names = tuple(payload.get("feature_names") or FEATURE_NAMES)
         if names != FEATURE_NAMES:
             raise ValueError("Модель сохранена другой версией приложения")
+        features_version = int(payload.get("features_version") or FEATURES_VERSION)
+        if features_version != FEATURES_VERSION:
+            raise ValueError("features_version: the model uses another feature version")
         weights = tuple(float(value) for value in payload.get("weights") or ())
         if len(weights) != len(FEATURE_NAMES):
             raise ValueError("Повреждённый файл модели")
@@ -399,11 +455,22 @@ class LogisticScorer:
                 metrics.calibration_note = (
                     f"{metrics.calibration_note} {note}".strip()
                 )
+        raw_holdout = payload.get("holdout")
+        holdout = (
+            ModelMetrics.from_dict(raw_holdout)
+            if isinstance(raw_holdout, dict)
+            else None
+        )
         return cls(
             weights=weights,
             metrics=metrics,
             trained_at=str(payload.get("trained_at") or ""),
             calibration=calibration,
+            features_version=features_version,
+            dataset_hash=str(payload.get("dataset_hash") or ""),
+            reason=str(payload.get("reason") or ""),
+            version=int(payload.get("version") or 0),
+            holdout=holdout,
         )
 
 
@@ -939,6 +1006,41 @@ def grouped_prior_auc(rows: list[TrainingRow], group_count: int) -> float | None
     return auc(scores, [row.label for row in rows])
 
 
+def score_features(scorer: Scorer, features: Sequence[float]) -> float:
+    """Evaluate any supported scorer on a frozen feature vector."""
+    if isinstance(scorer, LogisticScorer):
+        return scorer.probability_from_features(features)
+    if isinstance(scorer, PriorScorer):
+        return scorer.probability_from_features(features)
+    return 0.5
+
+
+def evaluate_rows(scorer: Scorer, rows: Sequence[TrainingRow]) -> ModelMetrics:
+    """Brier/AUC/ECE of ``scorer`` on rows, without fitting anything.
+
+    Used for the time holdout: the published model and the previous one see the
+    same rows, so their Brier scores are directly comparable.
+    """
+    labels = [row.label for row in rows]
+    positives = sum(labels)
+    negatives = len(labels) - positives
+    metrics = ModelMetrics(
+        n_positives=positives,
+        n_negatives=negatives,
+        groups=len({row.group for row in rows}),
+    )
+    if not rows:
+        return metrics
+    scores = [score_features(scorer, row.features) for row in rows]
+    metrics.brier = brier(scores, labels)
+    if positives and negatives:
+        metrics.auc = auc(scores, labels)
+        metrics.ece = expected_calibration_error(
+            reliability_bins(scores, labels), total=len(rows)
+        )
+    return metrics
+
+
 def report(scorer: Scorer, *, extra: str = "") -> str:
     """Human-readable state of the model, in the language of the app."""
     lines: list[str] = []
@@ -1015,8 +1117,20 @@ def report(scorer: Scorer, *, extra: str = "") -> str:
 def fingerprint(rows: list[TrainingRow]) -> str:
     """Stable id of a training sample, used to avoid needless refits."""
     digest = hashlib.sha1()
-    for row in sorted(rows, key=lambda item: (item.group, item.label, item.features)):
-        digest.update(repr((row.group, row.label, row.features)).encode("utf-8"))
+    for row in sorted(
+        rows,
+        key=lambda item: (
+            item.group,
+            item.label,
+            item.observed_at,
+            item.features,
+        ),
+    ):
+        digest.update(
+            repr(
+                (row.group, row.label, row.observed_at, row.features)
+            ).encode("utf-8")
+        )
     return digest.hexdigest()
 
 
@@ -1041,6 +1155,7 @@ __all__ = [
     "CALIBRATION_VERSION",
     "DEFAULT_L2",
     "FEATURE_NAMES",
+    "FEATURES_VERSION",
     "FitResult",
     "LogisticScorer",
     "MIN_NEGATIVES",
@@ -1054,6 +1169,7 @@ __all__ = [
     "auc",
     "brier",
     "dump_model",
+    "evaluate_rows",
     "expected_calibration_error",
     "extract_features",
     "fit",
@@ -1063,4 +1179,5 @@ __all__ = [
     "grouped_oof",
     "reliability_bins",
     "report",
+    "score_features",
 ]

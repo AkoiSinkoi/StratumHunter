@@ -7,6 +7,7 @@ import pytest
 
 from stratum_desktop import feedback
 from stratum_desktop.feedback import (
+    FEEDBACK_SCHEMA_VERSION,
     BodyObservation,
     FeedbackError,
     FeedbackHistory,
@@ -19,6 +20,7 @@ from stratum_desktop.feedback import (
     read_feedback,
 )
 from stratum_desktop.journal import STRATUM_GENUS, STRATUM_TECTONICAS_SPECIES
+from stratum_desktop.model import FEATURE_NAMES, FEATURES_VERSION
 
 SYSTEM = 123456
 OTHER = 654321
@@ -454,3 +456,37 @@ def test_read_feedback_reads_a_file(tmp_path: Path) -> None:
 
     assert visits[0].journal_file == journal.name
     assert visits[0].bodies[0].scanned is True
+
+
+def test_plan_carries_the_frozen_feature_vector_and_its_version() -> None:
+    features = tuple(0.25 for _ in FEATURE_NAMES)
+    plan = PlanSnapshot(
+        system_id64=SYSTEM,
+        system_name="Sys",
+        created_at=ARRIVED,
+        features_version=FEATURES_VERSION,
+        candidates=(PlanCandidate("A 4", 0.8, features=features),),
+    )
+
+    payload = plan.to_dict()
+    restored = PlanSnapshot.from_dict(payload)
+
+    assert payload["schema_version"] == FEEDBACK_SCHEMA_VERSION
+    assert restored.features_version == FEATURES_VERSION
+    assert restored.candidates[0].features == features
+
+
+def test_a_partial_feature_vector_is_rejected() -> None:
+    with pytest.raises(ValueError, match="feature vector length"):
+        PlanCandidate("A 4", 0.8, features=(0.1, 0.2))
+
+
+def test_body_label_version_survives_a_round_trip() -> None:
+    body = BodyObservation(
+        body_name="A 4", label="positive", label_version=1
+    )
+
+    restored = BodyObservation.from_dict(body.to_dict())
+
+    assert restored.label == "positive"
+    assert restored.label_version == 1

@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+from stratum_desktop.feedback import (
+    BodyObservation,
+    FeedbackHistory,
+    OrganicEvidence,
+    PlanCandidate,
+    PlanSnapshot,
+    VisitObservation,
+)
+from stratum_desktop.galaxy import Body, SystemRef
+from stratum_desktop.journal import STRATUM_GENUS, STRATUM_TECTONICAS_SPECIES
+from stratum_desktop.labeling import LABEL_VERSION
+from stratum_desktop.model import FEATURE_NAMES, PriorScorer, extract_features
+from stratum_desktop.planner import BodyScore, RoutePlan, SystemCandidates
+from stratum_desktop.publication import (
+    build_feedback_dataset,
+    evaluate_publication,
+    split_time_holdout,
+)
+from stratum_desktop.snapshots import snapshot_plans
+
+SYSTEM_BASE = 100000
+
+
+def _body(system_index: int, index: int, *, positive: bool) -> Body:
+    if positive:
+        gravity, temperature, pressure = 0.56, 232.0, 0.09
+    else:
+        gravity, temperature, pressure = 0.20, 180.0, 0.03
+    system_id = SYSTEM_BASE + system_index
+    return Body(
+        id64=system_id * 100 + index,
+        system_id64=system_id,
+        name=f"A {index + 1}",
+        atmosphere="Thin Carbon dioxide",
+        gravity=gravity,
+        temperature=temperature,
+        pressure=pressure,
+        radius=2000.0,
+        earth_masses=0.02,
+    )
+
+
+def _observation(body: Body, *, positive: bool) -> BodyObservation:
+    if positive:
+        return BodyObservation(
+            body_name=body.name,
+            organic=(
+                OrganicEvidence(
+                    genus=STRATUM_GENUS,
+                    species=STRATUM_TECTONICAS_SPECIES,
+                    scan_type="Analyse",
+                ),
+            ),
+        )
+    return BodyObservation(
+        body_name=body.name,
+        dss_complete=True,
+        genuses=("Bacterium",),
+        genuses_known=True,
+    )
+
+
+def _system(
+    index: int,
+    timestamp: str,
+    *,
+    positives: int,
+    negatives: int,
+) -> tuple[PlanSnapshot, VisitObservation]:
+    system_id = SYSTEM_BASE + index
+    bodies: list[Body] = []
+    candidates: list[PlanCandidate] = []
+    observations: list[BodyObservation] = []
+    for position in range(positives + negatives):
+        positive = position < positives
+        body = _body(index, position, positive=positive)
+        bodies.append(body)
+        candidates.append(
+            PlanCandidate(
+                body_name=body.name,
+                p=0.8 if positive else 0.1,
+                rank=position + 1,
+                features=extract_features(body),
+            )
+        )
+        observations.append(_observation(body, positive=positive))
+    plan = PlanSnapshot(
+        system_id64=system_id,
+        system_name=f"Test {index}",
+        created_at=timestamp,
+        candidates=tuple(candidates),
+    )
+    visit = VisitObservation(
+        system_id64=system_id,
+        system_name=plan.system_name,
+        arrived_at=timestamp,
+        plan_id=plan.plan_id,
+        candidates=len(candidates),
+        bodies=tuple(observations),
+    )
+    return plan, visit
+
+
+def _history() -> FeedbackHistory:
+    # The three newest systems are tiny on purpose: the split has to move a
+    # fourth system into the holdout to reach its row target.
+    sizes = [
+        (0, "2026-01-01T00:00:00Z", 16, 8),
+        (1, "2026-02-01T00:00:00Z", 16, 8),
+        (2, "2026-03-01T00:00:00Z", 16, 8),
+        (3, "2026-04-01T00:00:00Z", 1, 0),
+        (4, "2026-05-01T00:00:00Z", 0, 1),
+        (5, "2026-06-01T00:00:00Z", 1, 0),
+    ]
+    plans: list[PlanSnapshot] = []
+    visits: list[VisitObservation] = []
+    for index, timestamp, positives, negatives in sizes:
+        plan, visit = _system(
+            index, timestamp, positives=positives, negatives=negatives
+        )
+        plans.append(plan)
+        visits.append(visit)
+    return FeedbackHistory(plans=plans, visits=visits)
+
+
+def test_known_signal_beats_the_prior_on_a_time_holdout() -> None:
+    dataset = build_feedback_dataset(_history())
+
+    assert dataset.used == 75
+    assert dataset.positives == 50
+    assert dataset.negatives == 25
+    assert dataset.systems == 6
+    outcome = evaluate_publication(dataset.rows, PriorScorer())
+
+    assert outcome.ok
+    assert outcome.scorer is not None
+    assert outcome.scorer.dataset_hash
+    assert outcome.scorer.reason.startswith("published:")
+    assert outcome.holdout is not None
+    assert outcome.previous is not None
+    assert outcome.holdout.brier is not None
+    assert outcome.previous.brier is not None
+    assert outcome.holdout.brier < outcome.previous.brier
+    assert outcome.scorer.holdout is not None
+
+
+def test_split_keeps_whole_systems_apart() -> None:
+    dataset = build_feedback_dataset(_history())
+
+    split = split_time_holdout(dataset.rows)
+
+    assert split is not None
+    train_groups = {row.group for row in split.train}
+    test_groups = {row.group for row in split.test}
+    assert train_groups.isdisjoint(test_groups)
+    assert split.groups_test >= 3
+    assert split.cutoff
+
+
+def test_seed_rows_never_enter_the_time_holdout() -> None:
+    dataset = build_feedback_dataset(_history())
+    seeds = tuple(
+        replace(
+            dataset.rows[0],
+            label=1,
+            group=900000 + index,
+            observed_at="",
+        )
+        for index in range(40)
+    )
+
+    split = split_time_holdout(dataset.rows + seeds)
+
+    assert split is not None
+    assert all(row.observed_at for row in split.test)
+    seed_groups = {row.group for row in seeds}
+    assert seed_groups.isdisjoint({row.group for row in split.test})
+    assert seed_groups <= {row.group for row in split.train}
+
+
+def test_tiny_or_undated_data_is_refused_with_a_reason() -> None:
+    outcome = evaluate_publication([], PriorScorer())
+
+    assert not outcome.ok
+    assert "time holdout" in outcome.reason
+
+
+def test_a_split_that_consumes_every_live_system_is_refused() -> None:
+    plans: list[PlanSnapshot] = []
+    visits: list[VisitObservation] = []
+    for index, timestamp in enumerate(
+        (
+            "2026-01-01T00:00:00Z",
+            "2026-02-01T00:00:00Z",
+            "2026-03-01T00:00:00Z",
+        )
+    ):
+        plan, visit = _system(index, timestamp, positives=4, negatives=4)
+        plans.append(plan)
+        visits.append(visit)
+    dataset = build_feedback_dataset(FeedbackHistory(plans=plans, visits=visits))
+    seeds = tuple(
+        replace(
+            dataset.rows[0],
+            label=index % 2,
+            group=900000 + index,
+            observed_at="",
+        )
+        for index in range(20)
+    )
+
+    split = split_time_holdout(dataset.rows + seeds)
+    outcome = evaluate_publication(dataset.rows + seeds, PriorScorer())
+
+    assert split is None
+    assert not outcome.ok
+    assert "time holdout" in outcome.reason
+
+
+def test_plans_without_frozen_features_are_counted_not_reconstructed() -> None:
+    plan, visit = _system(0, "2026-01-01T00:00:00Z", positives=1, negatives=0)
+    legacy = PlanSnapshot(
+        system_id64=plan.system_id64,
+        system_name=plan.system_name,
+        created_at=plan.created_at,
+        features_version=0,
+        candidates=(
+            PlanCandidate(
+                body_name=plan.candidates[0].body_name,
+                p=plan.candidates[0].p,
+                features=(0.0,) * len(FEATURE_NAMES),
+            ),
+        ),
+    )
+    visit = VisitObservation(
+        system_id64=legacy.system_id64,
+        system_name=legacy.system_name,
+        arrived_at=visit.arrived_at,
+        plan_id=legacy.plan_id,
+        bodies=visit.bodies,
+    )
+
+    dataset = build_feedback_dataset(
+        FeedbackHistory(plans=[legacy], visits=[visit])
+    )
+
+    assert dataset.used == 0
+    assert dataset.skipped_legacy_features == 1
+
+
+def test_a_label_written_by_another_rule_version_is_skipped() -> None:
+    plan, visit = _system(0, "2026-01-01T00:00:00Z", positives=1, negatives=0)
+    stale = replace(
+        visit.bodies[0],
+        label="positive",
+        label_version=LABEL_VERSION + 1,
+    )
+    visit = replace(visit, bodies=(stale,))
+
+    dataset = build_feedback_dataset(
+        FeedbackHistory(plans=[plan], visits=[visit])
+    )
+
+    assert dataset.used == 0
+    assert dataset.skipped_stale_label == 1
+
+
+def test_snapshot_freezes_the_vector_at_plan_time() -> None:
+    body = _body(0, 0, positive=True)
+    system = SystemRef(id64=SYSTEM_BASE, name="Test 0", x=0.0, y=0.0, z=0.0)
+    results = [
+        SystemCandidates(
+            system=system,
+            bodies=[BodyScore(body=body, probability=0.77, tier="high")],
+            distance_from_start=10.0,
+            jumps=1,
+        )
+    ]
+    plan = RoutePlan(
+        start=system,
+        end=system,
+        hops=[],
+        systems=[system],
+        total_ly=0.0,
+        tour=True,
+    )
+
+    snapshots = snapshot_plans(plan, results, PriorScorer())
+
+    assert len(snapshots) == 1
+    assert snapshots[0].objective == "tour"
+    assert snapshots[0].model_version.startswith("prior:")
+    assert snapshots[0].candidates[0].features == extract_features(body)
+    assert snapshots[0].candidates[0].body_id == 0
