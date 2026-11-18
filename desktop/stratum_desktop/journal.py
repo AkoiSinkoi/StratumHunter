@@ -378,11 +378,13 @@ class _JournalState:
             ] = event_body_name
 
         if event == "LoadGame":
-            self.ship = _as_text(record.get("Ship")) or self.ship
-            # Starting on foot reports the suit as "Ship" and its 1.0 energy
-            # cell as fuel.  Carrying that into the ship card would turn a
-            # real 16-ton tank into "1.0 / 16.0", so it is not ship fuel.
-            if "suit" not in self.ship.casefold():
+            reported_ship = _as_text(record.get("Ship"))
+            if reported_ship and _is_commander_ship(reported_ship):
+                self.ship = reported_ship
+            # An SRV or a suit reports its own tank/energy in ``FuelLevel``.
+            # Carrying that into the ship card would show a real 128-ton tank
+            # as "0.0 / 128.0" after loading the game on foot or in a buggy.
+            if self.ship and _is_commander_ship(self.ship):
                 self.fuel = _latest_float(
                     self.fuel, record.get("FuelLevel"), record.get("Fuel")
                 )
@@ -411,6 +413,13 @@ class _JournalState:
             self.fuel = _latest_float(
                 self.fuel, record.get("FuelLevel"), record.get("Fuel")
             )
+        elif event == "RefuelAll":
+            # A station fills the main tank to capacity; the event itself only
+            # carries how much was added, so the gauge needs the capacity.
+            if self.capacity is not None:
+                self.fuel = self.capacity
+        elif event == "FuelScoop":
+            self.fuel = _latest_float(self.fuel, record.get("Total"))
         elif event == "ScanOrganic":
             organic_scan = _organic_scan(
                 record,
@@ -826,6 +835,12 @@ def _latest_float(current: float | None, *values: Any) -> float | None:
         if number is not None:
             return number
     return current
+
+
+def _is_commander_ship(ship: str) -> bool:
+    """False for an SRV or a suit, which report their own tank or energy."""
+    code = ship.casefold()
+    return bool(code) and "suit" not in code and "buggy" not in code
 
 
 def _fuel_capacity(value: Any) -> float | None:

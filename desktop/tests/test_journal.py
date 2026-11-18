@@ -137,6 +137,68 @@ def test_suit_energy_is_not_mistaken_for_ship_fuel(tmp_path: Path) -> None:
     assert snapshot.fuel_capacity == pytest.approx(16.0)
 
 
+def test_srv_fuel_is_not_mistaken_for_ship_fuel(tmp_path: Path) -> None:
+    write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {
+                "event": "LoadGame",
+                "Ship": "TestBuggy",
+                "FuelLevel": 0.0,
+                "FuelCapacity": 0.0,
+            },
+            {
+                "event": "Loadout",
+                "Ship": "explorer_nx",
+                "MaxJumpRange": 88.043434,
+                "FuelCapacity": {"Main": 128.0, "Reserve": 1.14},
+            },
+        ],
+    )
+
+    snapshot = read_snapshot(tmp_path)
+
+    assert snapshot is not None
+    assert snapshot.ship == "explorer_nx"
+    assert snapshot.fuel is None
+    assert snapshot.fuel_capacity == pytest.approx(128.0)
+
+
+def test_fuel_scoop_and_refuel_all_update_the_main_tank(
+    tmp_path: Path,
+) -> None:
+    path = write_journal(
+        tmp_path,
+        "2026-11-17T100000.01",
+        [
+            {
+                "event": "LoadGame",
+                "Ship": "PythonMkII",
+                "FuelLevel": 10.0,
+                "FuelCapacity": 16.0,
+            },
+            {"event": "FuelScoop", "Total": 12.5, "Scooped": 2.5},
+        ],
+    )
+    reader = JournalReader()
+
+    scooped = reader.read(tmp_path)
+
+    assert scooped.snapshot is not None
+    assert scooped.snapshot.fuel == pytest.approx(12.5)
+
+    with path.open("ab") as handle:
+        handle.write(
+            json.dumps({"event": "RefuelAll", "Amount": 3.5}).encode("utf-8")
+            + b"\n"
+        )
+    refuelled = reader.read(tmp_path)
+
+    assert refuelled.snapshot is not None
+    assert refuelled.snapshot.fuel == pytest.approx(16.0)
+
+
 def test_a_half_written_last_line_is_ignored(tmp_path: Path) -> None:
     path = tmp_path / f"{JOURNAL_PREFIX}2026-11-17T100000.01{JOURNAL_SUFFIX}"
     path.write_text(
