@@ -3,7 +3,8 @@
 L-1 stores what the journal said; this module decides what it means.  Only a
 completed ``ScanOrganic Analyse`` of the target species is positive.  A DSS is
 negative only when the genus list is known and explicitly lacks ``Stratum``.
-An empty list is ``unknown``: silence is not a negative.  A plan candidate the
+An explicit FSS signal list with no biological signal is also negative.  An
+empty list is ``unknown``: silence is not a negative.  A plan candidate the
 journal never touched is ``censored``; an unnamed body is ``excluded``.
 
 Labels merge across visits by ``(system_id64, body_name)``.  Positive outranks
@@ -29,7 +30,8 @@ from .journal import is_stratum_genus
 
 #: Version of the labelling rules.  Stored with every label and every training
 #: row: when the rules change, old labels must not silently enter a new model.
-LABEL_VERSION = 1
+#: Version 2 adds the explicit FSS-zero negative.
+LABEL_VERSION = 2
 
 LABEL_POSITIVE = "positive"
 LABEL_NEGATIVE = "negative"
@@ -461,6 +463,18 @@ def _classify_body(
     )
     stratum_in_dss = any(_is_stratum_name(genus) for genus in body.genuses)
 
+    if (
+        body.fss_signals_known
+        and body.fss_biological <= 0
+        and not body.organic
+        and not stratum_in_dss
+    ):
+        return _Observation(
+            label=LABEL_NEGATIVE,
+            reason="FSS: биологических сигналов нет",
+            evidence=(f"FSS: биологических сигналов {body.fss_biological}",),
+            **base,
+        )
     if body.dss_complete and not body.genuses_known:
         return _Observation(
             label=LABEL_UNKNOWN,

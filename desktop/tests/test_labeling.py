@@ -233,6 +233,70 @@ def test_fss_or_scan_only_is_unknown(fields: dict[str, bool]) -> None:
     assert "FSS/Scan" in label.reason
 
 
+def test_explicit_fss_zero_biological_is_negative() -> None:
+    visit = _visit(
+        _body(fss=True, fss_biological=0, fss_signals_known=True)
+    )
+
+    report = label_history(_history(visit))
+
+    label = _find(report, "A 4")
+    assert label.label == LABEL_NEGATIVE
+    assert "биологических сигналов нет" in label.reason
+    assert label.label_version == LABEL_VERSION
+
+
+def test_fss_zero_without_an_explicit_signal_list_stays_unknown() -> None:
+    visit = _visit(_body(fss=True, fss_biological=0))
+
+    report = label_history(_history(visit))
+
+    assert _find(report, "A 4").label == LABEL_UNKNOWN
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_fss_positive_signals_without_analysis_stay_unknown(count: int) -> None:
+    visit = _visit(
+        _body(fss=True, fss_biological=count, fss_signals_known=True)
+    )
+
+    report = label_history(_history(visit))
+
+    assert _find(report, "A 4").label == LABEL_UNKNOWN
+
+
+def test_fss_zero_with_organic_evidence_is_not_negative() -> None:
+    visit = _visit(
+        _body(
+            fss=True,
+            fss_signals_known=True,
+            organic=(_other_stratum("Sample"),),
+        )
+    )
+
+    report = label_history(_history(visit))
+
+    assert _find(report, "A 4").label == LABEL_UNKNOWN
+
+
+def test_fss_zero_with_stratum_in_dss_is_not_negative() -> None:
+    visit = _visit(
+        _body(
+            fss=True,
+            fss_signals_known=True,
+            dss_complete=True,
+            genuses=(STRATUM_GENUS,),
+            genuses_known=True,
+        )
+    )
+
+    report = label_history(_history(visit))
+
+    label = _find(report, "A 4")
+    assert label.label == LABEL_UNKNOWN
+    assert "род Stratum есть" in label.reason
+
+
 def test_untouched_plan_candidate_is_censored() -> None:
     plan = _plan()
     visit = _visit(_body(scanned=True), plan=plan)

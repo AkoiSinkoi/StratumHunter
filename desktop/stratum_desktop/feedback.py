@@ -17,12 +17,14 @@ import hashlib
 import json
 import math
 import os
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .filter import normalise_atmosphere
 from .journal import (
     STRATUM_SPECIES_NAMES,
     default_journal_directory,
@@ -34,6 +36,16 @@ from .model import FEATURE_NAMES, FEATURES_VERSION
 FEEDBACK_SCHEMA_VERSION = 2
 RECORD_PLAN = "plan"
 RECORD_VISIT = "visit"
+
+#: ``Scan`` stores gravity in m/s² and pressure in Pa; :class:`galaxy.Body`
+#: stores g and atm.  Converting once here keeps the stored observation in the
+#: same units as the frozen feature vector.
+STANDARD_GRAVITY = 9.80665
+STANDARD_PRESSURE = 101325.0
+
+#: ``Scan`` tokens are camelCase (``thinCarbonDioxide``); the predicate and the
+#: scorer only understand spaced names, so the boundary has to be restored.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 ARRIVAL_EVENTS = {"Location", "FSDJump", "CarrierJump"}
 SESSION_END_EVENTS = {"LoadGame", "Shutdown"}
@@ -81,6 +93,34 @@ def _as_float(value: Any) -> float | None:
 
 def _fold(value: str) -> str:
     return value.strip().casefold()
+
+
+def _as_optional_bool(value: Any) -> bool | None:
+    """Read a tri-state field: absent stays ``None``, only real bools count."""
+    return value if isinstance(value, bool) else None
+
+
+def _as_optional_float(value: Any) -> float | None:
+    number = _as_float(value)
+    return number if number is not None and math.isfinite(number) else None
+
+
+def _journal_terms(value: Any) -> str:
+    """Split a journal token into spaced words (``thinCarbonDioxide``)."""
+    text = _as_text(value).replace("_", " ")
+    if not text:
+        return ""
+    if " " not in text:
+        text = _CAMEL_BOUNDARY.sub(" ", text)
+    return " ".join(text.split())
+
+
+def _journal_atmosphere(value: Any) -> str:
+    """Canonical atmosphere name, accepting journal camelCase tokens."""
+    text = _journal_terms(value)
+    if not text or text.casefold() in {"none", "no atmosphere", "unknown"}:
+        return ""
+    return normalise_atmosphere(text)
 
 
 def _sha1(payload: Any) -> str:
@@ -379,8 +419,26 @@ class BodyObservation:
     predicted: float | None = None
     rank: int = 0
     scanned: bool = False
+    #: Planet features from ``Scan``.  Units match :class:`galaxy.Body` so the
+    #: frozen vector can be rebuilt without converting again: gravity in g,
+    #: pressure in atm, temperature in K, radius in km, mass in Earth masses.
+    planet_class: str = ""
+    atmosphere: str = ""
+    gravity: float | None = None
+    temperature: float | None = None
+    pressure: float | None = None
+    volcanism: str = ""
+    distance_to_arrival: float | None = None
+    landable: bool | None = None
+    radius: float | None = None
+    earth_masses: float | None = None
+    terraformable: bool | None = None
+    tidally_locked: bool | None = None
     fss: bool = False
     fss_biological: int = 0
+    #: True only when an ``FSSBodySignals`` record carried an explicit signal
+    #: list.  Without it ``fss_biological == 0`` means "unknown", not "none".
+    fss_signals_known: bool = False
     dss_complete: bool = False
     genuses: tuple[str, ...] = ()
     genuses_known: bool = False
@@ -418,8 +476,21 @@ class BodyObservation:
             "predicted": self.predicted,
             "rank": self.rank,
             "scanned": self.scanned,
+            "planet_class": self.planet_class,
+            "atmosphere": self.atmosphere,
+            "gravity": self.gravity,
+            "temperature": self.temperature,
+            "pressure": self.pressure,
+            "volcanism": self.volcanism,
+            "distance_to_arrival": self.distance_to_arrival,
+            "landable": self.landable,
+            "radius": self.radius,
+            "earth_masses": self.earth_masses,
+            "terraformable": self.terraformable,
+            "tidally_locked": self.tidally_locked,
             "fss": self.fss,
             "fss_biological": self.fss_biological,
+            "fss_signals_known": self.fss_signals_known,
             "dss_complete": self.dss_complete,
             "genuses": list(self.genuses),
             "genuses_known": self.genuses_known,
@@ -456,8 +527,23 @@ class BodyObservation:
             predicted=probability,
             rank=_as_int(data.get("rank")),
             scanned=bool(data.get("scanned")),
+            planet_class=_as_text(data.get("planet_class")),
+            atmosphere=_as_text(data.get("atmosphere")),
+            gravity=_as_optional_float(data.get("gravity")),
+            temperature=_as_optional_float(data.get("temperature")),
+            pressure=_as_optional_float(data.get("pressure")),
+            volcanism=_as_text(data.get("volcanism")),
+            distance_to_arrival=_as_optional_float(
+                data.get("distance_to_arrival")
+            ),
+            landable=_as_optional_bool(data.get("landable")),
+            radius=_as_optional_float(data.get("radius")),
+            earth_masses=_as_optional_float(data.get("earth_masses")),
+            terraformable=_as_optional_bool(data.get("terraformable")),
+            tidally_locked=_as_optional_bool(data.get("tidally_locked")),
             fss=bool(data.get("fss")),
             fss_biological=_as_int(data.get("fss_biological")),
+            fss_signals_known=bool(data.get("fss_signals_known")),
             dss_complete=bool(data.get("dss_complete")),
             genuses=genuses,
             genuses_known=known,
@@ -488,8 +574,49 @@ class BodyObservation:
             predicted=self.predicted if self.predicted is not None else other.predicted,
             rank=self.rank or other.rank,
             scanned=self.scanned or other.scanned,
+            planet_class=self.planet_class or other.planet_class,
+            atmosphere=self.atmosphere or other.atmosphere,
+            gravity=(
+                self.gravity if self.gravity is not None else other.gravity
+            ),
+            temperature=(
+                self.temperature
+                if self.temperature is not None
+                else other.temperature
+            ),
+            pressure=(
+                self.pressure if self.pressure is not None else other.pressure
+            ),
+            volcanism=self.volcanism or other.volcanism,
+            distance_to_arrival=(
+                self.distance_to_arrival
+                if self.distance_to_arrival is not None
+                else other.distance_to_arrival
+            ),
+            landable=(
+                self.landable if self.landable is not None else other.landable
+            ),
+            radius=self.radius if self.radius is not None else other.radius,
+            earth_masses=(
+                self.earth_masses
+                if self.earth_masses is not None
+                else other.earth_masses
+            ),
+            terraformable=(
+                self.terraformable
+                if self.terraformable is not None
+                else other.terraformable
+            ),
+            tidally_locked=(
+                self.tidally_locked
+                if self.tidally_locked is not None
+                else other.tidally_locked
+            ),
             fss=self.fss or other.fss,
             fss_biological=max(self.fss_biological, other.fss_biological),
+            fss_signals_known=(
+                self.fss_signals_known or other.fss_signals_known
+            ),
             dss_complete=self.dss_complete or other.dss_complete,
             genuses=tuple(genuses),
             genuses_known=self.genuses_known or other.genuses_known,
@@ -950,8 +1077,47 @@ class _FeedbackState:
             system_id=_as_int(record.get("SystemAddress")),
             system_name=_as_text(record.get("StarSystem")),
         )
-        if body is not None:
-            self._update(body, scanned=True)
+        if body is None:
+            return
+        changes: dict[str, Any] = {"scanned": True}
+        planet_class = _as_text(record.get("PlanetClass"))
+        if planet_class:
+            changes["planet_class"] = planet_class
+        atmosphere = _journal_atmosphere(record.get("Atmosphere"))
+        if atmosphere:
+            changes["atmosphere"] = atmosphere
+        gravity = _as_optional_float(record.get("SurfaceGravity"))
+        if gravity is not None:
+            changes["gravity"] = gravity / STANDARD_GRAVITY
+        temperature = _as_optional_float(record.get("SurfaceTemperature"))
+        if temperature is not None:
+            changes["temperature"] = temperature
+        pressure = _as_optional_float(record.get("SurfacePressure"))
+        if pressure is not None:
+            changes["pressure"] = pressure / STANDARD_PRESSURE
+        if isinstance(record.get("Volcanism"), str):
+            changes["volcanism"] = _as_text(record.get("Volcanism"))
+        distance = _as_optional_float(record.get("DistanceFromArrivalLS"))
+        if distance is not None:
+            changes["distance_to_arrival"] = distance
+        landable = _as_optional_bool(record.get("Landable"))
+        if landable is not None:
+            changes["landable"] = landable
+        radius = _as_optional_float(record.get("Radius"))
+        if radius is not None:
+            changes["radius"] = radius / 1000.0
+        earth_masses = _as_optional_float(record.get("MassEM"))
+        if earth_masses is not None:
+            changes["earth_masses"] = earth_masses
+        terraformable = _as_optional_bool(record.get("Terraformable"))
+        if terraformable is None and isinstance(record.get("TerraformState"), str):
+            terraformable = bool(_as_text(record.get("TerraformState")))
+        if terraformable is not None:
+            changes["terraformable"] = terraformable
+        tidally_locked = _as_optional_bool(record.get("TidalLock"))
+        if tidally_locked is not None:
+            changes["tidally_locked"] = tidally_locked
+        self._update(body, **changes)
 
     def _fss_body_signals(self, record: dict[str, Any]) -> None:
         body = self._ensure_body(
@@ -962,8 +1128,15 @@ class _FeedbackState:
         )
         if body is None:
             return
-        biological = _biological_signal_count(record.get("Signals"))
-        self._update(body, fss=True, fss_biological=biological)
+        signals = record.get("Signals")
+        known = isinstance(signals, list)
+        biological = _biological_signal_count(signals)
+        self._update(
+            body,
+            fss=True,
+            fss_biological=max(body.fss_biological, biological),
+            fss_signals_known=body.fss_signals_known or known,
+        )
 
     def _dss_complete(self, record: dict[str, Any]) -> None:
         body = self._ensure_body(

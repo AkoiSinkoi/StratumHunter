@@ -517,3 +517,134 @@ def test_body_label_version_survives_a_round_trip() -> None:
 
     assert restored.label == "positive"
     assert restored.label_version == 1
+
+
+def _scan_body(**fields: object) -> dict[str, object]:
+    """A ``Scan`` record with the features a real journal writes."""
+    return {
+        "PlanetClass": "High metal content world",
+        "Atmosphere": "thinCarbonDioxide",
+        "SurfaceGravity": 5.884,
+        "SurfaceTemperature": 182.0,
+        "SurfacePressure": 2026.5,
+        "Volcanism": "minor metallic magma volcanism",
+        "DistanceFromArrivalLS": 812.5,
+        "Landable": True,
+        "Radius": 6_300_000.0,
+        "MassEM": 0.42,
+        "Terraformable": True,
+        "TidalLock": True,
+        **fields,
+    }
+
+
+def test_scan_captures_planet_features_in_model_units() -> None:
+    visits = parse_feedback([_arrival(), _body_event("Scan", **_scan_body())])
+
+    body = visits[0].bodies[0]
+    assert body.planet_class == "High metal content world"
+    # Journal camelCase must become the canonical branch name, or the scorer
+    # silently classifies the body as ``atm_other``.
+    assert body.atmosphere == "Thin Carbon dioxide"
+    assert body.gravity == pytest.approx(5.884 / 9.80665)
+    assert body.temperature == 182.0
+    assert body.pressure == pytest.approx(2026.5 / 101325.0)
+    assert body.volcanism == "minor metallic magma volcanism"
+    assert body.distance_to_arrival == 812.5
+    assert body.landable is True
+    assert body.radius == pytest.approx(6_300.0)
+    assert body.earth_masses == 0.42
+    assert body.terraformable is True
+    assert body.tidally_locked is True
+
+
+def test_scan_features_survive_a_json_round_trip() -> None:
+    visits = parse_feedback([_arrival(), _body_event("Scan", **_scan_body())])
+    original = visits[0]
+
+    restored = VisitObservation.from_dict(original.to_dict())
+
+    assert restored.bodies[0].to_dict() == original.bodies[0].to_dict()
+
+
+@pytest.mark.parametrize(
+    ("signals", "expected"),
+    [
+        ([], 0),
+        ([{"Type": "$SAA_SignalType_Biological;", "Count": 1}], 1),
+        ([{"Type": "$SAA_SignalType_Biological;", "Count": 2}], 2),
+    ],
+)
+def test_fss_body_signal_count_is_zero_one_or_two(
+    signals: list[dict[str, object]], expected: int
+) -> None:
+    visits = parse_feedback(
+        [_arrival(), _body_event("FSSBodySignals", Signals=signals)]
+    )
+
+    body = visits[0].bodies[0]
+    assert body.fss is True
+    assert body.fss_signals_known is True
+    assert body.fss_biological == expected
+
+
+def test_fss_without_a_signal_list_is_unknown_not_zero() -> None:
+    visits = parse_feedback([_arrival(), _body_event("FSSBodySignals")])
+
+    body = visits[0].bodies[0]
+    assert body.fss is True
+    assert body.fss_signals_known is False
+    assert body.fss_biological == 0
+
+
+def test_a_later_missing_signal_list_does_not_erase_the_count() -> None:
+    visits = parse_feedback(
+        [
+            _arrival(),
+            _body_event(
+                "FSSBodySignals",
+                Signals=[{"Type": "$SAA_SignalType_Biological;", "Count": 2}],
+            ),
+            _body_event("FSSBodySignals"),
+        ]
+    )
+
+    body = visits[0].bodies[0]
+    assert body.fss_signals_known is True
+    assert body.fss_biological == 2
+
+
+def test_store_replay_keeps_features_and_signal_count(tmp_path: Path) -> None:
+    journal = tmp_path / "journal.log"
+    journal.write_text(
+        "\n".join(
+            [
+                _arrival(),
+                _body_event("Scan", **_scan_body()),
+                _body_event(
+                    "FSSBodySignals",
+                    Signals=[
+                        {"Type": "$SAA_SignalType_Biological;", "Count": 2}
+                    ],
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    store = FeedbackStore(tmp_path / "feedback.jsonl")
+
+    store.ingest(journal)
+    first = store.path.read_bytes()
+    store.ingest(journal)
+    second = store.path.read_bytes()
+    history = store.load()
+
+    assert first == second
+    assert len(history.visits) == 1
+    body = history.visits[0].bodies[0]
+    assert body.fss_biological == 2
+    assert body.fss_signals_known is True
+    assert body.atmosphere == "Thin Carbon dioxide"
+    assert body.gravity == pytest.approx(5.884 / 9.80665)
+
