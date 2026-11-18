@@ -85,7 +85,7 @@ class SpanshGalaxyRepository:
     ) -> None:
         self._client = client
         self._systems = _TTLCache(cache_ttl_seconds, cache_max_entries)
-        self._bodies = _TTLCache(cache_ttl_seconds, cache_max_entries * 4)
+        self._system_bodies = _TTLCache(cache_ttl_seconds, cache_max_entries)
 
     # -- GalaxyRepository protocol -----------------------------------------
 
@@ -115,7 +115,8 @@ class SpanshGalaxyRepository:
         if record is None:
             return None
         row = self._system_row(record)
-        row["main_star_spectral_class"] = await self._main_star_spectral_class(record)
+        bodies = await self._get_system_bodies(system_id64)
+        row["main_star_spectral_class"] = self._main_star_spectral_class(bodies)
         return row
 
     async def list_bodies(
@@ -159,7 +160,7 @@ class SpanshGalaxyRepository:
 
     async def close(self) -> None:
         self._systems.clear()
-        self._bodies.clear()
+        self._system_bodies.clear()
         await self._client.close()
 
     # -- Spansh access -----------------------------------------------------
@@ -173,32 +174,33 @@ class SpanshGalaxyRepository:
             self._systems.set(system_id64, record)
         return record
 
-    async def _get_body_record(self, body_id64: int) -> dict[str, Any] | None:
-        cached = self._bodies.get(body_id64)
-        if cached is not None:
-            return cached
-        record = await self._client.get_body(body_id64)
-        if record is not None:
-            self._bodies.set(body_id64, record)
-        return record
+    async def _get_system_bodies(self, system_id64: int) -> list[dict[str, Any]]:
+        """Body-search rows for one system, with exact string ids.
 
-    async def _main_star_spectral_class(
-        self,
-        record: Mapping[str, Any],
+        A system summary cannot supply them: its ``id`` and ``id64`` are JSON
+        numbers rounded above ``2**53``, so ``/body/{that number}`` asks for a
+        body that does not exist.  The search is cached per system because both
+        ``get_system`` and the candidate list need the same rows.
+        """
+        cached = self._system_bodies.get(system_id64)
+        if isinstance(cached, list):
+            return cached
+        try:
+            rows = await self._client.bodies_in_system(system_id64)
+        except SpanshError:
+            return []
+        if rows:
+            self._system_bodies.set(system_id64, rows)
+        return rows
+
+    @staticmethod
+    def _main_star_spectral_class(
+        rows: Sequence[Mapping[str, Any]],
     ) -> str | None:
-        main_star = _main_star(record)
+        main_star = _main_star_row(rows)
         if main_star is None:
             return None
-        body_id64 = _optional_int(main_star.get("id64"))
-        if body_id64 is None:
-            return None
-        try:
-            full = await self._get_body_record(body_id64)
-        except SpanshError:
-            return None
-        if full is None:
-            return None
-        spectral = full.get("spectral_class")
+        spectral = main_star.get("spectral_class")
         return str(spectral) if spectral else None
 
     # -- Row mapping -------------------------------------------------------
@@ -253,14 +255,16 @@ class SpanshGalaxyRepository:
         payload: Mapping[str, Any],
         system_id64: int,
     ) -> dict[str, Any] | None:
-        body_id64 = _optional_int(payload.get("id64"))
+        body_id64 = _optional_int(payload.get("id")) or _optional_int(
+            payload.get("id64")
+        )
         body_id = _optional_int(payload.get("body_id"))
         name = _optional_str(payload.get("name"))
         if body_id64 is None or body_id is None or name is None:
             return None
         return {
             "body_id64": body_id64,
-            "system_id64": _optional_int(payload.get("system_id64")) or system_id64,
+            "system_id64": system_id64,
             "body_id": body_id,
             "name": name,
             "type": _optional_str(payload.get("type")),
@@ -331,21 +335,11 @@ class SpanshGalaxyRepository:
         self,
         system_id64: int,
     ) -> list[dict[str, Any]]:
-        record = await self._get_system_record(system_id64)
-        if record is None:
-            return []
-
         rows: list[dict[str, Any]] = []
-        for summary in _bodies(record):
-            if summary.get("type") != "Planet":
+        for payload in await self._get_system_bodies(system_id64):
+            if payload.get("type") != "Planet":
                 continue
-            if summary.get("subtype") != HMC_SUBTYPE:
-                continue
-            body_id64 = _optional_int(summary.get("id64"))
-            if body_id64 is None:
-                continue
-            payload = await self._get_body_record(body_id64)
-            if payload is None:
+            if payload.get("subtype") != HMC_SUBTYPE:
                 continue
             row = self._body_row(payload, system_id64)
             if row is None:
@@ -356,13 +350,14 @@ class SpanshGalaxyRepository:
         return rows
 
     async def _candidate_rows(self, system_id64: int) -> list[dict[str, Any]]:
-        record = await self._get_system_record(system_id64)
-        if record is None:
-            return []
         body_rows = await self._candidate_body_rows(system_id64)
         if not body_rows:
             return []
-        main_star = _main_star(record)
+        record = await self._get_system_record(system_id64)
+        if record is None:
+            return []
+        bodies = await self._get_system_bodies(system_id64)
+        main_star = _main_star_row(bodies) or _main_star(record)
         context = {
             "name": str(record.get("name") or ""),
             "x": _optional_float(record.get("x")) or 0.0,
@@ -373,7 +368,7 @@ class SpanshGalaxyRepository:
                 if main_star is not None
                 else None
             ),
-            "main_star_spectral_class": await self._main_star_spectral_class(record),
+            "main_star_spectral_class": self._main_star_spectral_class(bodies),
         }
         return [self._candidate_row(row, context) for row in body_rows]
 
@@ -392,6 +387,19 @@ def _main_star(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
     for body in _bodies(record):
         if body.get("type") == "Star":
             return body
+    return None
+
+
+def _main_star_row(
+    rows: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """The main star of a body-search answer, else its first star."""
+    for row in rows:
+        if row.get("is_main_star") is True:
+            return row
+    for row in rows:
+        if row.get("type") == "Star":
+            return row
     return None
 
 

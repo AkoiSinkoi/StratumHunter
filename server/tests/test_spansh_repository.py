@@ -7,6 +7,7 @@ same shapes so the repository mapping is covered without network access.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -125,9 +126,17 @@ BODY_RECORDS: dict[int, dict[str, Any]] = {
 }
 
 
+# The body search returns the same records with the exact id as a decimal
+# string; the numeric id64 is the lossy twin and must never be used as a key.
+BODY_SEARCH_ROWS: list[dict[str, Any]] = [
+    {**record, "id": str(body_id)} for body_id, record in BODY_RECORDS.items()
+]
+
+
 class Recorder:
     def __init__(self) -> None:
         self.requests: list[str] = []
+        self.payloads: list[dict[str, Any]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request.url.path)
@@ -151,12 +160,12 @@ class Recorder:
             )
         if path == f"/api/system/{SYSTEM_ID64}":
             return httpx.Response(200, json={"record": SYSTEM_RECORD})
-        if path.startswith("/api/body/"):
-            body_id64 = int(path.rsplit("/", 1)[1])
-            record = BODY_RECORDS.get(body_id64)
-            if record is None:
-                return httpx.Response(404, json={"error": "Not Found"})
-            return httpx.Response(200, json={"record": record})
+        if path == "/api/bodies/search":
+            self.payloads.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={"count": len(BODY_SEARCH_ROWS), "results": BODY_SEARCH_ROWS},
+            )
         return httpx.Response(404, json={"error": "Not Found"})
 
 
@@ -233,9 +242,11 @@ def test_list_bodies_returns_only_stratum_candidates() -> None:
 
     rows = asyncio.run(run())
     assert [row["name"] for row in rows] == ["Candidate World"]
-    # The rocky body must be filtered by subtype before its full record is read.
-    assert "/api/body/13" not in recorder.requests
-    assert "/api/body/11" in recorder.requests
+    # Bodies arrive from the exact system_id64 search; no rounded id64 is ever
+    # sent to /api/body/{id}, which would answer 500 for the wrong body.
+    assert recorder.payloads[0]["filters"]["system_id64"]["value"] == SYSTEM_ID64
+    assert "/api/bodies/search" in recorder.requests
+    assert not any(path.startswith("/api/body/") for path in recorder.requests)
 
 
 def test_list_candidates_marks_footfall_unknown() -> None:

@@ -9,9 +9,10 @@ scorer never care which one is active:
   predicate and the scorer need.
 
 Bodies are only fetched when they can possibly be a candidate: a landable high
-metal content world.  Everything else is dropped before the network round trip,
-which is what keeps API mode usable (one to five requests per system instead of
-twenty).
+metal content world.  The body search filters on the server, so a corridor
+system costs one paginated request instead of one request per body.  Its rows
+carry the exact ``id`` as a decimal string; the numeric ``id64`` in a system
+summary loses the last digits above 2**53 and must never be used as a key.
 """
 
 from __future__ import annotations
@@ -146,8 +147,16 @@ class Body:
 
     @classmethod
     def from_spansh(cls, payload: dict[str, Any], system_id64: int) -> Body:
+        # ``id`` is the exact decimal key; ``id64`` is a JSON number and loses
+        # its last digits above 2**53.  Search rows always carry both, so the
+        # exact one wins and the rounded one is only a fallback for old data.
+        exact_id = _as_int(payload.get("id"))
         return cls(
-            id64=_as_int(payload.get("id64")) or 0,
+            id64=(
+                exact_id
+                if exact_id is not None
+                else (_as_int(payload.get("id64")) or 0)
+            ),
             system_id64=system_id64,
             name=str(payload.get("name") or ""),
             subtype=str(payload.get("subtype") or ""),
@@ -467,61 +476,77 @@ class ApiGalaxy:
     #: Cache generation for the per-system body list (the name is also the file
     #: prefix, so it must stay filename-safe).  The first API build filtered on
     #: a landing flag the system summary does not carry, so every system was
-    #: cached as "no candidates"; the salt makes those empty lists unreachable
-    #: instead of trusting them forever.
-    _BODIES_CACHE = "bodies2"
+    #: cached as "no candidates".  Later builds read the body search instead;
+    #: each bump makes the previous shape unreachable instead of trusting it.
+    _BODIES_CACHE = "bodies3"
 
     def bodies(self, system_id64: int) -> list[Body]:
+        """Landable high-metal worlds of one system, read in one search.
+
+        A system summary names its bodies but gives neither a landing flag nor
+        an exact id: its ``id``/``id64`` are JSON numbers rounded above
+        ``2**53``.  Passing the rounded id to ``/body/{id}`` asks for a body
+        that does not exist.  The body search filters by the exact
+        ``system_id64`` and returns each row with its exact string ``id`` and
+        every field the predicate needs, so no per-body request is made.
+        """
         cached = self._cache_get(self._BODIES_CACHE, str(system_id64))
         if cached is not None:
             return [Body.from_dict(item) for item in cached]
 
-        record = self._get(f"/system/{system_id64}")
-        record = record.get("record") if isinstance(record, dict) else None
-        summaries = record.get("bodies") if isinstance(record, dict) else None
-        if not isinstance(summaries, list):
-            return []
+        rows: list[dict[str, Any]] = []
+        truncated = False
+        for page in range(MAX_PAGES):
+            payload = self._post(
+                "/bodies/search",
+                {
+                    "size": SEARCH_PAGE_SIZE,
+                    "page": page,
+                    "filters": {
+                        "system_id64": {"value": int(system_id64)},
+                        "subtype": {"value": [HMC_SUBTYPE], "comparison": "in"},
+                        "is_landable": {"value": True},
+                    },
+                },
+            )
+            chunk = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(chunk, list) or not chunk:
+                break
+            rows.extend(item for item in chunk if isinstance(item, dict))
+            if len(chunk) < SEARCH_PAGE_SIZE:
+                break
+            if page == MAX_PAGES - 1:
+                truncated = True
+        if truncated:
+            self._warn(
+                f"в системе больше {MAX_PAGES * SEARCH_PAGE_SIZE} тел — "
+                "дальние тела не запрошены"
+            )
 
         bodies: list[Body] = []
-        for summary in summaries:
-            if not isinstance(summary, dict):
+        for row in rows:
+            # The search filters already, but a page can be stale or the server
+            # can round a boundary; the local check keeps the contract exact.
+            if row.get("is_landable") is False:
                 continue
-            if not is_hmc_subtype(summary.get("subtype")):
+            if not is_hmc_subtype(row.get("subtype")):
                 continue
-            body_id = _as_int(summary.get("id64"))
-            if body_id is None:
+            body = Body.from_spansh(row, system_id64)
+            if body.id64 <= 0:
                 continue
-            # ``summary`` holds only name, subtype and values: no landing flag.
-            # That flag lives in the body record, and an unlandable world can
-            # never be sampled.  A missing flag is left to the predicate, which
-            # drops thick atmospheres and heavy gravity on its own.
-            full = self._body_record(body_id)
-            if full is None or full.get("is_landable") is False:
-                continue
-            bodies.append(Body.from_spansh(full, system_id64))
+            bodies.append(body)
 
         self._cache_put(
             self._BODIES_CACHE, str(system_id64), [b.to_dict() for b in bodies]
         )
         return bodies
 
-    def _body_record(self, body_id64: int) -> dict[str, Any] | None:
-        cached = self._cache_get("body", str(body_id64))
-        if isinstance(cached, dict):
-            return cached
-        payload = self._get(f"/body/{body_id64}")
-        record = payload.get("record") if isinstance(payload, dict) else None
-        if isinstance(record, dict):
-            self._cache_put("body", str(body_id64), record)
-            return record
-        return None
-
     # -- body search ------------------------------------------------------ #
 
     #: Body search pages are cached under their own category: one page is a
     #: snapshot of a radius, not a body record, and mixing them would make a
     #: single changed page look like a changed body.
-    _SEARCH_CACHE = "search1"
+    _SEARCH_CACHE = "search2"
 
     def search_bodies(
         self,

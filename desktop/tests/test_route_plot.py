@@ -8,6 +8,7 @@ are required"), and the answer arrives later, under ``/api/results/{job}``.
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 
 from stratum_desktop.galaxy import (
     ApiGalaxy,
+    Body,
     DiskCache,
     GalaxyError,
     RouteWaypoint,
@@ -274,53 +276,55 @@ HMC_LANDABLE = 456
 HMC_UNLANDABLE = 457
 GAS_GIANT = 458
 
-SYSTEM_PATH = f"/api/system/{SYSTEM_ID}"
-BODY_PATH = "/api/body/"
+SEARCH_PATH = "/api/bodies/search"
 
 
-def _system_record() -> dict[str, object]:
-    # The real system record summarises its bodies without a landing flag --
-    # exactly the shape that used to be filtered on and rejected everything.
+def _body_row(
+    body_id: int,
+    *,
+    landable: bool,
+    gravity: float,
+    subtype: str = "High metal content world",
+) -> dict[str, object]:
+    # A search row carries the exact id as a decimal string and the lossy twin
+    # as a JSON number: above 2**53 those two differ, and only the string is a
+    # valid key for /api/body/{id}.
     return {
-        "record": {
-            "id64": SYSTEM_ID,
-            "name": "Test",
-            "bodies": [
-                {"id64": HMC_LANDABLE, "subtype": "High metal content world"},
-                {"id64": HMC_UNLANDABLE, "subtype": "High metal content world"},
-                {"id64": GAS_GIANT, "subtype": "Gas giant"},
-            ],
-        }
+        "id": str(body_id),
+        "id64": body_id,
+        "name": f"Test {body_id}",
+        "subtype": subtype,
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": gravity,
+        "surface_temperature": 181.0,
+        "surface_pressure": 0.03,
+        "distance_to_arrival": 500.0,
+        "is_landable": landable,
     }
 
 
-def _body_record(body_id: int, *, landable: bool, gravity: float) -> dict[str, object]:
+def _search_page() -> dict[str, object]:
+    # The server filters, but a stale page can still carry a gas giant; the
+    # local check must keep the contract exact on its own.
     return {
-        "record": {
-            "id64": body_id,
-            "name": f"Test {body_id}",
-            "subtype": "High metal content world",
-            "atmosphere": "Thin Carbon dioxide",
-            "gravity": gravity,
-            "surface_temperature": 181.0,
-            "surface_pressure": 0.03,
-            "distance_to_arrival": 500.0,
-            "is_landable": landable,
-        }
+        "count": 3,
+        "results": [
+            _body_row(HMC_LANDABLE, landable=True, gravity=0.2),
+            _body_row(HMC_UNLANDABLE, landable=False, gravity=1.4),
+            _body_row(GAS_GIANT, landable=True, gravity=2.0, subtype="Gas giant"),
+        ],
     }
 
 
-def test_bodies_are_landable_hmcs_even_though_the_summary_has_no_flag() -> None:
+def test_bodies_come_from_the_exact_system_id_search() -> None:
     requested: list[str] = []
+    seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         requested.append(request.url.path)
-        if request.url.path == SYSTEM_PATH:
-            return httpx.Response(200, json=_system_record())
-        if request.url.path == f"{BODY_PATH}{HMC_LANDABLE}":
-            return httpx.Response(200, json=_body_record(HMC_LANDABLE, landable=True, gravity=0.2))
-        if request.url.path == f"{BODY_PATH}{HMC_UNLANDABLE}":
-            return httpx.Response(200, json=_body_record(HMC_UNLANDABLE, landable=False, gravity=1.4))
+        if request.url.path == SEARCH_PATH:
+            seen.update(json.loads(request.content))
+            return httpx.Response(200, json=_search_page())
         return httpx.Response(404, json={"error": "not found"})
 
     galaxy, _calls, client = _api(handler)
@@ -332,24 +336,32 @@ def test_bodies_are_landable_hmcs_even_though_the_summary_has_no_flag() -> None:
     assert [body.id64 for body in bodies] == [HMC_LANDABLE]
     assert bodies[0].atmosphere == "Thin Carbon dioxide"
     assert bodies[0].gravity == pytest.approx(0.2)
-    # A gas giant is not a high metal content world, so its full record is
-    # never worth a request.
-    assert f"{BODY_PATH}{GAS_GIANT}" not in requested
+    assert seen["filters"]["system_id64"]["value"] == SYSTEM_ID
+    # The rounded numeric id must never be used as a /body/{id} key: it asks
+    # for a body that does not exist whenever the id is above 2**53.
+    assert requested == [SEARCH_PATH]
+
+
+def test_body_id_prefers_the_exact_string_over_the_rounded_number() -> None:
+    body = Body.from_spansh(
+        {
+            "id": "1477180722631395691",
+            "id64": 1477180722631395600,
+            "name": "LTT 305 7",
+        },
+        SYSTEM_ID,
+    )
+
+    assert body.id64 == 1477180722631395691
 
 
 def test_bodies_are_cached_under_the_new_generation(tmp_path: Path) -> None:
-    # The empty lists written by the broken build must stay unreachable: the
-    # commander would otherwise keep an empty table for a week of cache TTL.
+    # Empty lists written by the broken build must stay unreachable; so must
+    # rows cached with the rounded id from the old /body/{id64} path.
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == SYSTEM_PATH:
-            return httpx.Response(200, json=_system_record())
-        body_id = int(request.url.path.rsplit("/", 1)[1])
-        return httpx.Response(
-            200,
-            json=_body_record(
-                body_id, landable=body_id == HMC_LANDABLE, gravity=0.2
-            ),
-        )
+        if request.url.path == SEARCH_PATH:
+            return httpx.Response(200, json=_search_page())
+        return httpx.Response(404, json={"error": "not found"})
 
     galaxy, calls, client = _api(handler, cache=DiskCache(tmp_path))
     try:
