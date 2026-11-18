@@ -1,7 +1,7 @@
 # Дообучение на подтверждённых данных
 
 **Дата**: 2026-11-18
-**Статус**: проект, реализация не начата.
+**Статус**: L-1 реализован; разметка, обучение, публикация и интерфейс — впереди.
 **Связанные документы**: `docs/adr/0002-multi-mode-workspaces.md`,
 `docs/mode-stage1-plan.md`, `docs/roadmap.md`, `docs/todo.md`,
 `desktop/stratum_desktop/learning.py`, `desktop/stratum_desktop/model.py`,
@@ -154,6 +154,24 @@ Spansh или командир просто не проверил тело.
 - Запись атомарная: временный файл, `fsync`, замена. Старые версии не
   удаляются, а помечаются.
 - В `Saved Games` не пишем. Путь к журналу — только чтение.
+
+### 4.5. Что уже сделано в L-1
+
+`desktop/stratum_desktop/feedback.py` читает `Location`, `FSDJump`,
+`CarrierJump`, `Shutdown`, `LoadGame`, `Scan`, `FSSBodySignals`,
+`SAAScanComplete`, `SAASignalsFound`, `Touchdown`, `Disembark` и
+`ScanOrganic`. Визит закрывается следующим прибытием или концом сессии;
+`SAASignalsFound` с пустым или нераспознанным `Genuses` остаётся `unknown`,
+а не превращается в «рода нет». `ScanOrganic` `Sample`/`Log` сохраняются как
+частичная работа, но `analyse` истинно только для `Analyse`.
+
+`PlanSnapshot` и `VisitObservation` сериализуются в `feedback.jsonl` с
+собственным `FEEDBACK_SCHEMA_VERSION = 1`. `FeedbackStore` схлопывает
+повторные визиты по `visit_id`, тела — по id/имени, органику — по ключу
+события, пишет атомарно и отказывается писать внутрь `Saved Games`.
+Журнал открывается только на чтение. Разметка (`positive`/`negative`/
+`unknown`/`censored`), противоречия и обучение остаются L-2…L-3; в записях
+L-1 поле `label` пустое.
 
 ## 5. Правила разметки
 

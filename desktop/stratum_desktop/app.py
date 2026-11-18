@@ -26,6 +26,7 @@ from .connectivity import (
     default_statuses,
 )
 from .downloader import DownloadCancelled, DownloadError, download
+from .feedback import FeedbackError, FeedbackStore
 from .galaxy import (
     ApiGalaxy,
     Galaxy,
@@ -194,6 +195,12 @@ class StratumApp:
         self.startup_warnings = list(self.settings_store.warnings)
         self.theme = get_theme(self.settings.theme)
         self.observations = ObservationStore(self.paths.observations)
+        self.feedback_store: FeedbackStore | None = None
+        self._feedback_error = ""
+        try:
+            self.feedback_store = FeedbackStore(self.paths.feedback)
+        except FeedbackError as exc:
+            self.startup_warnings.append(f"feedback.jsonl отключён: {exc}")
         self.model_store = ModelStore(self.paths.model)
         self.scorer: Scorer = self.model_store.load()
         self.startup_warnings.extend(self.model_store.warnings)
@@ -1308,6 +1315,8 @@ class StratumApp:
                     self._apply_journal(
                         snapshot, reapply=reapply or force
                     )
+                if result.changed or result.reloaded or force:
+                    self._ingest_feedback(snapshot)
             if changed or force or result.error:
                 self._refresh_ship_panel()
             self._set_stream_status(
@@ -1322,6 +1331,16 @@ class StratumApp:
             self._start_journal_read(
                 self._journal_directory(), force=True, reapply=False
             )
+
+    def _ingest_feedback(self, snapshot: JournalSnapshot) -> None:
+        """Collect journal evidence without letting a write error stop polling."""
+        if self.feedback_store is None or not snapshot.journal_file:
+            return
+        try:
+            self.feedback_store.ingest(snapshot.journal_file)
+            self._feedback_error = ""
+        except (OSError, FeedbackError) as exc:
+            self._feedback_error = str(exc)
 
     def _apply_journal(
         self, snapshot: JournalSnapshot, *, reapply: bool = False

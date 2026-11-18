@@ -155,10 +155,10 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3 и M-1…M-3 закрыты</div>
+      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-3 и L-1 закрыты</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 661/661</span>
+      <span class="chip ok">● pytest 685/685</span>
       <span class="chip ok">● mypy чисто</span>
       <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
@@ -168,15 +168,15 @@
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">661</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">33</div><div class="k">модулей</div></div>
-    <div class="metric"><div class="v">16,7k</div><div class="k">строк кода</div></div>
-    <div class="metric"><div class="v">8,3k</div><div class="k">строк тестов</div></div>
+    <div class="metric"><div class="v">685</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">34</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">17,8k</div><div class="k">строк кода</div></div>
+    <div class="metric"><div class="v">8,7k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
     <div class="metric"><div class="v">3/6</div><div class="k">P1-задач</div></div>
     <div class="metric"><div class="v">3/5</div><div class="k">M-задач</div></div>
-    <div class="metric"><div class="v">1/6</div><div class="k">L-задач</div></div>
+    <div class="metric"><div class="v">2/6</div><div class="k">L-задач</div></div>
   </div>
 
   <div class="grid">
@@ -206,8 +206,8 @@
               остаются три основные ветки.</div>
           </div>
 
-          <div class="step now">
-            <div class="t"><b>Этап M — Режимы</b><span class="tag now">M-4</span></div>
+          <div class="step">
+            <div class="t"><b>Этап M — Режимы</b><span class="tag blk">M-4/M-5 ждут данные</span></div>
             <div class="d"><em>M-1</em> реестр <em>ModeSpec</em>, режим в настройках,
               миграция схемы 1→2; <em>M-2</em> нейтронный экран на
               <em>/api/generic/route</em>; <em>M-3</em> честные заглушки
@@ -218,15 +218,15 @@
               о портах, товарах и рынках).</div>
           </div>
 
-          <div class="step later">
-            <div class="t"><b>Этап L — Дообучение</b><span class="tag">проект</span></div>
+          <div class="step now">
+            <div class="t"><b>Этап L — Дообучение</b><span class="tag now">L-2</span></div>
             <div class="d"><em>L-0</em> дизайн петли готов: это обучение с учителем,
-              а не RL. <em>L-1</em> журнальные свидетельства
+              а не RL. <em>L-1</em> закрыт: журнальные свидетельства
               (<em>SAASignalsFound</em>, <em>FSSBodySignals</em>, визит,
-              снимок плана) → <em>L-2</em> разметка с покрытием и разбор
-              противоречий → <em>L-3</em> публикация с откатом →
-              <em>L-4</em> интерфейс → <em>L-5</em> активный отбор.
-              Пропуск тела не становится минусом.</div>
+              снимок плана) уже пишутся в <em>feedback.jsonl</em>. Дальше
+              <em>L-2</em> разметка с покрытием и разбор противоречий →
+              <em>L-3</em> публикация с откатом → <em>L-4</em> интерфейс →
+              <em>L-5</em> активный отбор. Пропуск тела не становится минусом.</div>
           </div>
 
           <div class="step later">
@@ -271,7 +271,7 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">7 / 11</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">8 / 12</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
@@ -304,7 +304,7 @@
             <span><span class="txt">M-3: заглушки Terraform и Colonization</span>
               <span class="meta">честный экран без выдуманных результатов; режим переключается и сохраняется</span></span>
           </li>
-          <li class="current" aria-current="step">
+          <li>
             <span class="box">✓</span>
             <span><span class="txt">M-4: Terraform</span>
               <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны; нужен импорт всех тел с terraforming_state</span></span>
@@ -317,12 +317,17 @@
           <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">P1-3: расширенные атмосферы</span>
-              <span class="meta">CO2-rich, O2, Water включаются настройкой; по умолчанию три; 661 тест, mypy, self-test 18/18</span></span>
+              <span class="meta">CO2-rich, O2, Water включаются настройкой; по умолчанию три; 685 тестов, mypy, self-test 18/18</span></span>
           </li>
-          <li>
+          <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-1…L-5: петля дообучения</span>
-              <span class="meta">парсер свидетельств, feedback.jsonl, разметка с покрытием, публикация с откатом, интерфейс, активный отбор</span></span>
+            <span><span class="txt">L-1: парсер свидетельств и feedback.jsonl</span>
+              <span class="meta">визиты, Scan/FSS/SAASignalsFound/ScanOrganic, PlanSnapshot, идемпотентность, только чтение журнала; 685 тестов, mypy, self-test 18/18</span></span>
+          </li>
+          <li class="current" aria-current="step">
+            <span class="box">✓</span>
+            <span><span class="txt">L-2…L-5: разметка и дообучение</span>
+              <span class="meta">покрытие и unknown/censored, Surprise, обучение с публикацией и откатом, интерфейс, активный отбор</span></span>
           </li>
           <li>
             <span class="box">✓</span>
@@ -372,7 +377,7 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3 уже в коде;
+            <span><b>EXE отстаёт от кода</b> <span>— P1-1…P1-3 и L-1 уже в коде;
               пересобрать перед сессией на другой машине или перед релизом.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
@@ -385,9 +390,9 @@
             <span><b>Нет живого loadout</b> <span>— на этой машине нет папки
               Elite Dangerous; первый этап использует модель «дальность + множитель».</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>Петля дообучения не реализована</b> <span>— дизайн в
-              <em>docs/learning-loop.md</em>; журнального парсера
-              <em>SAASignalsFound</em> и разметки противоречий ещё нет.</span></span></div>
+            <span><b>Петля дообучения без разметки</b> <span>— L-1 и
+              <em>feedback.jsonl</em> готовы; правил <em>positive/negative/
+              unknown/censored</em> и разбора противоречий ещё нет.</span></span></div>
         </div>
       </div>
     </div>
@@ -396,7 +401,7 @@
 
   <footer>
     <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · P1-3 закрыт, M-4 текущий · локальная страница, без сети</span>
+    <span>Обновлено 2026-11-18 · L-1 закрыт, L-2 текущий · локальная страница, без сети</span>
   </footer>
 </div>
 

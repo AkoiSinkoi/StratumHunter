@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import tkinter as tk
 from collections.abc import Iterator
@@ -20,6 +21,7 @@ from stratum_desktop.app import (
     StratumApp,
 )
 from stratum_desktop.connectivity import ServiceStatus, default_statuses
+from stratum_desktop.feedback import FeedbackStore
 from stratum_desktop.journal import (
     JournalReadResult,
     JournalScan,
@@ -659,6 +661,60 @@ def test_the_stream_pill_is_restored_after_a_theme_rebuild(
     assert app._stream_idle_id is not None
     app._cancel_stream_hold()
     assert app._stream_idle_id is None
+
+
+def test_a_changed_journal_feeds_feedback_jsonl(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(data_dir))
+    journal = tmp_path / "Journal.2026-11-18T120000.01.log"
+    journal.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "event": "Location",
+                        "timestamp": "2026-11-18T12:03:00Z",
+                        "SystemAddress": 123456,
+                        "StarSystem": "Brestla",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "Scan",
+                        "timestamp": "2026-11-18T12:04:00Z",
+                        "SystemAddress": 123456,
+                        "BodyName": "Brestla A 4",
+                        "BodyID": 4,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    before = journal.read_bytes()
+    loaded = JournalSnapshot(
+        system="Brestla",
+        system_id64=123456,
+        journal_file=str(journal),
+        journal_size=journal.stat().st_size,
+        journal_mtime=journal.stat().st_mtime,
+    )
+
+    StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(loaded),
+    )
+
+    path = data_dir / "feedback.jsonl"
+    assert path.exists()
+    history = FeedbackStore(path).load()
+    assert len(history.visits) == 1
+    assert history.visits[0].bodies[0].scanned is True
+    assert journal.read_bytes() == before
 
 
 def test_a_large_journal_read_runs_off_the_window_thread(
