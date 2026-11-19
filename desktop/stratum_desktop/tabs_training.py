@@ -73,7 +73,9 @@ class TrainingTab(ttk.Frame):
         on_apply: Callable[[], None] | None = None,
         on_resolve: Callable[[Surprise, str], None] | None = None,
         on_training_mode: Callable[[bool], None] | None = None,
+        on_ips_weighting: Callable[[bool], None] | None = None,
         training_mode: bool = False,
+        ips_weighting: bool = False,
         theme: Theme | None = None,
     ) -> None:
         super().__init__(master, padding=14)
@@ -81,10 +83,12 @@ class TrainingTab(ttk.Frame):
         self._on_apply = on_apply
         self._on_resolve = on_resolve
         self._on_training_mode = on_training_mode
+        self._on_ips_weighting = on_ips_weighting
         self._surprises: tuple[Surprise, ...] = ()
         self._resolutions: dict[tuple[str, int, str], str] = {}
         self._selected: int | None = None
         self.training_var = tk.BooleanVar(value=training_mode)
+        self.ips_var = tk.BooleanVar(value=ips_weighting)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -213,7 +217,7 @@ class TrainingTab(ttk.Frame):
 
     def _build_bias_page(self, page: ttk.Frame) -> None:
         page.columnconfigure(0, weight=1)
-        page.rowconfigure(2, weight=1)
+        page.rowconfigure(3, weight=1)
         self.bias_summary_var = tk.StringVar(value="Отчёт ещё не построен.")
         ttk.Label(
             page,
@@ -226,16 +230,40 @@ class TrainingTab(ttk.Frame):
             page,
             text=(
                 "Отчёт показывает, какие строки модель предложила и какие из "
-                "них получили метку. Это описание смещения; веса обучения "
-                "пока не меняются."
+                "них получили метку. IPS-веса не обязательны: они включаются "
+                "только когда выборки достаточно, и никогда не меняют holdout."
             ),
             style="CardHint.TLabel",
             wraplength=760,
             justify="left",
         ).grid(row=1, column=0, sticky="w", pady=(4, 8))
 
+        bias_controls = ttk.Frame(page, style="Card.TFrame")
+        bias_controls.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        bias_controls.columnconfigure(1, weight=1)
+        self.ips_check = ttk.Checkbutton(
+            bias_controls,
+            text="IPS-веса в обучении",
+            variable=self.ips_var,
+            command=self._toggle_ips,
+            style="Card.TCheckbutton",
+        )
+        self.ips_check.grid(row=0, column=0, sticky="w")
+        self.ips_hint_var = tk.StringVar(
+            value=(
+                "Условие: ≥20 меток, обе метки и эффективная выборка ≥10."
+            )
+        )
+        ttk.Label(
+            bias_controls,
+            textvariable=self.ips_hint_var,
+            style="CardHint.TLabel",
+            wraplength=620,
+            justify="left",
+        ).grid(row=0, column=1, sticky="w", padx=(12, 0))
+
         text_frame = ttk.Frame(page, style="Card.TFrame")
-        text_frame.grid(row=2, column=0, sticky="nsew")
+        text_frame.grid(row=3, column=0, sticky="nsew")
         text_frame.columnconfigure(0, weight=1)
         text_frame.rowconfigure(0, weight=1)
         self.bias_text = tk.Text(
@@ -341,12 +369,27 @@ class TrainingTab(ttk.Frame):
     def training_mode(self) -> bool:
         return bool(self.training_var.get())
 
+    @property
+    def ips_weighting(self) -> bool:
+        return bool(self.ips_var.get())
+
     def set_training_mode(self, enabled: bool) -> None:
         self.training_var.set(bool(enabled))
+
+    def set_ips_weighting(self, enabled: bool) -> None:
+        self.ips_var.set(bool(enabled))
+
+    def set_ips_status(self, text: str) -> None:
+        """Explain whether the guard currently allows IPS weights."""
+        self.ips_hint_var.set(text)
 
     def _toggle_training(self) -> None:
         if self._on_training_mode is not None:
             self._on_training_mode(self.training_mode)
+
+    def _toggle_ips(self) -> None:
+        if self._on_ips_weighting is not None:
+            self._on_ips_weighting(self.ips_weighting)
 
     def set_learning(
         self, *, summary: str, detail: str = "", ready: bool = False

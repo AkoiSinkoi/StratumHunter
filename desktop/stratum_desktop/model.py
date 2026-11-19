@@ -75,6 +75,10 @@ MIN_NEGATIVES = 12
 #: separates the classes perfectly and the weights explode.
 DEFAULT_L2 = 2.0
 
+#: Sample weights (IPS) are clipped before they are normalised to mean 1.  The
+#: bias report uses the same ceiling for its descriptive weights.
+SAMPLE_WEIGHT_CLIP = 10.0
+
 #: Platt calibration is a separate artifact, versioned on its own: a model can
 #: be reloaded with its calibration dropped if the format ever changes.
 CALIBRATION_VERSION = 1
@@ -712,19 +716,47 @@ class FitOutcome:
     reason: str = ""
 
 
+def stabilize_sample_weights(
+    values: Sequence[float], *, clip: float = SAMPLE_WEIGHT_CLIP
+) -> tuple[float, ...] | None:
+    """Clip, validate and rescale weights so their mean is 1.
+
+    ``None`` means the weights cannot be used: an empty vector, a non-finite or
+    non-positive value, or a non-positive mean.  Rescaling keeps the ridge
+    penalty comparable to an unweighted fit; clipping stops one row from
+    dominating the likelihood.
+    """
+    if not values or clip <= 0.0:
+        return None
+    cleaned: list[float] = []
+    for value in values:
+        if not math.isfinite(value) or value <= 0.0:
+            return None
+        cleaned.append(min(float(value), clip))
+    total = sum(cleaned)
+    if total <= 0.0:
+        return None
+    mean = total / len(cleaned)
+    return tuple(value / mean for value in cleaned)
+
+
 def _objective(
-    rows: list[TrainingRow], weights: list[float], l2: float
+    rows: list[TrainingRow],
+    weights: list[float],
+    l2: float,
+    sample_weights: Sequence[float] | None = None,
 ) -> float:
     """Penalised negative log-likelihood, the quantity IRLS must decrease."""
     total = 0.0
-    for row in rows:
+    for index, row in enumerate(rows):
+        row_weight = 1.0 if sample_weights is None else sample_weights[index]
         score = sum(weight * value for weight, value in zip(weights, row.features))
         # log(1 + exp(score)), written so it cannot overflow.
         if score >= 0.0:
-            total += score + math.log1p(math.exp(-score))
+            total += row_weight * (score + math.log1p(math.exp(-score)))
         else:
-            total += math.log1p(math.exp(score))
-        total -= row.label * score
+            total += row_weight * math.log1p(math.exp(score))
+        total -= row_weight * row.label * score
     return total + 0.5 * l2 * sum(weight * weight for weight in weights[1:])
 
 
@@ -734,6 +766,7 @@ def _irls(
     l2: float = DEFAULT_L2,
     max_iter: int = 200,
     tolerance: float = 1e-9,
+    sample_weights: Sequence[float] | None = None,
 ) -> FitOutcome:
     """IRLS fit of a ridge-penalised logistic regression.
 
@@ -741,9 +774,23 @@ def _irls(
     length: an unpenalised gradient on separable data sends the weights off to
     infinity and the old step test never fired, so a diverging fit could still
     be returned as a model.
+
+    ``sample_weights`` correct the fit only.  They are clipped, normalised and
+    applied to the gradient, the Hessian and the objective; the ridge penalty
+    is unchanged.
     """
     if not rows:
         return FitOutcome((), False, "нет данных для обучения")
+    if sample_weights is not None:
+        normalized = stabilize_sample_weights(sample_weights)
+        if normalized is None or len(normalized) != len(rows):
+            return FitOutcome(
+                (),
+                False,
+                "веса выборки некорректны: нужны конечные положительные "
+                "значения по числу строк",
+            )
+        sample_weights = normalized
     width = len(rows[0].features)
     weights = [0.0] * width
     previous: float | None = None
@@ -751,17 +798,25 @@ def _irls(
     for iteration in range(1, max_iter + 1):
         hessian = [[0.0] * width for _ in range(width)]
         gradient = [0.0] * width
-        for row in rows:
+        for row_index, row in enumerate(rows):
+            row_weight = (
+                1.0 if sample_weights is None else sample_weights[row_index]
+            )
             score = sum(weight * value for weight, value in zip(weights, row.features))
             probability = _sigmoid(score)
             variance = max(probability * (1.0 - probability), 1e-6)
-            residual = row.label - probability
+            residual = (row.label - probability) * row_weight
             for i in range(width):
                 gradient[i] += residual * row.features[i]
                 if row.features[i] == 0.0:
                     continue
                 for j in range(width):
-                    hessian[i][j] += variance * row.features[i] * row.features[j]
+                    hessian[i][j] += (
+                        row_weight
+                        * variance
+                        * row.features[i]
+                        * row.features[j]
+                    )
         for index in range(width):
             if index:
                 # The ridge penalty belongs to the gradient as well, otherwise
@@ -787,7 +842,7 @@ def _irls(
                 "веса ушли в бесконечность: выборка почти разделима, "
                 "нужны пустые системы для баланса",
             )
-        objective = _objective(rows, candidate, l2)
+        objective = _objective(rows, candidate, l2, sample_weights)
         weights = candidate
         if previous is not None:
             improvement = previous - objective
@@ -824,10 +879,15 @@ def fit_logistic(
     l2: float = DEFAULT_L2,
     max_iter: int = 200,
     tolerance: float = 1e-9,
+    sample_weights: Sequence[float] | None = None,
 ) -> tuple[float, ...]:
     """IRLS fit of a ridge-penalised logistic regression."""
     return _irls(
-        rows, l2=l2, max_iter=max_iter, tolerance=tolerance
+        rows,
+        l2=l2,
+        max_iter=max_iter,
+        tolerance=tolerance,
+        sample_weights=sample_weights,
     ).weights
 
 
@@ -861,13 +921,17 @@ def grouped_oof(
     folds: int = 5,
     l2: float = DEFAULT_L2,
     min_negatives: int = MIN_NEGATIVES,
+    sample_weights: Sequence[float] | None = None,
 ) -> tuple[list[float], list[int], int] | None:
     """Out-of-fold predictions, splitting by group so a system never leaks.
 
     Returns ``(scores, labels, group_count)``, or ``None`` when the labelled
     sample cannot support cross-validation yet.  The scores are the deferred
-    sample the calibration is fitted on.
+    sample the calibration is fitted on.  Sample weights follow their rows into
+    each training fold; the returned scores are still unweighted predictions.
     """
+    if sample_weights is not None and len(sample_weights) != len(rows):
+        return None
     groups = sorted({row.group for row in rows})
     if len(groups) < 3:
         return None
@@ -879,7 +943,17 @@ def grouped_oof(
     scores: list[float] = [0.0] * len(rows)
     labels: list[int] = [row.label for row in rows]
     for fold in range(folds):
-        train = [row for row in rows if fold_of[row.group] != fold]
+        train_indices = [
+            index
+            for index, row in enumerate(rows)
+            if fold_of[row.group] != fold
+        ]
+        train = [rows[index] for index in train_indices]
+        train_weights = (
+            None
+            if sample_weights is None
+            else [sample_weights[index] for index in train_indices]
+        )
         test_indices = [
             index for index, row in enumerate(rows) if fold_of[row.group] == fold
         ]
@@ -891,7 +965,9 @@ def grouped_oof(
             for index in test_indices:
                 scores[index] = 0.5
             continue
-        weights = fit_logistic(train, l2=l2)
+        weights = fit_logistic(
+            train, l2=l2, sample_weights=train_weights
+        )
         for index in test_indices:
             scores[index] = _sigmoid(
                 sum(
@@ -908,6 +984,7 @@ def grouped_cv(
     folds: int = 5,
     l2: float = DEFAULT_L2,
     min_negatives: int = MIN_NEGATIVES,
+    sample_weights: Sequence[float] | None = None,
 ) -> tuple[float | None, float | None, int]:
     """Out-of-fold AUC/Brier and the number of groups.
 
@@ -915,7 +992,11 @@ def grouped_cv(
     cross-validation yet.
     """
     out_of_fold = grouped_oof(
-        rows, folds=folds, l2=l2, min_negatives=min_negatives
+        rows,
+        folds=folds,
+        l2=l2,
+        min_negatives=min_negatives,
+        sample_weights=sample_weights,
     )
     if out_of_fold is None:
         return None, None, len({row.group for row in rows})
@@ -927,11 +1008,23 @@ def fit(
     rows: list[TrainingRow],
     *,
     l2: float = DEFAULT_L2,
+    sample_weights: Sequence[float] | None = None,
 ) -> FitResult:
-    """Fit the scorer, or explain why the sample is not ready."""
+    """Fit the scorer, or explain why the sample is not ready.
+
+    ``sample_weights`` correct the training selection only.  The readiness
+    counts, out-of-fold metrics, baseline AUC and calibration below stay
+    unweighted: the gate must compare models on the same observed rows.
+    """
     positives = sum(row.label for row in rows)
     negatives = len(rows) - positives
     metrics = ModelMetrics(n_positives=positives, n_negatives=negatives)
+    if sample_weights is not None and len(sample_weights) != len(rows):
+        return FitResult(
+            scorer=None,
+            metrics=metrics,
+            reason="Число весов выборки не совпадает с числом строк.",
+        )
     if positives < MIN_POSITIVES:
         return FitResult(
             scorer=None,
@@ -951,7 +1044,7 @@ def fit(
                 "которые вы осмотрели и нашли пустыми."
             ),
         )
-    outcome = _irls(rows, l2=l2)
+    outcome = _irls(rows, l2=l2, sample_weights=sample_weights)
     if not outcome.converged:
         return FitResult(
             scorer=None,
@@ -959,7 +1052,7 @@ def fit(
             reason=f"Модель не построена: {outcome.reason}.",
         )
     weights = outcome.weights
-    out_of_fold = grouped_oof(rows, l2=l2)
+    out_of_fold = grouped_oof(rows, l2=l2, sample_weights=sample_weights)
     calibration: Calibration | None = None
     if out_of_fold is None:
         metrics.groups = len({row.group for row in rows})
@@ -1164,6 +1257,7 @@ __all__ = [
     "PriorScorer",
     "Calibration",
     "ReliabilityBin",
+    "SAMPLE_WEIGHT_CLIP",
     "Scorer",
     "TrainingRow",
     "auc",
@@ -1180,4 +1274,5 @@ __all__ = [
     "reliability_bins",
     "report",
     "score_features",
+    "stabilize_sample_weights",
 ]

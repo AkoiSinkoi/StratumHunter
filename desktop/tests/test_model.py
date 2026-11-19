@@ -20,6 +20,7 @@ from stratum_desktop.model import (
     fit_calibration,
     fit_logistic,
     reliability_bins,
+    stabilize_sample_weights,
 )
 
 
@@ -152,6 +153,56 @@ def test_fit_produces_a_usable_scorer() -> None:
     negative = scorer.probability(body(temperature=236.0, gravity=0.56, pressure=0.09))
     assert positive > negative
     assert 0.0 < positive < 1.0
+
+
+def test_equal_weights_do_not_change_the_fit() -> None:
+    rows = _rows(60, label=1) + _rows(60, label=0, offset=500)
+
+    plain = fit(rows)
+    weighted = fit(rows, sample_weights=[1.0] * len(rows))
+
+    assert plain.scorer is not None
+    assert weighted.scorer is not None
+    assert weighted.scorer.weights == plain.scorer.weights
+
+
+def test_sample_weights_move_the_boundary() -> None:
+    positives = _rows(60, label=1)
+    negatives = _rows(60, label=0, offset=500)
+    rows = positives + negatives
+
+    plain = fit(rows)
+    weighted = fit(
+        rows,
+        sample_weights=[3.0] * len(positives) + [1.0] * len(negatives),
+    )
+
+    assert plain.scorer is not None
+    assert weighted.scorer is not None
+    assert weighted.scorer.weights != plain.scorer.weights
+
+
+def test_degenerate_sample_weights_are_rejected() -> None:
+    rows = _rows(60, label=1) + _rows(60, label=0, offset=500)
+
+    zero = fit(rows, sample_weights=[0.0] * len(rows))
+    short = fit(rows, sample_weights=[1.0])
+
+    assert not zero.ok
+    assert "веса" in zero.reason
+    assert not short.ok
+    assert "Число весов" in short.reason
+
+
+def test_stabilize_sample_weights_clips_and_normalizes() -> None:
+    weights = stabilize_sample_weights([1.0, 100.0])
+
+    assert weights is not None
+    assert abs(sum(weights) / len(weights) - 1.0) < 1e-12
+    assert weights[1] == 10.0 / 5.5
+    assert stabilize_sample_weights([]) is None
+    assert stabilize_sample_weights([0.0, 1.0]) is None
+    assert stabilize_sample_weights([math.nan, 1.0]) is None
 
 
 def test_scorer_roundtrip() -> None:

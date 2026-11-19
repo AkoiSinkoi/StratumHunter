@@ -18,6 +18,7 @@ from stratum_desktop.planner import BodyScore, RoutePlan, SystemCandidates
 from stratum_desktop.publication import (
     build_feedback_dataset,
     evaluate_publication,
+    holdout_readiness,
     split_time_holdout,
 )
 from stratum_desktop.snapshots import snapshot_plans
@@ -187,6 +188,143 @@ def test_tiny_or_undated_data_is_refused_with_a_reason() -> None:
 
     assert not outcome.ok
     assert "time holdout" in outcome.reason
+    assert outcome.readiness is not None
+    assert outcome.readiness.dated_rows == 0
+    assert any("датированных" in item for item in outcome.readiness.missing)
+
+
+def test_holdout_readiness_names_the_missing_live_system() -> None:
+    plans: list[PlanSnapshot] = []
+    visits: list[VisitObservation] = []
+    for index, timestamp in enumerate(
+        (
+            "2026-01-01T00:00:00Z",
+            "2026-02-01T00:00:00Z",
+            "2026-03-01T00:00:00Z",
+        )
+    ):
+        plan, visit = _system(index, timestamp, positives=4, negatives=4)
+        plans.append(plan)
+        visits.append(visit)
+    dataset = build_feedback_dataset(FeedbackHistory(plans=plans, visits=visits))
+
+    readiness = holdout_readiness(dataset.rows)
+
+    assert not readiness.ready
+    assert readiness.dated_rows == 24
+    assert readiness.dated_systems == 3
+    assert any("≥4" in item for item in readiness.missing)
+
+
+def test_holdout_readiness_names_a_missing_class() -> None:
+    plans: list[PlanSnapshot] = []
+    visits: list[VisitObservation] = []
+    for index, timestamp in enumerate(
+        (
+            "2026-01-01T00:00:00Z",
+            "2026-02-01T00:00:00Z",
+            "2026-03-01T00:00:00Z",
+            "2026-04-01T00:00:00Z",
+        )
+    ):
+        plan, visit = _system(index, timestamp, positives=4, negatives=0)
+        plans.append(plan)
+        visits.append(visit)
+    dataset = build_feedback_dataset(FeedbackHistory(plans=plans, visits=visits))
+
+    readiness = holdout_readiness(dataset.rows)
+
+    assert not readiness.ready
+    assert readiness.dated_negatives == 0
+    assert any("нет negative" in item for item in readiness.missing)
+
+
+def test_dataset_composition_lines_report_shape_and_skips() -> None:
+    dataset = build_feedback_dataset(_history())
+
+    lines = dataset.composition_lines()
+
+    assert any("75" in line for line in lines)
+    assert any("+50 / −25" in line for line in lines)
+    assert any(f"версия меток: {LABEL_VERSION}" in line for line in lines)
+    assert any("Пропущено:" in line for line in lines)
+    assert lines[-1] == "Веса IPS: выключены."
+
+
+def test_ips_weights_are_attached_only_when_the_bias_report_is_ready() -> None:
+    plain = build_feedback_dataset(_history())
+    weighted = build_feedback_dataset(_history(), weighting=True)
+
+    assert plain.row_weights == ()
+    assert weighted.row_weights
+    assert len(weighted.row_weights) == weighted.used
+    assert "включены" in weighted.weighting_note
+    assert any(
+        abs(weight - 1.0) > 1e-9 for weight in weighted.row_weights
+    )
+    assert "включены" in weighted.composition_lines()[-1]
+
+
+def test_ips_weights_stay_off_below_twenty_labels() -> None:
+    plans: list[PlanSnapshot] = []
+    visits: list[VisitObservation] = []
+    for index, timestamp in enumerate(
+        (
+            "2026-01-01T00:00:00Z",
+            "2026-02-01T00:00:00Z",
+        )
+    ):
+        plan, visit = _system(index, timestamp, positives=4, negatives=4)
+        plans.append(plan)
+        visits.append(visit)
+    dataset = build_feedback_dataset(
+        FeedbackHistory(plans=plans, visits=visits), weighting=True
+    )
+
+    assert dataset.row_weights == ()
+    assert "IPS не включён" in dataset.weighting_note
+
+
+def test_seed_rows_keep_weight_one_in_a_weighted_dataset() -> None:
+    dataset = build_feedback_dataset(_history(), weighting=True)
+    seed = replace(
+        dataset.rows[0],
+        label=1,
+        group=900000,
+        observed_at="",
+    )
+
+    seeded = dataset.with_seed([seed])
+
+    assert len(seeded.row_weights) == seeded.used
+    assert seeded.row_weights[-1] == 1.0
+
+
+def test_weighted_publication_uses_weights_without_weighting_the_holdout() -> None:
+    dataset = build_feedback_dataset(_history(), weighting=True)
+
+    plain = evaluate_publication(dataset.rows, PriorScorer())
+    weighted = evaluate_publication(
+        dataset.rows,
+        PriorScorer(),
+        sample_weights=dataset.row_weights,
+    )
+
+    assert weighted.ok
+    assert "IPS weights" in weighted.reason
+    assert "holdout metrics unweighted" in weighted.reason
+    assert weighted.dataset_hash != plain.dataset_hash
+
+
+def test_publication_refuses_mismatched_weights() -> None:
+    dataset = build_feedback_dataset(_history())
+
+    outcome = evaluate_publication(
+        dataset.rows, PriorScorer(), sample_weights=[1.0]
+    )
+
+    assert not outcome.ok
+    assert "весов" in outcome.reason
 
 
 def test_a_split_that_consumes_every_live_system_is_refused() -> None:

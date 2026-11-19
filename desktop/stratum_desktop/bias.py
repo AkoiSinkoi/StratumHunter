@@ -29,6 +29,11 @@ IPS_CLIP = 10.0
 #: Below this many labelled rows the report is only a description.
 MIN_USEFUL_LABELS = 20
 
+#: Even with 20 labels, inverse-propensity weights can concentrate the sample
+#: on a handful of rows.  Half the labelled count is the floor for a stable
+#: training correction.
+MIN_EFFECTIVE_SAMPLE = MIN_USEFUL_LABELS / 2.0
+
 
 def _fold(text: str) -> str:
     return " ".join(text.split()).casefold()
@@ -105,6 +110,37 @@ class PropensityReport:
             return None
         return self.positives / self.labelled
 
+    @property
+    def weighting_blocker(self) -> str:
+        """Why IPS weights must not be used for training yet, or ``""``."""
+        if not self.offered or not self.buckets:
+            return "нет снимков плана"
+        if self.labelled < MIN_USEFUL_LABELS:
+            return (
+                f"размечено {self.labelled}, нужно ≥{MIN_USEFUL_LABELS}"
+            )
+        if self.positives == 0 or self.negatives == 0:
+            return "нужны обе метки"
+        if self.effective_sample < MIN_EFFECTIVE_SAMPLE:
+            return (
+                f"эффективная выборка {self.effective_sample:.1f}, "
+                f"нужно ≥{MIN_EFFECTIVE_SAMPLE:.0f}"
+            )
+        return ""
+
+    @property
+    def weights_ready(self) -> bool:
+        return not self.weighting_blocker
+
+    def weight_for_rank(self, rank: int) -> float:
+        """IPS weight of the rank bucket, clipped; 1.0 when unavailable."""
+        if not self.buckets:
+            return 1.0
+        index = _bucket(rank)
+        if index >= len(self.buckets):
+            return 1.0
+        return self.buckets[index].ips_weight
+
     def lines(self) -> tuple[str, ...]:
         lines = [
             "Смещение выборки (L-5)",
@@ -150,8 +186,15 @@ class PropensityReport:
         lines.append("")
         lines.append(
             "Propensity = (размечено + 1) / (предложено + 2), вес IPS = "
-            "1 / propensity ≤ 10. Это отчёт о смещении, а не веса обучения: "
-            "модель пока учится на невзвешенных строках."
+            "1 / propensity ≤ 10. IPS-оценка описательная; веса обучения "
+            "можно включить только при "
+            f"≥{MIN_USEFUL_LABELS} метках, обеих метках и эффективной "
+            f"выборке ≥{MIN_EFFECTIVE_SAMPLE:.0f}. "
+            + (
+                "Сейчас условие выполнено."
+                if self.weights_ready
+                else f"Сейчас веса не включаются: {self.weighting_blocker}."
+            )
         )
         if self.warnings:
             lines.append("")
@@ -342,6 +385,7 @@ def build_propensity_report(history: FeedbackHistory) -> PropensityReport:
 
 __all__ = [
     "IPS_CLIP",
+    "MIN_EFFECTIVE_SAMPLE",
     "MIN_USEFUL_LABELS",
     "PROPENSITY_FLOOR",
     "PropensityBucket",

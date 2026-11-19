@@ -12,11 +12,13 @@ result with a human-readable reason.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import zlib
 from dataclasses import dataclass, replace
 from typing import Sequence
 
+from .bias import build_propensity_report
 from .feedback import FeedbackHistory, PlanSnapshot, VisitObservation
 from .labeling import (
     LABEL_NEGATIVE,
@@ -67,6 +69,10 @@ class DatasetReport:
     skipped_reviewed: int = 0
     systems: int = 0
     label_version: int = LABEL_VERSION
+    #: Parallel to ``rows`` only when IPS weighting is ready and requested.
+    row_weights: tuple[float, ...] = ()
+    #: Human-readable status of IPS weighting, shown next to the dataset shape.
+    weighting_note: str = ""
 
     @property
     def used(self) -> int:
@@ -94,12 +100,42 @@ class DatasetReport:
 
     def with_seed(self, seed_rows: Sequence[TrainingRow]) -> DatasetReport:
         rows = self.rows + tuple(seed_rows)
+        weights = (
+            self.row_weights + (1.0,) * len(seed_rows)
+            if self.row_weights
+            else ()
+        )
         return replace(
             self,
             rows=rows,
+            row_weights=weights,
             seed_rows=len(seed_rows),
             systems=len({row.group for row in rows}),
         )
+
+    def composition_lines(self) -> tuple[str, ...]:
+        """The dataset shape the training tab and refusal dialog both show."""
+        lines = [
+            f"Размечено тел: {self.labelled}; строк обучения: {self.used} "
+            f"(seed {self.seed_rows}, feedback {self.feedback_rows}); "
+            f"систем: {self.systems}.",
+            f"Классы: +{self.positives} / −{self.negatives}.",
+            "Пропущено: "
+            f"без метки {self.skipped_unlabelled}, "
+            f"устаревшая метка {self.skipped_stale_label}, "
+            f"без плана {self.skipped_missing_plan}, "
+            f"без кандидата {self.skipped_missing_candidate}, "
+            f"старые признаки {self.skipped_legacy_features}, "
+            f"без признаков {self.skipped_missing_features}, "
+            f"разобрано как недоверенное {self.skipped_reviewed}.",
+            f"Версия признаков: {FEATURES_VERSION}; "
+            f"версия меток: {self.label_version}.",
+        ]
+        if self.weighting_note:
+            lines.append(self.weighting_note)
+        else:
+            lines.append("Веса IPS: выключены.")
+        return tuple(lines)
 
 
 @dataclass(frozen=True)
@@ -114,6 +150,39 @@ class HoldoutSplit:
 
 
 @dataclass(frozen=True)
+class HoldoutReadiness:
+    """Why the time holdout can or cannot be built, in numbers."""
+
+    total_rows: int = 0
+    dated_rows: int = 0
+    systems: int = 0
+    dated_systems: int = 0
+    positives: int = 0
+    negatives: int = 0
+    dated_positives: int = 0
+    dated_negatives: int = 0
+    missing: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        return not self.missing
+
+    def lines(self) -> tuple[str, ...]:
+        lines = [
+            f"Строк: {self.total_rows} "
+            f"(+{self.positives} / −{self.negatives}), систем: {self.systems}.",
+            f"Датированных строк: {self.dated_rows} "
+            f"(+{self.dated_positives} / −{self.dated_negatives}), "
+            f"систем: {self.dated_systems}.",
+        ]
+        if self.missing:
+            lines.append("Не хватает для time holdout: " + "; ".join(self.missing))
+        else:
+            lines.append("Time holdout можно построить.")
+        return tuple(lines)
+
+
+@dataclass(frozen=True)
 class PublicationOutcome:
     """A candidate model plus the evidence the gate looked at."""
 
@@ -123,6 +192,7 @@ class PublicationOutcome:
     holdout: ModelMetrics | None = None
     previous: ModelMetrics | None = None
     split: HoldoutSplit | None = None
+    readiness: HoldoutReadiness | None = None
     total_rows: int = 0
     training_rows: int = 0
     test_rows: int = 0
@@ -207,6 +277,7 @@ def build_feedback_dataset(
     history: FeedbackHistory,
     *,
     reviews: ReviewState | None = None,
+    weighting: bool = False,
 ) -> DatasetReport:
     """Turn decided labels into rows with the features frozen in the plan.
 
@@ -217,15 +288,33 @@ def build_feedback_dataset(
     A contradiction the commander marked as stale, skipped or badly evidenced
     is skipped too: its stored label may be real, but the evidence cannot be
     trusted as a training signal.
+
+    ``weighting`` attaches rank-bucket IPS weights only when the bias report is
+    ready for them.  Otherwise every row keeps weight 1.0 and the report says
+    what is missing, so an early switch cannot silently reweight a sample that
+    is too small to support it.
     """
     report = label_history(history)
+    propensity = build_propensity_report(history) if weighting else None
+    weighting_note = ""
+    weighting_ready = propensity is not None and propensity.weights_ready
+    if propensity is not None:
+        if weighting_ready:
+            weighting_note = (
+                f"IPS: веса по рангу включены (меток {propensity.labelled}, "
+                f"эффективная выборка {propensity.effective_sample:.1f})."
+            )
+        else:
+            weighting_note = (
+                "IPS не включён: " + propensity.weighting_blocker + "."
+            )
     visits_by_id = {visit.visit_id: visit for visit in history.visits}
     plans_by_id = {plan.plan_id: plan for plan in history.plans}
     plans_by_system: dict[int, list[PlanSnapshot]] = {}
     for snapshot in history.plans:
         plans_by_system.setdefault(snapshot.system_id64, []).append(snapshot)
 
-    rows: list[TrainingRow] = []
+    entries: list[tuple[TrainingRow, float]] = []
     counters = {
         "labelled": 0,
         "unlabelled": 0,
@@ -270,21 +359,29 @@ def build_feedback_dataset(
         if match is None:
             counters["no_candidate"] += 1
             continue
-        _, _, features = match
+        rank, _, features = match
         if not _valid_features(features):
             counters["no_features"] += 1
             continue
         system_id = label.system_id64 or plan.system_id64
         group = system_id or zlib.crc32(label.system_name.encode("utf-8"))
-        rows.append(
-            TrainingRow(
-                features=tuple(features),
-                label=1 if label.label == LABEL_POSITIVE else 0,
-                group=group,
-                observed_at=_observed_at(label, visits_by_id) or plan.created_at,
-            )
+        row = TrainingRow(
+            features=tuple(features),
+            label=1 if label.label == LABEL_POSITIVE else 0,
+            group=group,
+            observed_at=_observed_at(label, visits_by_id) or plan.created_at,
         )
-    rows.sort(key=lambda row: (row.observed_at, row.group, row.label))
+        weight = (
+            propensity.weight_for_rank(rank)
+            if weighting_ready and propensity is not None
+            else 1.0
+        )
+        entries.append((row, weight))
+    entries.sort(key=lambda item: (item[0].observed_at, item[0].group, item[0].label))
+    rows = [row for row, _ in entries]
+    row_weights = (
+        tuple(weight for _, weight in entries) if weighting_ready else ()
+    )
     return DatasetReport(
         rows=tuple(rows),
         labelled=counters["labelled"],
@@ -297,6 +394,8 @@ def build_feedback_dataset(
         skipped_missing_features=counters["no_features"],
         skipped_reviewed=counters["reviewed"],
         systems=len({row.group for row in rows}),
+        row_weights=row_weights,
+        weighting_note=weighting_note,
     )
 
 
@@ -372,31 +471,120 @@ def _metric(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.4f}"
 
 
+def holdout_readiness(rows: Sequence[TrainingRow]) -> HoldoutReadiness:
+    """Name every missing condition before the gate refuses a publication.
+
+    The gate itself is unchanged.  This only turns "the frozen dataset is too
+    small or lacks dates" into the exact count the commander has to fix.
+    """
+    material = list(rows)
+    dated = [row for row in material if row.observed_at]
+    dated_groups = {row.group for row in dated}
+    positives = sum(row.label for row in material)
+    dated_positives = sum(row.label for row in dated)
+    missing: list[str] = []
+    if not dated:
+        missing.append(
+            "нет датированных строк: seed-строки не имеют observed_at"
+        )
+    else:
+        if len(dated_groups) < MIN_HOLDOUT_GROUPS + 1:
+            missing.append(
+                f"датированных систем {len(dated_groups)}, нужно "
+                f"≥{MIN_HOLDOUT_GROUPS + 1} "
+                f"({MIN_HOLDOUT_GROUPS} в holdout и хотя бы одна в train)"
+            )
+        if len(dated) < MIN_HOLDOUT_ROWS:
+            missing.append(
+                f"датированных строк {len(dated)}, нужно ≥{MIN_HOLDOUT_ROWS}"
+            )
+        if dated_positives == 0:
+            missing.append("в датированных строках нет positive")
+        if dated_positives == len(dated):
+            missing.append("в датированных строках нет negative")
+        if not missing and split_time_holdout(material) is None:
+            missing.append(
+                "новейшие датированные системы не дают обе классы "
+                "в holdout и train"
+            )
+    return HoldoutReadiness(
+        total_rows=len(material),
+        dated_rows=len(dated),
+        systems=len({row.group for row in material}),
+        dated_systems=len(dated_groups),
+        positives=positives,
+        negatives=len(material) - positives,
+        dated_positives=dated_positives,
+        dated_negatives=len(dated) - dated_positives,
+        missing=tuple(missing),
+    )
+
+
+def _holdout_refusal(readiness: HoldoutReadiness) -> str:
+    if not readiness.missing:
+        return "time holdout: the frozen dataset cannot be split"
+    return (
+        "time holdout: "
+        + "; ".join(readiness.missing)
+        + f" (строк {readiness.total_rows}, "
+        f"+{readiness.positives} / −{readiness.negatives}, "
+        f"систем {readiness.systems}; датированных строк "
+        f"{readiness.dated_rows} в {readiness.dated_systems} системах)."
+    )
+
+
 def evaluate_publication(
     rows: Sequence[TrainingRow],
     previous: Scorer,
     *,
+    sample_weights: Sequence[float] | None = None,
     min_brier_gain: float = MIN_BRIER_GAIN,
     max_auc_drop: float = MAX_AUC_DROP,
     max_ece_rise: float = MAX_ECE_RISE,
 ) -> PublicationOutcome:
-    """Fit a candidate, compare it with ``previous`` on a time holdout, gate."""
+    """Fit a candidate, compare it with ``previous`` on a time holdout, gate.
+
+    ``sample_weights`` follow the rows into the candidate fit only.  The
+    holdout metrics stay unweighted, so IPS cannot flatter the gate.
+    """
     material = list(rows)
-    dataset_hash = fingerprint(material)
-    split = split_time_holdout(material)
-    if split is None:
+    if sample_weights is not None and len(sample_weights) != len(material):
         return PublicationOutcome(
             scorer=None,
-            reason=(
-                "time holdout: need at least "
-                f"{MIN_HOLDOUT_GROUPS} whole systems and {MIN_HOLDOUT_ROWS} "
-                "dated rows with both labels in the holdout, plus both labels "
-                "left in train; the frozen dataset is too small or lacks dates"
-            ),
-            dataset_hash=dataset_hash,
+            reason="time holdout: число весов не совпадает с числом строк",
+            dataset_hash=fingerprint(material),
             total_rows=len(material),
         )
-    provisional = fit(list(split.train))
+    weight_by_id = (
+        {id(row): weight for row, weight in zip(material, sample_weights)}
+        if sample_weights is not None
+        else None
+    )
+    dataset_hash = fingerprint(material)
+    if sample_weights is not None:
+        # The same rows with different IPS weights are a different training
+        # sample, even though the labels and features did not move.
+        digest = hashlib.sha1(dataset_hash.encode("utf-8"))
+        digest.update(
+            ",".join(f"{weight:.6f}" for weight in sample_weights).encode("utf-8")
+        )
+        dataset_hash = digest.hexdigest()
+    split = split_time_holdout(material)
+    if split is None:
+        readiness = holdout_readiness(material)
+        return PublicationOutcome(
+            scorer=None,
+            reason=_holdout_refusal(readiness),
+            dataset_hash=dataset_hash,
+            readiness=readiness,
+            total_rows=len(material),
+        )
+    train_weights = (
+        None
+        if weight_by_id is None
+        else [weight_by_id[id(row)] for row in split.train]
+    )
+    provisional = fit(list(split.train), sample_weights=train_weights)
     if provisional.scorer is None:
         return PublicationOutcome(
             scorer=None,
@@ -481,7 +669,7 @@ def evaluate_publication(
             training_rows=len(split.train),
             test_rows=len(split.test),
         )
-    final = fit(material)
+    final = fit(material, sample_weights=sample_weights)
     if final.scorer is None:
         return PublicationOutcome(
             scorer=None,
@@ -505,6 +693,11 @@ def evaluate_publication(
         f"ECE {_metric(previous_metrics.ece)} -> "
         f"{_metric(candidate_metrics.ece)}"
     )
+    if sample_weights is not None:
+        reason += (
+            f"; IPS weights on {len(sample_weights)} training rows, "
+            "holdout metrics unweighted"
+        )
     scorer = replace(
         final.scorer,
         features_version=FEATURES_VERSION,
@@ -527,6 +720,7 @@ def evaluate_publication(
 
 __all__ = [
     "DatasetReport",
+    "HoldoutReadiness",
     "HoldoutSplit",
     "MAX_AUC_DROP",
     "MAX_ECE_RISE",
@@ -536,5 +730,6 @@ __all__ = [
     "PublicationOutcome",
     "build_feedback_dataset",
     "evaluate_publication",
+    "holdout_readiness",
     "split_time_holdout",
 ]

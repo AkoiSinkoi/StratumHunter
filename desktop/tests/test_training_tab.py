@@ -134,6 +134,30 @@ def test_the_training_switch_reports_its_new_state(root: tk.Tk) -> None:
         page.destroy()
 
 
+def test_the_ips_switch_reports_its_new_state(root: tk.Tk) -> None:
+    switched: list[bool] = []
+    page = TrainingTab(
+        root,
+        on_refresh=lambda: None,
+        on_reset=lambda: None,
+        on_rollback=lambda: None,
+        on_open_observations=lambda: None,
+        on_ips_weighting=switched.append,
+        ips_weighting=False,
+    )
+    try:
+        assert page.ips_weighting is False
+        page.ips_check.invoke()
+        assert page.ips_weighting is True
+        assert switched == [True]
+        page.set_ips_weighting(False)
+        assert page.ips_weighting is False
+        page.set_ips_status("IPS не применяется: нужно ≥20 меток")
+        assert "≥20" in page.ips_hint_var.get()
+    finally:
+        page.destroy()
+
+
 def test_the_bias_tab_shows_the_report_it_is_given(root: tk.Tk) -> None:
     page = tab(root, [], [])
     try:

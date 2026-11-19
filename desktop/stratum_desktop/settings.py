@@ -67,6 +67,10 @@ class Settings:
     #: L-5: offer one clearly marked verification stop outside the route.  Off
     #: by default; the training tab owns the switch.
     training_mode: bool = False
+    #: P2: allow rank-bucket IPS weights in the fit.  Off by default; the bias
+    #: report still refuses them below 20 labels or an unstable effective
+    #: sample, so switching this on cannot reweight a thin dataset.
+    ips_weighting: bool = False
     base_url: str = "https://spansh.co.uk/api"
     start_system: str = ""
     end_system: str = ""
@@ -241,6 +245,7 @@ class Settings:
             max_systems=max_systems_value,
             extended_atmospheres=boolean("extended_atmospheres"),
             training_mode=boolean("training_mode"),
+            ips_weighting=boolean("ips_weighting"),
             base_url=text("base_url").strip() or defaults.base_url,
             start_system=text("start_system"),
             end_system=text("end_system"),

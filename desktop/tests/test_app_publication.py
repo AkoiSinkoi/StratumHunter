@@ -71,7 +71,9 @@ def test_learning_only_stages_a_candidate_and_apply_confirms(
         app, "_learning_dataset", lambda: ([], dataset, LabelReport())
     )
     monkeypatch.setattr(
-        app_module, "evaluate_publication", lambda _rows, _scorer: outcome
+        app_module,
+        "evaluate_publication",
+        lambda _rows, _scorer, **_kwargs: outcome,
     )
     monkeypatch.setattr(app, "_refresh_report", lambda: None)
     monkeypatch.setattr(app, "_refresh_stats", lambda: None)
@@ -142,3 +144,30 @@ def test_training_mode_is_saved_and_never_invents_a_stop(
     assert app.settings.training_mode is False
     assert app.settings_store.load().training_mode is False
     assert "выключен" in app.route_tab.status_var.get()
+
+
+def test_ips_weighting_is_saved_but_the_dataset_guard_stays_in_charge(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=lambda **_kwargs: (),
+        journal_reader=QuietJournalReader(),
+    )
+
+    app._on_ips_weighting(True)
+
+    assert app.settings.ips_weighting is True
+    assert app.settings_store.load().ips_weighting is True
+    assert app.training_tab.ips_weighting is True
+    _rows, dataset, _labels = app._learning_dataset()
+    assert dataset.row_weights == ()
+    assert "IPS не включён" in dataset.weighting_note
+    assert "IPS не применяется" in app.training_tab.ips_hint_var.get()
+
+    app._on_ips_weighting(False)
+
+    assert app.settings.ips_weighting is False
+    assert app.settings_store.load().ips_weighting is False
+    assert app.training_tab.ips_weighting is False

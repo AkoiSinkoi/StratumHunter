@@ -1,8 +1,15 @@
-"""L-5: the bias report describes selection, it does not reweight training."""
+"""L-5: describe selection bias and gate optional IPS training weights."""
 
 from __future__ import annotations
 
-from stratum_desktop.bias import build_propensity_report
+from dataclasses import replace
+
+from stratum_desktop.bias import (
+    MIN_USEFUL_LABELS,
+    PropensityBucket,
+    PropensityReport,
+    build_propensity_report,
+)
 from stratum_desktop.feedback import (
     BodyObservation,
     FeedbackHistory,
@@ -115,7 +122,40 @@ def test_the_report_counts_offers_and_decided_labels() -> None:
     assert "тел предложено: 3" in report.text()
     assert "размечено: 2" in report.text()
     assert "IPS-оценка" in report.text()
-    assert "невзвешенных строках" in report.text()
+    assert "веса обучения" in report.text()
+    assert "не включаются" in report.text()
+    assert not report.weights_ready
+
+
+def test_weights_need_twenty_labels_both_classes_and_an_effective_sample() -> None:
+    bucket = PropensityBucket(
+        title="#1", offered=100, labelled=MIN_USEFUL_LABELS,
+        positives=10, mean_p=0.5,
+    )
+    ready = PropensityReport(
+        offered=100,
+        labelled=MIN_USEFUL_LABELS,
+        positives=10,
+        negatives=10,
+        buckets=(bucket,),
+        effective_sample=float(MIN_USEFUL_LABELS),
+    )
+
+    assert ready.weights_ready
+    assert ready.weight_for_rank(1) > 0
+    assert ready.weight_for_rank(99) > 0
+
+    thin = replace(ready, labelled=MIN_USEFUL_LABELS - 1)
+    assert not thin.weights_ready
+    assert f"≥{MIN_USEFUL_LABELS}" in thin.weighting_blocker
+
+    concentrated = replace(ready, effective_sample=1.0)
+    assert not concentrated.weights_ready
+    assert "эффективная" in concentrated.weighting_blocker
+
+    one_class = replace(ready, negatives=0)
+    assert not one_class.weights_ready
+    assert "обе метки" in one_class.weighting_blocker
 
 
 def test_the_top_bucket_shows_the_selection_rate() -> None:

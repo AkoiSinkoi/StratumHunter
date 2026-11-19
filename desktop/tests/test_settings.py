@@ -31,6 +31,7 @@ def test_settings_are_api_first_by_default() -> None:
     assert settings.neutron_objective == "min_jumps"
     assert settings.neutron_use_injections is False
     assert settings.extended_atmospheres is False
+    assert settings.ips_weighting is False
     assert settings.terraform_start_system == ""
     assert settings.terraform_radius_ly == 50.0
     assert settings.terraform_limit == 50
@@ -243,6 +244,20 @@ def test_store_roundtrips_the_extended_atmospheres_flag(tmp_path: Path) -> None:
     store.save(Settings(extended_atmospheres=True))
 
     assert store.load().extended_atmospheres is True
+
+
+def test_store_roundtrips_the_ips_weighting_flag(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path)
+    store.save(Settings(ips_weighting=True))
+
+    assert store.load().ips_weighting is True
+
+
+def test_the_ips_weighting_flag_must_be_a_bool() -> None:
+    settings, problems = Settings.coerce({"ips_weighting": "yes"})
+
+    assert settings.ips_weighting is False
+    assert any("ips_weighting" in problem for problem in problems)
 
 
 def test_the_extended_atmospheres_flag_must_be_a_bool() -> None:

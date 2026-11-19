@@ -531,7 +531,9 @@ class StratumApp:
             on_apply=self._on_apply_model,
             on_resolve=self._on_resolve_review,
             on_training_mode=self._on_training_mode,
+            on_ips_weighting=self._on_ips_weighting,
             training_mode=self.settings.training_mode,
+            ips_weighting=self.settings.ips_weighting,
             theme=self.theme,
         )
         self._pages = {
@@ -2638,7 +2640,11 @@ class StratumApp:
             self.startup_warnings.append(f"Статистика не сохранена: {exc}")
 
         rows, dataset, _label_report = self._learning_dataset()
-        outcome = evaluate_publication(rows, self.scorer)
+        outcome = evaluate_publication(
+            rows,
+            self.scorer,
+            sample_weights=dataset.row_weights or None,
+        )
         if outcome.ok and outcome.scorer is not None:
             # Build the candidate, but do not touch model.json: publication is
             # an explicit second action on the training page.
@@ -2657,13 +2663,15 @@ class StratumApp:
         self._pending_publication = None
         self._pending_dataset = None
         self._last_fit_reason = outcome.reason
-        details = (
-            f"Размечено тел: {dataset.labelled}; строк: {dataset.used}; "
-            f"систем: {dataset.systems}."
-        )
+        details = list(dataset.composition_lines())
+        if outcome.readiness is not None:
+            details.extend(outcome.readiness.lines())
         messagebox.showwarning(
             "Модель не обучена",
-            outcome.reason + "\n\n" + details + "\n\nТекущая модель не изменена.",
+            outcome.reason
+            + "\n\n"
+            + "\n".join(details)
+            + "\n\nТекущая модель не изменена.",
         )
         self._refresh_report()
         self._refresh_stats()
@@ -2673,13 +2681,9 @@ class StratumApp:
     ) -> list[str]:
         """The same short candidate summary for the dialog and the tab."""
         scorer = outcome.scorer
-        lines = [
-            f"Строк обучения: {dataset.used} "
-            f"(seed {dataset.seed_rows}, feedback {dataset.feedback_rows}); "
-            f"систем: {dataset.systems}.",
-            f"Размечено тел: {dataset.labelled}; "
-            f"исключено разбором противоречий: {dataset.skipped_reviewed}.",
-        ]
+        lines = list(dataset.composition_lines())
+        if outcome.readiness is not None:
+            lines.extend(outcome.readiness.lines())
         if scorer is not None:
             metrics = scorer.metrics
             if metrics.auc is not None:
@@ -2854,7 +2858,9 @@ class StratumApp:
         self.label_report = labels
         try:
             dataset = build_feedback_dataset(
-                history, reviews=self.reviews
+                history,
+                reviews=self.reviews,
+                weighting=self.settings.ips_weighting,
             ).with_seed(seed_rows)
         except (OSError, FeedbackError, ValueError) as exc:
             self._feedback_error = str(exc)
@@ -3016,26 +3022,39 @@ class StratumApp:
             training_mode=enabled,
         )
 
+    def _on_ips_weighting(self, enabled: bool) -> None:
+        """Persist the experimental IPS switch; the bias guard stays in charge.
+
+        Turning it on never bypasses the dataset guard: below 20 labels, with
+        one class, or with a concentrated effective sample the rows keep weight
+        1.0 and the report says why.
+        """
+        enabled = bool(enabled)
+        previous = self.settings.ips_weighting
+        self.settings.ips_weighting = enabled
+        try:
+            self.settings_store.save(self.settings)
+        except OSError as exc:
+            self.settings.ips_weighting = previous
+            self.training_tab.set_ips_weighting(previous)
+            messagebox.showerror(
+                "Обучение", f"Настройка IPS не сохранена: {exc}"
+            )
+            return
+        self.training_tab.set_ips_weighting(enabled)
+        self._refresh_report()
+
     def _refresh_report(self) -> None:
         rows, dataset, labels = self._learning_dataset()
-        extra = [
-            f"Размечено тел: {dataset.labelled}; строк обучения: {dataset.used} "
-            f"(seed {dataset.seed_rows}, feedback {dataset.feedback_rows}); "
-            f"систем: {dataset.systems}.",
-            f"Пропущено: без метки {dataset.skipped_unlabelled}, "
-            f"устаревшая метка {dataset.skipped_stale_label}, "
-            f"без плана {dataset.skipped_missing_plan}, "
-            f"без кандидата {dataset.skipped_missing_candidate}, "
-            f"старые признаки {dataset.skipped_legacy_features}, "
-            f"без признаков {dataset.skipped_missing_features}, "
-            f"разобрано как недоверенное {dataset.skipped_reviewed}.",
-            f"Версия признаков: {FEATURES_VERSION}; "
-            f"версия меток: {dataset.label_version}.",
-            f"Файл меток: {self.paths.feedback}",
-            f"Активная модель: {self.paths.model}",
-            f"Версии модели: {self.paths.models}",
-            f"Журнал откатов: {self.paths.model_rollbacks}",
-        ]
+        extra = list(dataset.composition_lines())
+        extra.extend(
+            [
+                f"Файл меток: {self.paths.feedback}",
+                f"Активная модель: {self.paths.model}",
+                f"Версии модели: {self.paths.models}",
+                f"Журнал откатов: {self.paths.model_rollbacks}",
+            ]
+        )
         if isinstance(self.scorer, LogisticScorer):
             extra.append(
                 f"Активная версия: v{self.scorer.version}; "
@@ -3083,6 +3102,7 @@ class StratumApp:
             ]
         )
         self.training_tab.set_report(report(self.scorer, extra="\n".join(extra)))
+        self.training_tab.set_ips_weighting(self.settings.ips_weighting)
         try:
             bias = build_propensity_report(self._feedback_history)
         except (OSError, ValueError) as exc:
@@ -3090,15 +3110,24 @@ class StratumApp:
                 f"Отчёт о смещении не построен: {exc}",
                 summary="Смещение выборки недоступно",
             )
+            self.training_tab.set_ips_status(
+                "IPS недоступен: отчёт о смещении не построен."
+            )
         else:
+            if not bias.weights_ready:
+                ips_state = f"IPS не применяется: {bias.weighting_blocker}."
+            elif self.settings.ips_weighting:
+                ips_state = "IPS-веса включены в обучение; holdout не взвешен."
+            else:
+                ips_state = "Выборка готова, IPS-веса выключены."
             self.training_tab.set_bias(
                 bias.text(),
                 summary=(
                     f"Смещение выборки: размечено {bias.labelled} из "
-                    f"{bias.offered} предложенных тел; "
-                    f"IPS — описательно, в обучение не идёт."
+                    f"{bias.offered} предложенных тел; {ips_state}"
                 ),
             )
+            self.training_tab.set_ips_status(ips_state)
 
         resolutions = {
             surprise.key: self.reviews.resolution_for(

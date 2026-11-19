@@ -76,6 +76,43 @@
   }
   .card + .card { margin-top: 18px; }
 
+  /* collapsible cards */
+  .card > summary {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 12px;
+    cursor: pointer;
+    user-select: none;
+    border-radius: 10px;
+  }
+  .card > summary::-webkit-details-marker { display: none; }
+  .card > summary::marker { content: ""; }
+  .card > summary h2 { margin: 0; }
+  .card > summary:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 6px; }
+  .card-head .brief {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+    min-width: 0;
+  }
+  .card-count {
+    font-size: 11px; font-variant-numeric: tabular-nums;
+    color: var(--green); border: 1px solid var(--line-strong);
+    border-radius: 999px; padding: 2px 9px;
+    background: rgba(93, 255, 174, .08); white-space: nowrap;
+  }
+  .card-active { display: none; color: var(--text); font-size: 12px; }
+  .card:not([open]) .card-active { display: inline; }
+  .card[open] > summary { margin-bottom: 14px; }
+  .card:not([open]) > summary { margin-bottom: 0; }
+  .chev {
+    display: inline-block;
+    margin-left: auto; color: var(--muted); font-size: 12px;
+    transition: transform .18s ease;
+  }
+  .card[open] .chev { transform: rotate(180deg); }
+  @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
+
   /* timeline */
   .timeline { position: relative; margin: 4px 0 0; padding-left: 26px; }
   .timeline::before {
@@ -184,8 +221,15 @@
   <div class="grid">
 
     <div>
-      <div class="card">
-        <h2>Маршрут этапов</h2>
+      <details class="card" open data-card="timeline">
+        <summary class="card-head">
+          <h2>Маршрут этапов</h2>
+          <span class="brief">
+            <span class="card-count" data-count>7 / 12</span>
+            <span class="card-active" data-active>Живой тур, остановки 6–10</span>
+          </span>
+          <span class="chev" aria-hidden="true">⌄</span>
+        </summary>
         <div class="timeline">
 
           <div class="step done">
@@ -294,12 +338,19 @@
         </div>
         <div class="note">Слабый маршрут не предлагается: если пузырь не набирается —
           ошибка с объяснением, а не «маршрут на троечку».</div>
-      </div>
+      </details>
     </div>
 
     <div>
-      <div class="card">
-        <h2>ToDo: ближайшие шаги</h2>
+      <details class="card" open data-card="todo">
+        <summary class="card-head">
+          <h2>ToDo: ближайшие шаги</h2>
+          <span class="brief">
+            <span class="card-count" data-count>11 / 16</span>
+            <span class="card-active" data-active>LIVE-2: живой тур, остановки 6–10</span>
+          </span>
+          <span class="chev" aria-hidden="true">⌄</span>
+        </summary>
         <div class="bar-label"><span>Готово по плану</span><span id="count">11 / 16</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
@@ -386,10 +437,17 @@
         </ul>
         <div class="note">Клик по строке — отметить. Счётчик и полоса обновляются
           локально; страница ничего никуда не отправляет.</div>
-      </div>
+      </details>
 
-      <div class="card">
-        <h2>Границы</h2>
+      <details class="card" open data-card="bounds">
+        <summary class="card-head">
+          <h2>Границы</h2>
+          <span class="brief">
+            <span class="card-count" data-count>9</span>
+            <span class="card-active" data-active>Только чтение журналов</span>
+          </span>
+          <span class="chev" aria-hidden="true">⌄</span>
+        </summary>
         <div class="rules">
           <div class="rule-row"><span class="ico">■</span>
             <span><b>Только чтение журналов.</b> <span>Ни процесса, ни памяти, ни инжекта
@@ -420,10 +478,17 @@
               «Новая ветка» от начальной системы и «Продолжить ветку» от последнего
               звездопорта.</span></span></div>
         </div>
-      </div>
+      </details>
 
-      <div class="card">
-        <h2>Известные долги</h2>
+      <details class="card" open data-card="debts">
+        <summary class="card-head">
+          <h2>Известные долги</h2>
+          <span class="brief">
+            <span class="card-count" data-count>8</span>
+            <span class="card-active" data-active>EXE не пересобран</span>
+          </span>
+          <span class="chev" aria-hidden="true">⌄</span>
+        </summary>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
             <span><b>EXE не пересобран</b> <span>— текущий файл собран из
@@ -455,7 +520,7 @@
             <span><b>Ручная приёмка GUI 1–13 не пройдена</b> <span>— пункты
               1–13 ещё не прогонялись вручную.</span></span></div>
         </div>
-      </div>
+      </details>
     </div>
 
   </div>
@@ -468,18 +533,72 @@
 
 <script>
   (function () {
+    var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-card]'));
     var items = Array.prototype.slice.call(document.querySelectorAll('#todo li'));
+
+    function textOf(el) {
+      return el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
+    }
+
+    function firstOpen(selector, container) {
+      return Array.prototype.slice.call(container.querySelectorAll(selector)).filter(function (el) {
+        return !el.classList.contains('done');
+      })[0] || null;
+    }
+
+    function setBrief(card, count, active) {
+      var countEl = card.querySelector('[data-count]');
+      var activeEl = card.querySelector('[data-active]');
+      if (countEl) countEl.textContent = count;
+      if (activeEl) activeEl.textContent = active || '';
+    }
+
+    function refreshCards() {
+      cards.forEach(function (card) {
+        var steps = card.querySelectorAll('.step');
+        if (steps.length) {
+          var stepDone = card.querySelectorAll('.step.done').length;
+          var currentStep = card.querySelector('.step.now') || firstOpen('.step', card);
+          setBrief(
+            card,
+            stepDone + ' / ' + steps.length,
+            currentStep ? textOf(currentStep.querySelector('.t b')) : 'все этапы закрыты'
+          );
+          return;
+        }
+        var todos = card.querySelectorAll('.todo li');
+        if (todos.length) {
+          var todoDone = card.querySelectorAll('.todo li.done').length;
+          var currentTodo = firstOpen('.todo li', card);
+          setBrief(
+            card,
+            todoDone + ' / ' + todos.length,
+            currentTodo ? textOf(currentTodo.querySelector('.txt')) : 'всё готово'
+          );
+          return;
+        }
+        var rows = card.querySelectorAll('.rule-row');
+        if (rows.length) {
+          var first = rows[0].querySelector('b');
+          setBrief(card, String(rows.length), first ? textOf(first) : '');
+        }
+      });
+    }
+
     function refresh() {
       var done = items.filter(function (li) { return li.classList.contains('done'); }).length;
       document.getElementById('count').textContent = done + ' / ' + items.length;
       document.getElementById('fill').style.width = (100 * done / items.length) + '%';
+      refreshCards();
     }
+
     items.forEach(function (li) {
       li.addEventListener('click', function () {
         li.classList.toggle('done');
         refresh();
       });
     });
+
     refresh();
   })();
 </script>
