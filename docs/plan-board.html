@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stratum Hunter — план маршрута</title>
+<title>Stratum Hunter — план работ</title>
 <style>
   :root {
     --bg0: #05070a;
@@ -155,28 +155,30 @@
   <header class="top">
     <div class="brand">
       <h1>STRATUM HUNTER</h1>
-      <div class="sub">План маршрута · ветка <b>TheFirstProjED_NC</b> · обновлён 2026-11-18 · P1-1…P1-3, M-1…M-5, L-1…L-5 закрыты</div>
+      <div class="sub">План работ · ветка <b>TheFirstProjED_NC</b> · база <b>e5b91c4</b> · P0/P1 закоммичены · обновлён 2026-11-19 · P2–P4 отложены</div>
     </div>
     <div class="chips">
-      <span class="chip ok">● pytest 873/873</span>
-      <span class="chip ok">● mypy чисто</span>
-      <span class="chip ok">● EXE собран 18.11</span>
+      <span class="chip ok">● pytest 942/942</span>
+      <span class="chip ok">● mypy 46 чисто</span>
+      <span class="chip warn">● EXE не пересобран</span>
       <span class="chip ok">● self-test 18/18</span>
+      <span class="chip ok">● P0/P1 закрыты</span>
     </div>
   </header>
 
   <div class="rule"></div>
 
   <div class="metrics">
-    <div class="metric"><div class="v">873</div><div class="k">тестов</div></div>
-    <div class="metric"><div class="v">45</div><div class="k">модулей</div></div>
+    <div class="metric"><div class="v">942</div><div class="k">тестов</div></div>
+    <div class="metric"><div class="v">46</div><div class="k">модулей</div></div>
     <div class="metric"><div class="v">19k</div><div class="k">строк кода</div></div>
     <div class="metric"><div class="v">9,6k</div><div class="k">строк тестов</div></div>
     <div class="metric"><div class="v">12/12</div><div class="k">UI-задач</div></div>
     <div class="metric"><div class="v">7/7</div><div class="k">P0-задач</div></div>
-    <div class="metric"><div class="v">3/6</div><div class="k">P1-задач</div></div>
-    <div class="metric"><div class="v">5/5</div><div class="k">M-задач</div></div>
-    <div class="metric"><div class="v">6/6</div><div class="k">L-задач</div></div>
+    <div class="metric"><div class="v">3/3</div><div class="k">P1-задач</div></div>
+    <div class="metric"><div class="v">6/6</div><div class="k">P0+P1 готово</div></div>
+    <div class="metric"><div class="v">0</div><div class="k">P0+P1 в работе</div></div>
+    <div class="metric"><div class="v">0/3</div><div class="k">релиз и тур</div></div>
   </div>
 
   <div class="grid">
@@ -198,7 +200,7 @@
               журнал в настройках, <em>OnStream</em> и <em>инкрементальное чтение</em>.</div>
           </div>
 
-          <div class="step">
+          <div class="step done">
             <div class="t"><b>Этап 1 — Знания</b><span class="tag done">P1-1…P1-3 закрыты</span></div>
             <div class="d"><em>P1-1</em> rule pack SrvSurvey, <em>P1-2</em> правила как
               признаки и <em>P1-3</em> расширенные атмосферы закрыты. CO2-rich,
@@ -237,20 +239,30 @@
               описательный, IPS-веса в обучение пока не идут.</div>
           </div>
 
+          <div class="step done">
+            <div class="t"><b>P0 + P1 — закрыты</b><span class="tag done">готово</span></div>
+            <div class="d"><em>18 живых тел</em> закреплены (5 negative, 13 unknown;
+              ни одна строка не training positive). <em>Совет после FSS</em>
+              работает, <em>prior</em> проверен: airless 0.01, тонкий CO2 203 K
+              0.8946875, post-FSS поля не входят в <em>extract_features</em>.
+              <em>live-analysis</em> §3.4/§5.2/§5.4/§5.5 синхронизирован.
+              Финальный прогон: 942 pytest, mypy 46, --selftest 18/18.</div>
+          </div>
+
           <div class="step now">
-            <div class="t"><b>Живой тур и метки</b><span class="tag now">текущий</span></div>
-            <div class="d">Тур дальше 3000 св. лет на реальном журнале, без ручных
-              костылей. Сессия даёт широкие негативы и противоречия, без
-              которых порог публикации честно отказывает. Нужна игровая
-              сессия за пределами пузыря.</div>
+            <div class="t"><b>Живой тур, остановки 6–10</b><span class="tag blk">блок</span></div>
+            <div class="d">Старт дальше 3000 св. лет и игровая сессия командира.
+              Остановки 1–5 пройдены; 6–10 без сессии не проверить. Широкие
+              негативы и противоречия появятся только оттуда.</div>
           </div>
 
           <div class="step">
-            <div class="t"><b>EXE пересобран</b><span class="tag done">сделано</span></div>
-            <div class="d">Файл собран 2026-11-18 из коммита <em>2d73ac7</em>
-              через <em>build_exe.ps1</em>; упакованный <em>--selftest</em> —
-              PASS 18/18. Артефакт не в git: перенести на другую машину,
-              проверить SHA256 и запустить self-test до игры.</div>
+            <div class="t"><b>EXE не пересобран</b><span class="tag">ожидает запроса</span></div>
+            <div class="d">Текущий артефакт: <em>19 263 193 байт</em>,
+              SHA256 <em>624B548E…C403E5</em>, собран из <em>2d73ac7</em>.
+              Ветка ушла вперёд (<em>e5b91c4</em> + P0/P1),
+              поэтому файл отстаёт. Пересобирать только по прямой просьбе;
+              до этого source <em>--selftest</em> остаётся 18/18.</div>
           </div>
 
           <div class="step">
@@ -288,83 +300,88 @@
     <div>
       <div class="card">
         <h2>ToDo: ближайшие шаги</h2>
-        <div class="bar-label"><span>Готово по плану</span><span id="count">10 / 13</span></div>
+        <div class="bar-label"><span>Готово по плану</span><span id="count">11 / 16</span></div>
         <div class="bar"><i id="fill"></i></div>
         <ul class="todo" id="todo">
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-0: дизайн петли дообучения</span>
-              <span class="meta">docs/learning-loop.md: supervised, не RL; плюс только Analyse, минус только после DSS без рода; пропуск не минус</span></span>
+            <span><span class="txt">Базовая линия e5b91c4</span>
+              <span class="meta">889 тестов, mypy 45, source --selftest 18/18; origin совпадает</span></span>
+          </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">P1-1: rule pack SrvSurvey</span>
+              <span class="meta">rules.py + data/rule_pack.json; 6 веток, 3 по умолчанию; provenance и схема</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">P1-2: правила как признаки</span>
-              <span class="meta">совпавшие ветки и факторы в карточке тела; 573 теста, mypy, self-test 18/18</span></span>
-          </li>
-          <li data-on="1" class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">ADR-0002 и план первого этапа</span>
-              <span class="meta">четыре режима, ModeSpec, RouteOptions, границы; docs/mode-stage1-plan.md</span></span>
-          </li>
-          <li class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">M-1: реестр режимов и настройки</span>
-              <span class="meta">ModeSpec, режим в settings.json, миграция схемы 1→2; 602 теста, mypy, self-test 18/18</span></span>
-          </li>
-          <li data-on="1" class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">M-2: нейтронный экран</span>
-              <span class="meta">/api/generic/route, нейтроны вкл/выкл, цель min_jumps, отмена, таблица; 641 тест, mypy, self-test 18/18</span></span>
-          </li>
-          <li data-on="1" class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">M-3: заглушки Terraform и Colonization</span>
-              <span class="meta">честный экран без выдуманных результатов; режим переключается и сохраняется</span></span>
-          </li>
-          <li data-on="1" class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">M-4: Terraform</span>
-              <span class="meta">только Terraformable; любая landability и все подтипы; фильтры опциональны; API-поиск вокруг старта; 800 тестов</span></span>
-          </li>
-          <li data-on="1" class="done">
-            <span class="box">✓</span>
-            <span><span class="txt">M-5: Colonization</span>
-              <span class="meta">15 св. лет между системами; «Новая ветка» от начальной, «Продолжить» от последнего выбранного шага; локальные проверки претензии, честная логистика; 856 тестов</span></span>
+              <span class="meta">совпавшие ветки и факторы в карточке тела; 573 теста на момент закрытия</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
             <span><span class="txt">P1-3: расширенные атмосферы</span>
-              <span class="meta">CO2-rich, O2, Water включаются настройкой; по умолчанию три; 741 теста, mypy, self-test 18/18</span></span>
+              <span class="meta">CO2-rich, O2, Water включаются настройкой; по умолчанию три; 741 тест</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-1: парсер свидетельств и feedback.jsonl</span>
-              <span class="meta">визиты, Scan/FSS/SAASignalsFound/ScanOrganic, PlanSnapshot, идемпотентность, только чтение журнала; 741 теста, mypy, self-test 18/18</span></span>
+            <span><span class="txt">L-1…L-5: петля дообучения</span>
+              <span class="meta">feedback.jsonl, метки, time holdout, карточка прибытия, отбор и отчёт о смещении</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-2: разметка визитов и противоречия</span>
-              <span class="meta">positive/negative/unknown/censored/excluded, покрытие, дедупликация, Surprise; 21 тест, всего 741, mypy, self-test 18/18</span></span>
+            <span><span class="txt">LIVE-1: закрепить живые кейсы тестами</span>
+              <span class="meta">test_live_cases.py: 18 тел, 51 проверка; 5 negative, 13 unknown, 0 training positive</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-3: обучение, публикация и откат</span>
-              <span class="meta">снимки планов и features_version (визит — только с планом до прилёта), метки в feedback.jsonl, time holdout (seed в train), порог Brier/AUC/ECE, model.json + models/vNNNN.json, model-rollbacks.jsonl; 18 тестов, всего 741</span></span>
+            <span><span class="txt">FSS-1: совет после FSS</span>
+              <span class="meta">arrival_advice.py, ArrivalSummary.advice и строка FSS: в карточке; правила не пишут метки</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-4: карточка прибытия и разбор противоречий</span>
-              <span class="meta">arrival.py выбирает план только до arrived_at, карточка внутри Card без модального окна, статус тела, вкладки «Дообучение»/«Противоречия», surprise-reviews.jsonl append-only, публикация только после «Применить»; 17 тестов, всего 741</span></span>
+            <span><span class="txt">FSS-2: тест карточки FSS</span>
+              <span class="meta">RouteTab.set_arrival: до 6 строк, «ещё N», пустой случай; тесты в test_route_tab.py</span></span>
           </li>
           <li data-on="1" class="done">
             <span class="box">✓</span>
-            <span><span class="txt">L-5: активный отбор и отчёт о смещении</span>
-              <span class="meta">режим обучения ищет max_systems + 1, проверочная остановка в RoutePlan.verification не входит в systems/hops/total_jumps; сигналы неуверенности, энтропии, расхождения и покрытия; propensity и IPS-вес только в описательном отчёте; 17 тестов, всего 873</span></span>
+            <span><span class="txt">PRIOR-1: prior на двух случаях</span>
+              <span class="meta">airless -> 0.01; тонкий CO2 203 K -> 0.8946875; post-FSS поля не входят в extract_features</span></span>
           </li>
-          <li class="current" aria-current="step">
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">DOC-1: live-analysis §3.4 и §5</span>
+              <span class="meta">§3.4 и §5.2/§5.4/§5.5 синхронизированы; positive только после Analyse</span></span>
+          </li>
+          <li data-on="1" class="done">
+            <span class="box">✓</span>
+            <span><span class="txt">VERIFY-1: финальный прогон P0/P1</span>
+              <span class="meta">942 pytest, mypy 46, source --selftest 18/18; EXE не пересобран</span></span>
+          </li>
+          <li>
             <span class="box">○</span>
-            <span><span class="txt">Живой тур дальше 3000 св. лет</span>
-              <span class="meta">старт из журнала, тур на реальных данных, без ручных костылей; даёт негативы и противоречия для следующих публикаций</span></span>
+            <span><span class="txt">LIVE-2: живой тур, остановки 6–10</span>
+              <span class="meta">нужна игровая сессия командира; 1–5 пройдены, без 6–10 широких негативов нет</span></span>
+          </li>
+          <li>
+            <span class="box">○</span>
+            <span><span class="txt">REL-1: EXE — только по запросу</span>
+              <span class="meta">текущий артефакт 19 263 193 байт, SHA256 624B548E…C403E5, из 2d73ac7; ветка ушла вперёд</span></span>
+          </li>
+          <li>
+            <span class="box">○</span>
+            <span><span class="txt">P2: метки и порог публикации</span>
+              <span class="meta">отложено; широких негативов мало, публикация часто отказывает, IPS не включён</span></span>
+          </li>
+          <li>
+            <span class="box">○</span>
+            <span><span class="txt">P3: prior, model и калибровка</span>
+              <span class="meta">отложено до накопления меток; текущий prior не трогаем</span></span>
+          </li>
+          <li>
+            <span class="box">○</span>
+            <span><span class="txt">P4: docs и синхронизация тура</span>
+              <span class="meta">отложено после P0/P1; отдельно от правки live-analysis</span></span>
           </li>
         </ul>
         <div class="note">Клик по строке — отметить. Счётчик и полоса обновляются
@@ -409,9 +426,12 @@
         <h2>Известные долги</h2>
         <div class="rules">
           <div class="rule-row"><span class="ico">●</span>
-            <span><b>EXE проверен только self-test</b> <span>— сборка от
-              2026-11-18 прошла 18/18, но живой запуск на другой машине с
-              реальным журналом ещё не выполнен.</span></span></div>
+            <span><b>EXE не пересобран</b> <span>— текущий файл собран из
+              <em>2d73ac7</em> и отстаёт от <em>e5b91c4</em> + P0/P1;
+              пересборка только по запросу.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Живой тур 6–10 не пройден</b> <span>— остановки 1–5
+              пройдены; для 6–10 нужна игровая сессия командира.</span></span></div>
           <div class="rule-row"><span class="ico">●</span>
             <span><b>Локальная база неполная</b> <span>— импорт оставляет только
               landable HMC; для Terraform нужен профиль всех тел с
@@ -428,6 +448,12 @@
               метки пишутся в <em>feedback.jsonl</em>, но широких негативов и
               противоречий пока мало; без живого тура порог публикации чаще
               отказывает, чем публикует новую версию.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Inara не проверена вживую</b> <span>— реальный ключ и
+              приёмка сервера остаются непроверенными.</span></span></div>
+          <div class="rule-row"><span class="ico">●</span>
+            <span><b>Ручная приёмка GUI 1–13 не пройдена</b> <span>— пункты
+              1–13 ещё не прогонялись вручную.</span></span></div>
         </div>
       </div>
     </div>
@@ -435,8 +461,8 @@
   </div>
 
   <footer>
-    <span>Источники: docs/roadmap.md · docs/todo.md · docs/learning-loop.md · HANDOFF.md · git log</span>
-    <span>Обновлено 2026-11-18 · L-1…L-5 закрыты, EXE пересобран, текущий шаг — живой тур · локальная страница, без сети</span>
+    <span>Источники: docs/roadmap.md · docs/todo.md · docs/live-analysis.md · HANDOFF.md · git log</span>
+    <span>Обновлено 2026-11-19 · P0 + P1 закрыты; P2–P4 отложены; EXE не пересобран · локальная страница, без сети</span>
   </footer>
 </div>
 

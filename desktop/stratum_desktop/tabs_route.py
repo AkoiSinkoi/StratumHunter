@@ -511,6 +511,13 @@ class RouteTab(ttk.Frame):
             )
         if summary.contradictions:
             parts.append(f"противоречий: {summary.contradictions}")
+        if summary.advice:
+            shown = summary.advice[:6]
+            text = "FSS: " + "; ".join(item.text for item in shown)
+            hidden = len(summary.advice) - len(shown)
+            if hidden:
+                text += f"; ещё {hidden}"
+            parts.append(text)
         if summary.note:
             parts.append(summary.note)
         self.arrival_detail_var.set(" · ".join(parts))

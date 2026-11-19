@@ -20,6 +20,11 @@ import pytest
 from stratum_desktop import tabs_route
 from stratum_desktop.active import ActiveBody, VerificationStop
 from stratum_desktop.arrival import ArrivalSummary
+from stratum_desktop.arrival_advice import (
+    ADVICE_STRATUM_LIKELY,
+    CONFIDENCE_LOW,
+    FssAdvice,
+)
 from stratum_desktop.galaxy import Body, SystemRef
 from stratum_desktop.planner import (
     BodyScore,
@@ -937,6 +942,42 @@ def test_the_arrival_card_reports_a_missing_plan(tab: RouteTab) -> None:
     detail = tab.arrival_detail_var.get()
     assert "Плана на прилёт не было" in detail
     assert "маршрут построен после прилёта" in detail
+
+
+def test_the_arrival_card_renders_fss_advice_and_caps_it(tab: RouteTab) -> None:
+    advice = tuple(
+        FssAdvice(
+            body_name=f"A {index}",
+            signals=index,
+            known=True,
+            verdict=ADVICE_STRATUM_LIKELY,
+            confidence=CONFIDENCE_LOW,
+            reason="живой случай",
+            route_candidate=True,
+            atmosphere="Thin Carbon dioxide",
+        )
+        for index in range(7)
+    )
+
+    tab.set_arrival(_arrival(advice=advice))
+
+    detail = tab.arrival_detail_var.get()
+    assert "FSS:" in detail
+    for item in advice[:6]:
+        assert item.text in detail
+    assert advice[6].text not in detail
+    assert "ещё 1" in detail
+
+    tab.set_arrival(_arrival(advice=advice[:6]))
+
+    detail = tab.arrival_detail_var.get()
+    assert "ещё" not in detail
+
+
+def test_the_arrival_card_has_no_fss_line_without_advice(tab: RouteTab) -> None:
+    tab.set_arrival(_arrival())
+
+    assert "FSS:" not in tab.arrival_detail_var.get()
 
 
 def test_reviewing_an_arrival_calls_the_callback_without_a_modal(

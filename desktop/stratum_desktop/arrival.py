@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .arrival_advice import FssAdvice, advice_for_visit
 from .feedback import FeedbackHistory, PlanSnapshot, VisitObservation
 from .journal import JournalSnapshot
 from .labeling import LABEL_NEGATIVE, LABEL_POSITIVE, LabelReport, _fold
@@ -40,6 +41,7 @@ class ArrivalSummary:
     contradictions: int = 0
     plan_missing: bool = False
     note: str = ""
+    advice: tuple[FssAdvice, ...] = ()
 
     @property
     def key(self) -> tuple[int, str]:
@@ -157,6 +159,8 @@ def build_arrival_summary(
     elif plan is None:
         note = "Плана на момент прилёта не было — сравнивать не с чем"
 
+    advice = advice_for_visit(visit)
+
     return ArrivalSummary(
         system_id64=system_id64,
         system_name=name,
@@ -175,6 +179,7 @@ def build_arrival_summary(
         contradictions=contradictions,
         plan_missing=visit is not None and plan is None,
         note=note,
+        advice=advice,
     )
 
 
