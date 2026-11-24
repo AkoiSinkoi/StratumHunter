@@ -245,14 +245,41 @@ def advice_for_body(body: BodyObservation) -> FssAdvice:
         )
 
     if signals == 2:
+        # 30 журнальных тел: все 17 разобранных high-g тел дали Stratum, два
+        # low-g CO2-тела не разобраны, и одно из них холоднее 165 K, где
+        # Stratum исключён.  Температурный guard держит правило честным.
+        if body.temperature is not None and 165.0 <= body.temperature <= 255.0:
+            return _make(
+                body,
+                signals=signals,
+                known=True,
+                atmosphere=atmosphere,
+                verdict=ADVICE_STRATUM_BACTERIA,
+                confidence=CONFIDENCE_HIGH,
+                reason="2 сигнала: вероятно Stratum + Bacteria",
+                route_candidate=route_candidate,
+            )
         return _make(
             body,
             signals=signals,
             known=True,
             atmosphere=atmosphere,
-            verdict=ADVICE_STRATUM_BACTERIA,
-            confidence=CONFIDENCE_HIGH,
-            reason="2 сигнала: вероятно Stratum + Bacteria",
+            verdict=ADVICE_UNCERTAIN,
+            confidence=CONFIDENCE_LOW,
+            reason="2 сигнала, но T вне 165–255 K: Stratum исключён",
+            route_candidate=route_candidate,
+        )
+    if signals >= 6:
+        # 8 журнальных тел, 4 разобраны, все 4 — Stratum; 7 из 8 — thin NH3
+        # при 167–173 K, 0.18–0.26 g.
+        return _make(
+            body,
+            signals=signals,
+            known=True,
+            atmosphere=atmosphere,
+            verdict=ADVICE_STRATUM_LIKELY,
+            confidence=CONFIDENCE_MEDIUM,
+            reason=f"{signals} сигналов: богатый набор, Stratum вероятен",
             route_candidate=route_candidate,
         )
     if signals == 4:
@@ -266,7 +293,7 @@ def advice_for_body(body: BodyObservation) -> FssAdvice:
             reason="4 сигнала: смешанный набор без Stratum",
             route_candidate=route_candidate,
         )
-    if signals in (5, 7):
+    if signals == 5:
         return _make(
             body,
             signals=signals,

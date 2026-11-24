@@ -346,7 +346,7 @@ LIVE_CASES: tuple[LiveCase, ...] = (
         label=LABEL_UNKNOWN,
         gate=True,
         verdict=ADVICE_STRATUM_LIKELY,
-        confidence=CONFIDENCE_LOW,
+        confidence=CONFIDENCE_MEDIUM,
     ),
 )
 
@@ -478,6 +478,53 @@ def test_extended_atmosphere_is_not_a_route_candidate_by_default() -> None:
     assert "(вне окна gate)" in advice.text
 
 
+def test_six_signals_on_ammonia_hmc_is_stratum_likely() -> None:
+    """``bio >= 6`` was the second rule that held in 31 journal bodies."""
+
+    body = BodyObservation(
+        body_name="DY-B c16-3 B 2",
+        scanned=True,
+        planet_class=HMC,
+        atmosphere="Thin Ammonia",
+        gravity=0.183,
+        temperature=171.2,
+        pressure=0.00016,
+        landable=True,
+        fss=True,
+        fss_biological=6,
+        fss_signals_known=True,
+    )
+
+    advice = advice_for_body(body)
+
+    assert advice.verdict == ADVICE_STRATUM_LIKELY
+    assert advice.confidence == CONFIDENCE_MEDIUM
+    assert advice.route_candidate is True
+
+
+def test_two_signals_below_the_stratum_window_promises_nothing() -> None:
+    """``bio = 2`` is not enough when T < 165 K: Stratum cannot grow there."""
+
+    body = BodyObservation(
+        body_name="DY-B c16-3 A 5 a",
+        scanned=True,
+        planet_class="Rocky body",
+        atmosphere="Thin Carbon dioxide",
+        gravity=0.071,
+        temperature=152.9,
+        pressure=0.00089,
+        landable=True,
+        fss=True,
+        fss_biological=2,
+        fss_signals_known=True,
+    )
+
+    advice = advice_for_body(body)
+
+    assert advice.verdict == ADVICE_UNCERTAIN
+    assert advice.confidence == CONFIDENCE_LOW
+
+
 def test_advice_for_visit_sorts_and_skips_an_unread_fss() -> None:
     visit = VisitObservation(
         system_id64=1001,
@@ -538,7 +585,9 @@ def test_airless_body_with_a_signal_is_a_contradiction() -> None:
         (3, ADVICE_UNCERTAIN, CONFIDENCE_LOW),
         (4, ADVICE_MIXED_NO_STRATUM, CONFIDENCE_MEDIUM),
         (5, ADVICE_STRATUM_LIKELY, CONFIDENCE_LOW),
-        (7, ADVICE_STRATUM_LIKELY, CONFIDENCE_LOW),
+        (6, ADVICE_STRATUM_LIKELY, CONFIDENCE_MEDIUM),
+        (7, ADVICE_STRATUM_LIKELY, CONFIDENCE_MEDIUM),
+        (8, ADVICE_STRATUM_LIKELY, CONFIDENCE_MEDIUM),
     ],
 )
 def test_signal_count_rules_not_fully_covered_by_the_tour(
