@@ -183,10 +183,16 @@ def is_hmc_subtype(value: object) -> bool:
 
 
 def normalise_atmosphere(value: object) -> str:
-    """Return the canonical atmosphere name, or the cleaned text if unknown."""
+    """Return the canonical atmosphere name, or the cleaned text if unknown.
+
+    Spansh spells the rich branches with a hyphen (``Thin Carbon dioxide-rich``,
+    ``Thin Water-rich``), while the rule pack and the journal write a space.
+    Collapsing both separators here keeps the gate from silently dropping every
+    rich-atmosphere body.
+    """
     if value is None:
         return ""
-    text = " ".join(str(value).replace("_", " ").split())
+    text = " ".join(str(value).replace("_", " ").replace("-", " ").split())
     return _ATMOSPHERE_LOOKUP.get(text.casefold(), text)
 
 

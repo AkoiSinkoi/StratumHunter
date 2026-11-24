@@ -1,9 +1,10 @@
 """The Stats page: the current session, credits and the 30-day series.
 
-The numbers come from the labelled demo snapshot.  Editing the per-stratum
-price re-renders the same frozen snapshot, so the arithmetic is still the
-domain's ``earned_credits`` / ``format_credits``, not a second calculator in
-the page.
+Live numbers come from ``runtime.stats_ready``: ``stats.json`` for the session
+and ``observations.jsonl`` for the daily series.  Editing the per-stratum price
+goes back through ``StatsStore``, so the arithmetic stays in the domain's
+``earned_credits`` / ``format_credits`` rather than a second calculator here.
+Without a runtime the page keeps its labelled demo snapshot for the Qt tests.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from .demo import stats_snapshot
 from .forms import action_row, body_text, field, ghost_button, note, primary_button
 from .models import Column, DataTable
 from .page_shell import PageScroll
+from .runtime import StratumRuntime
 from .widgets import Badge, GlassCard, StatTile
 
 DAY_COLUMNS: list[Column] = [
@@ -49,12 +51,18 @@ def _pretty_day(value: str) -> str:
 
 
 class StatsPage(QWidget):
-    """Session and daily statistics (offline demo data)."""
+    """Session and daily statistics from ``stats.json`` and the journal."""
 
     notified = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        runtime: StratumRuntime | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._runtime = runtime
         self._snapshot: StatsSnapshot = stats_snapshot()
 
         shell = PageScroll(self)
@@ -68,13 +76,26 @@ class StatsPage(QWidget):
         shell.add_full(self._build_days())
         shell.seal()
 
-        self._apply(self._snapshot)
+        if runtime is None:
+            self._apply(self._snapshot)
+        else:
+            self._live_boot(runtime)
+
+    def _live_boot(self, runtime: StratumRuntime) -> None:
+        self._badge.setText("stats.json")
+        self._demo_note.setText(
+            "Сессия начинается при запуске приложения; подтверждённые "
+            "журналом находки считаются отдельно от ручных отчётов."
+        )
+        runtime.stats_ready.connect(self._apply)
+        runtime.refresh_stats()
 
     # ----------------------------------------------------------------- build
 
     def _build_session(self) -> GlassCard:
         card = GlassCard()
-        card.add_header("Текущая сессия", badge=Badge("демо"))
+        self._badge = Badge("демо")
+        card.add_header("Текущая сессия", badge=self._badge)
 
         caption = QLabel("НАХОДОК ЗА СЕССИЮ")
         caption.setObjectName("Caption")
@@ -97,13 +118,12 @@ class StatsPage(QWidget):
         card.body.addWidget(
             action_row(self.refresh_button, self.new_session_button)
         )
-        card.body.addWidget(
-            note(
-                "Демонстрационные данные. В Tk эта карточка читает "
-                "observations.jsonl и stats.json; в Qt-спайке источники ещё "
-                "не подключены."
-            )
+        self._demo_note = note(
+            "Демонстрационные данные. В Tk эта карточка читает "
+            "observations.jsonl и stats.json; в Qt-спайке источники ещё "
+            "не подключены."
         )
+        card.body.addWidget(self._demo_note)
 
         self.refresh_button.clicked.connect(self._refresh)
         self.new_session_button.clicked.connect(self._new_session)
@@ -159,11 +179,20 @@ class StatsPage(QWidget):
     # ---------------------------------------------------------------- actions
 
     def _refresh(self) -> None:
+        if self._runtime is not None:
+            self._runtime.refresh_stats()
+            self.notified.emit("Статистика обновлена")
+            return
         self._snapshot = stats_snapshot()
         self._apply(self._snapshot)
         self.notified.emit("Статистика обновлена (демо)")
 
     def _new_session(self) -> None:
+        if self._runtime is not None:
+            self._runtime.stats_store.start_session()
+            self._runtime.save_stats()
+            self.notified.emit("Новая сессия начата")
+            return
         self._snapshot = replace(
             self._snapshot,
             session_finds=0,
@@ -191,8 +220,12 @@ class StatsPage(QWidget):
                 f"{MAX_CREDITS_PER_STRATUM:,}".replace(",", " ")
             )
             return
-        self._snapshot = replace(self._snapshot, credits_per_stratum=value)
-        self._apply(self._snapshot)
+        if self._runtime is not None:
+            self._runtime.stats_store.set_credits_per_stratum(value)
+            self._runtime.save_stats()
+        else:
+            self._snapshot = replace(self._snapshot, credits_per_stratum=value)
+            self._apply(self._snapshot)
         self.notified.emit(f"Цена стратума: {format_credits(value)}")
 
     # ------------------------------------------------------------------ state

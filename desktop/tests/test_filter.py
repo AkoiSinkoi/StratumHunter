@@ -204,6 +204,25 @@ def test_atmosphere_names_are_case_insensitive() -> None:
     assert rule_for("THIN SULPHUR DIOXIDE") is ATMOSPHERE_RULES["Thin Sulphur dioxide"]
 
 
+def test_spansh_hyphenated_rich_atmospheres_match_the_rule_pack() -> None:
+    # Spansh writes the rich branches with a hyphen; the rule pack uses a space.
+    assert (
+        normalise_atmosphere("Thin Carbon dioxide-rich")
+        == "Thin Carbon dioxide rich"
+    )
+    assert (
+        rule_for("Thin Carbon dioxide-rich", include_extended=True)
+        is ATMOSPHERE_RULES["Thin Carbon dioxide rich"]
+    )
+    assert is_candidate(
+        atmosphere="Thin Carbon dioxide-rich",
+        temperature=180.0,
+        gravity=0.30,
+        pressure=0.030,
+        include_extended=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("atmosphere", "temperature", "gravity", "pressure", "expected"),
     [

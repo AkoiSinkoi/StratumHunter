@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
+    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -18,6 +19,7 @@ from .chrome import IconRail, Toast, TopBar
 from .colonization_page import ColonizationPage
 from .neutron_page import NeutronPage
 from .route_page import RoutePage
+from .runtime import StratumRuntime
 from .settings_page import SettingsPage
 from .stats_page import StatsPage
 from .terraform_page import TerraformPage
@@ -64,11 +66,12 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"Stratum Hunter {__version__} · PySide6 template")
+        self.setWindowTitle(f"Stratum Hunter {__version__}")
         self.setWindowIcon(app_icon())
         self.resize(1320, 900)
         self.setMinimumSize(980, 640)
 
+        self.runtime = StratumRuntime(self)
         self._backdrop = Backdrop(self)
         self.setCentralWidget(self._backdrop)
         root = QHBoxLayout(self._backdrop)
@@ -82,18 +85,19 @@ class MainWindow(QMainWindow):
         main_column = QVBoxLayout(main)
         main_column.setContentsMargins(0, 0, 0, 0)
         main_column.setSpacing(0)
-        main_column.addWidget(TopBar())
+        self.top_bar = TopBar()
+        main_column.addWidget(self.top_bar)
         self._stack = QStackedWidget()
         main_column.addWidget(self._stack, stretch=1)
         root.addWidget(main, stretch=1)
 
-        self.route_page = RoutePage()
-        self.neutron_page = NeutronPage()
-        self.terraform_page = TerraformPage()
-        self.colonization_page = ColonizationPage()
-        self.stats_page = StatsPage()
-        self.training_page = TrainingPage()
-        self.settings_page = SettingsPage()
+        self.route_page = RoutePage(runtime=self.runtime)
+        self.neutron_page = NeutronPage(runtime=self.runtime)
+        self.terraform_page = TerraformPage(runtime=self.runtime)
+        self.colonization_page = ColonizationPage(runtime=self.runtime)
+        self.stats_page = StatsPage(runtime=self.runtime)
+        self.training_page = TrainingPage(runtime=self.runtime)
+        self.settings_page = SettingsPage(runtime=self.runtime)
         for page in (
             self.route_page,
             self.neutron_page,
@@ -108,6 +112,10 @@ class MainWindow(QMainWindow):
         self._rail.selected.connect(self._show_page)
         self._rail.set_active("route")
         self._toast = Toast(self._backdrop)
+        self.runtime.notified.connect(self._toast.show_message)
+        self.runtime.question_requested.connect(self._ask_more_time)
+        self.runtime.stream_state.connect(self.top_bar.set_journal_state)
+        self.route_page.review_requested.connect(self._open_training_review)
         for page in (
             self.route_page,
             self.neutron_page,
@@ -118,6 +126,21 @@ class MainWindow(QMainWindow):
             self.settings_page,
         ):
             page.notified.connect(self._toast.show_message)
+        self.runtime.start()
+
+    def _ask_more_time(self, text: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Продолжить поиск",
+            text,
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        self.runtime.answer_question(answer == QMessageBox.Yes)
+
+    def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt override
+        self.runtime.stop()
+        super().closeEvent(event)
 
     def _show_page(self, key: str) -> None:
         for page_key, index in self.PAGES:
@@ -125,6 +148,10 @@ class MainWindow(QMainWindow):
                 self._stack.setCurrentIndex(index)
                 self._rail.set_active(key)
                 return
+
+    def _open_training_review(self) -> None:
+        self._show_page("training")
+        self.training_page.focus_review()
 
     def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt override
         super().resizeEvent(event)

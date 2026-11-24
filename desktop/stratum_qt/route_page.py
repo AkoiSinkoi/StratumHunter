@@ -21,11 +21,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from stratum_desktop.arrival import ArrivalSummary
+from stratum_desktop.model import LogisticScorer
 from stratum_desktop.planner import PlannerError, RouteProgress, route_progress
 
+from .body_card import BodyCardDialog
 from .cards import ResultsCard, SeedCard, ShipCard
-from .data import SHIP_OPTIONS, RouteSnapshot, build_snapshot
+from .data import SHIP_OPTIONS, RouteSnapshot, ShipOption, build_snapshot
 from .models import SYSTEM_COLUMNS
+from .runtime import RouteOutcome, ShipChoice, StratumRuntime
 from .widgets import GlassCard, RingGauge, SelectField, ThinProgress
 
 
@@ -110,6 +114,10 @@ class RouteCard(GlassCard):
 
         self.progress = ThinProgress()
         self.body.addWidget(self.progress)
+        self.journal = QLabel("Журнал: ожидание…")
+        self.journal.setObjectName("Muted")
+        self.journal.setWordWrap(True)
+        self.body.addWidget(self.journal)
         self.body.addStretch(1)
 
         completer = QCompleter(self)
@@ -227,6 +235,13 @@ class RouteCard(GlassCard):
     def set_jump_range(self, value: float) -> None:
         self.jump_edit.setText(f"{value:.1f}")
 
+    def set_journal_status(self, text: str) -> None:
+        self.journal.setText(text)
+
+    def set_start_system(self, name: str) -> None:
+        if name and not self.start_edit.text().strip():
+            self.start_edit.setText(name)
+
     def _ring_display_changed(self, _value: float) -> None:
         self.update()
 
@@ -251,15 +266,120 @@ class RouteCard(GlassCard):
         painter.restore()
 
 
+class ArrivalCard(GlassCard):
+    """The L-4 card: what the plan expected and what the journal saw."""
+
+    review_requested = Signal(object)
+    dismiss_requested = Signal(object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._summary: ArrivalSummary | None = None
+        self.add_header("Прибытие")
+        note = QLabel(
+            "Что было в плане до прилёта и что успел увидеть журнал."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        self.body.addWidget(note)
+
+        self._title = QLabel("")
+        self._title.setObjectName("Value")
+        self.body.addWidget(self._title)
+
+        self._detail = QLabel("")
+        self._detail.setObjectName("Muted")
+        self._detail.setWordWrap(True)
+        self.body.addWidget(self._detail)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 2, 0, 0)
+        actions.setSpacing(9)
+        review = QPushButton("Разобрать")
+        review.setObjectName("Primary")
+        review.setCursor(Qt.PointingHandCursor)
+        review.clicked.connect(self._review)
+        dismiss = QPushButton("Не сейчас")
+        dismiss.setObjectName("Ghost")
+        dismiss.setCursor(Qt.PointingHandCursor)
+        dismiss.clicked.connect(self._dismiss)
+        actions.addWidget(review)
+        actions.addWidget(dismiss)
+        actions.addStretch(1)
+        self.body.addLayout(actions)
+        self.setVisible(False)
+
+    def set_summary(self, summary: ArrivalSummary) -> None:
+        self._summary = summary
+        self._title.setText(summary.system_name or "Текущая система")
+        parts: list[str] = []
+        if summary.planned:
+            best = (
+                f" · лучшее {summary.best_body} {summary.best_probability:.0%}"
+                if summary.best_body and summary.best_probability is not None
+                else ""
+            )
+            parts.append(f"План на прилёт: {summary.planned} тел{best}")
+        elif summary.plan_missing:
+            parts.append("Плана на прилёт не было")
+        else:
+            parts.append("План: —")
+        parts.append(f"DSS: {summary.dss}")
+        parts.append(f"Находки: {summary.finds}")
+        if summary.positives or summary.negatives or summary.unknown:
+            parts.append(
+                f"метки +{summary.positives} / −{summary.negatives} / "
+                f"?{summary.unknown}"
+            )
+        if summary.contradictions:
+            parts.append(f"противоречий: {summary.contradictions}")
+        if summary.advice:
+            shown = summary.advice[:6]
+            text = "FSS: " + "; ".join(item.text for item in shown)
+            hidden = len(summary.advice) - len(shown)
+            if hidden:
+                text += f"; ещё {hidden}"
+            parts.append(text)
+        if summary.note:
+            parts.append(summary.note)
+        self._detail.setText(" · ".join(parts))
+        self.setVisible(True)
+
+    def clear(self) -> None:
+        self._summary = None
+        self._title.clear()
+        self._detail.clear()
+        self.setVisible(False)
+
+    def _review(self) -> None:
+        if self._summary is not None:
+            self.review_requested.emit(self._summary)
+
+    def _dismiss(self) -> None:
+        if self._summary is not None:
+            self.dismiss_requested.emit(self._summary)
+
+
 class RoutePage(QWidget):
     """Scrollable dashboard page: route left, ship/seed right, results below."""
 
     notified = Signal(str)
+    review_requested = Signal()
     BREAKPOINT = 1100
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        runtime: StratumRuntime | None = None,
+    ) -> None:
         super().__init__(parent)
-        self._snapshot = build_snapshot()
+        self._runtime = runtime
+        self._journal_system = ""
+        self._body_dialog: BodyCardDialog | None = None
+        self._body_picks_key: tuple[tuple[int, int], ...] = ()
+        self._confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
+        self._snapshot = build_snapshot() if runtime is None else None
         self._leg = 0
         self._stacked = False
         self._calc_timer = QTimer(self)
@@ -296,6 +416,9 @@ class RoutePage(QWidget):
         self._columns.addWidget(right, stretch=2)
         outer.addLayout(self._columns)
 
+        self.arrival = ArrivalCard()
+        outer.addWidget(self.arrival)
+
         self.results = ResultsCard()
         outer.addWidget(self.results)
         outer.addStretch(1)
@@ -310,22 +433,76 @@ class RoutePage(QWidget):
         self.ship_card.ship_changed.connect(self._ship_changed)
         self.results.copy_requested.connect(self._copy_top)
         self.results.export_requested.connect(self._export)
-        self.results.train_requested.connect(
-            lambda: self.notified.emit("Дообучение в спайке не подключено")
-        )
+        self.results.train_requested.connect(self._learn)
+        self.results.body_requested.connect(self._on_body_card)
         self.results.planet_activated.connect(self._planet_activated)
+        self.arrival.review_requested.connect(self._review_arrival)
+        self.arrival.dismiss_requested.connect(self._dismiss_arrival)
 
-        self.ship_card.set_ship(self._snapshot.ship)
-        self.seed_card.set_summary(self._snapshot.seed)
-        self.results.set_snapshot(self._snapshot)
-        self.route_card.set_system_names(self._snapshot.systems)
-        self.route_card.set_plan(self._snapshot, 0)
-        self._copy_next(announce=False)
+        if runtime is None:
+            self.ship_card.set_ship(self._snapshot.ship)
+            self.seed_card.set_summary(self._snapshot.seed)
+            self.results.set_snapshot(self._snapshot)
+            self.route_card.set_system_names(self._snapshot.systems)
+            self.route_card.set_plan(self._snapshot, 0)
+            self._copy_next(announce=False)
+        else:
+            self._connect_runtime(runtime)
+            self._boot_live(runtime)
+
+    # ----------------------------------------------------------- live wiring
+
+    def _connect_runtime(self, runtime: StratumRuntime) -> None:
+        runtime.journal_ready.connect(self._on_journal)
+        runtime.route_ready.connect(self._on_route_ready)
+        runtime.route_failed.connect(self._on_route_failed)
+        runtime.route_cancelled.connect(self._on_route_cancelled)
+        runtime.route_progress.connect(self._on_route_progress)
+        runtime.busy_changed.connect(self._on_busy)
+        runtime.ship_state.connect(self._on_ship_state)
+        runtime.settings_changed.connect(self._on_settings_changed)
+        runtime.confirmations_ready.connect(self._on_confirmations)
+        runtime.results_rescored.connect(self._on_results_rescored)
+        runtime.arrival_ready.connect(self._on_arrival)
+
+    def _boot_live(self, runtime: StratumRuntime) -> None:
+        options = [self._as_option(choice) for choice in runtime.ship_choices()]
+        self.ship_card.set_options(options)
+        self.ship_card.set_ship(self._as_option(runtime.current_ship()))
+        self.seed_card.set_summary(runtime.seed_summary)
+        self.route_card.set_empty()
+        journal = runtime.journal_snapshot
+        if journal is not None and journal.system:
+            self.route_card.start_edit.setText(journal.system)
+            self._journal_system = journal.system
+        elif runtime.settings.start_system:
+            self.route_card.start_edit.setText(runtime.settings.start_system)
+        else:
+            self.route_card.start_edit.clear()
+        jump = runtime.journal_jump_range() or runtime.settings.jump_range
+        self.route_card.set_jump_range(jump)
+        self._on_arrival(runtime.arrival_summary)
+
+    @staticmethod
+    def _as_option(choice: ShipChoice) -> ShipOption:
+        return ShipOption(
+            key=choice.key,
+            profile=choice.profile,
+            jump_range=choice.jump_range,
+            fuel=choice.fuel if choice.fuel is not None else 0.0,
+            fuel_capacity=(
+                choice.fuel_capacity
+                if choice.fuel_capacity is not None
+                else 0.0
+            ),
+        )
+
+
 
     # ------------------------------------------------------------------ data
 
     @property
-    def snapshot(self) -> RouteSnapshot:
+    def snapshot(self) -> RouteSnapshot | None:
         return self._snapshot
 
     @property
@@ -346,7 +523,179 @@ class RoutePage(QWidget):
         self.results.set_snapshot(snapshot)
         self._copy_next(announce=False)
 
+    # ------------------------------------------------------------ live data
+
+    def _on_journal(self, update) -> None:  # noqa: ANN001 - JournalUpdate
+        self.route_card.set_journal_status(update.status)
+        journal = update.result.snapshot
+        if journal is not None and journal.system:
+            typed = self.route_card.start_edit.text().strip()
+            if not typed or typed == self._journal_system:
+                self.route_card.start_edit.setText(journal.system)
+            self._journal_system = journal.system
+        if update.jump_range:
+            self.route_card.set_jump_range(update.jump_range)
+        if update.ship is not None:
+            self._on_ship_state(update.ship)
+
+    def _on_settings_changed(self, settings) -> None:  # noqa: ANN001 - Settings
+        runtime = self._runtime
+        if runtime is None:
+            return
+        if runtime.journal_jump_range() is None:
+            self.route_card.set_jump_range(settings.jump_range)
+        if self._body_dialog is not None:
+            self._body_dialog.set_include_optional(
+                settings.extended_atmospheres
+            )
+        if self._snapshot is not None:
+            self._snapshot.training_mode = settings.training_mode
+        self.results.set_training_mode(settings.training_mode)
+
+    def _on_arrival(self, summary: ArrivalSummary | None) -> None:
+        if summary is None:
+            self.arrival.clear()
+        else:
+            self.arrival.set_summary(summary)
+
+    def _review_arrival(self, _summary: ArrivalSummary) -> None:
+        self.review_requested.emit()
+
+    def _dismiss_arrival(self, summary: ArrivalSummary) -> None:
+        runtime = self._runtime
+        if runtime is not None:
+            runtime.dismiss_arrival(summary)
+
+    def _on_confirmations(
+        self, confirmations: dict[int, tuple[int, tuple[str, ...]]]
+    ) -> None:
+        self._confirmations = dict(confirmations)
+
+    def _learn(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            self.notified.emit("Дообучение доступно только с живым runtime")
+            return
+        try:
+            entries = self.results.entries(self._confirmations)
+        except ValueError as exc:
+            self.notified.emit(str(exc))
+            return
+        runtime.learn(entries)
+        self.notified.emit(
+            "Проверка дообучения запущена: смотрите страницу «Обучение»"
+        )
+
+    def _on_results_rescored(self, outcome: RouteOutcome) -> None:
+        runtime = self._runtime
+        if runtime is None or self._snapshot is None:
+            return
+        names = [hop.system.name for hop in outcome.plan.hops]
+        snapshot = RouteSnapshot(
+            plan=outcome.plan,
+            results=outcome.results,
+            picks=outcome.picks,
+            seed=runtime.seed_summary,
+            systems=names,
+            ship=self._snapshot.ship,
+            jump_range=self._snapshot.jump_range,
+            notes=[outcome.note] if outcome.note else [],
+            training_mode=runtime.settings.training_mode,
+        )
+        self._snapshot = snapshot
+        self.results.set_snapshot(snapshot)
+        self.route_card.set_system_names(names)
+        self._copy_next(announce=False)
+        self.notified.emit("Модель применена: проценты пересчитаны")
+
+    def _on_ship_state(self, choice: ShipChoice) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        self.ship_card.set_options(
+            [self._as_option(item) for item in runtime.ship_choices()]
+        )
+        option = self._as_option(choice)
+        self.ship_card.set_ship(option)
+        if self._snapshot is not None:
+            self._snapshot.ship = option
+
+    def _on_route_progress(self, fraction, text: str) -> None:
+        self.route_card.progress.start(text)
+        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
+        self.route_card.progress.set_progress(percent, text)
+
+    def _on_busy(self, busy: bool) -> None:
+        self.route_card.set_calculating(busy)
+        if not busy:
+            self.route_card.progress.stop()
+
+    def _jump_value(self) -> float:
+        try:
+            return float(self.route_card.jump_edit.text().replace(",", "."))
+        except ValueError:
+            return self._runtime.settings.jump_range if self._runtime else 0.0
+
+    def _on_route_ready(self, outcome: RouteOutcome) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        names = [hop.system.name for hop in outcome.plan.hops]
+        snapshot = RouteSnapshot(
+            plan=outcome.plan,
+            results=outcome.results,
+            picks=outcome.picks,
+            seed=runtime.seed_summary,
+            systems=names,
+            ship=self._as_option(runtime.current_ship()),
+            jump_range=self._jump_value(),
+            notes=[outcome.note] if outcome.note else [],
+            training_mode=runtime.settings.training_mode,
+        )
+        self._apply_snapshot(snapshot)
+        self.route_card.set_system_names(names)
+        self.route_card.set_start_system(outcome.plan.start.name)
+        self.route_card.progress.set_progress(100, "Готово")
+        model_note = (
+            "обученная модель"
+            if isinstance(runtime.scorer, LogisticScorer)
+            else "приор, без обучения"
+        )
+        plan = outcome.plan
+        if plan.tour:
+            base = (
+                f"Облёт {len(plan.systems)} систем от {plan.start.name}: "
+                f"{plan.total_jumps} прыжков, {plan.total_ly:.0f} св. лет. "
+                f"Модель: {model_note}."
+            )
+        else:
+            base = (
+                f"{plan.start.name} → {plan.end.name}: {plan.total_jumps} "
+                f"прыжков, {plan.total_ly:.0f} св. лет. Модель: {model_note}."
+            )
+        status = outcome.note or base
+        if plan.verification is not None:
+            status += (
+                f" Проверочная остановка: {plan.verification.system.name} — "
+                "вне основного маршрута."
+            )
+        self.route_card.summary.setText(status)
+        self.notified.emit(status)
+
+    def _on_route_failed(self, message: str) -> None:
+        self.route_card.progress.stop()
+        self.route_card.set_calculating(False)
+        self.route_card.summary.setText(message)
+        self.notified.emit(message)
+
+    def _on_route_cancelled(self) -> None:
+        self.route_card.progress.stop()
+        self.route_card.set_calculating(False)
+        self.notified.emit("Расчёт отменён")
+
     def _next_name(self, leg: int) -> str:
+        if self._snapshot is None:
+            return ""
         hops = self._snapshot.plan.hops
         if leg + 1 < len(hops):
             return hops[leg + 1].system.name
@@ -384,6 +733,12 @@ class RoutePage(QWidget):
         if jump <= 0:
             self.notified.emit("Дистанция прыжка должна быть больше нуля")
             return
+        if self._runtime is not None:
+            if not self._runtime.start_route(start, jump):
+                return
+            self.route_card.set_calculating(True)
+            self.route_card.progress.start("Соединение с источником данных…")
+            return
         try:
             pending = build_snapshot(jump, start_name=start)
         except (ValueError, RuntimeError, PlannerError) as exc:
@@ -414,6 +769,9 @@ class RoutePage(QWidget):
             )
 
     def _cancel(self) -> None:
+        if self._runtime is not None:
+            self._runtime.cancel()
+            return
         if not self._calc_timer.isActive():
             return
         self._calc_timer.stop()
@@ -422,9 +780,18 @@ class RoutePage(QWidget):
         self.notified.emit("Расчёт отменён")
 
     def _ship_changed(self, key: str) -> None:
+        if self._runtime is not None:
+            self._runtime.pick_ship(key)
+            option = self._as_option(self._runtime.current_ship())
+            self.notified.emit(
+                f"Корабль: {option.profile.name} · "
+                f"{option.jump_range:.1f} св. лет"
+            )
+            return
         for option in SHIP_OPTIONS:
             if option.key == key:
-                self._snapshot.ship = option
+                if self._snapshot is not None:
+                    self._snapshot.ship = option
                 self.route_card.set_jump_range(option.jump_range)
                 self.notified.emit(
                     f"Корабль: {option.profile.name} · "
@@ -433,7 +800,7 @@ class RoutePage(QWidget):
                 return
 
     def _copy_top(self) -> None:
-        picks = self._snapshot.picks
+        picks = self._snapshot.picks if self._snapshot is not None else []
         if not picks:
             self.notified.emit("Нет планет для копирования")
             return
@@ -466,14 +833,57 @@ class RoutePage(QWidget):
             return
         self.notified.emit(f"CSV сохранён: {Path(path).name}")
 
-    def _planet_activated(self, index: int) -> None:
-        picks = self._snapshot.picks
-        if 0 <= index < len(picks):
-            pick = picks[index]
+    def _on_body_card(self) -> None:
+        self.open_body_card()
+
+    def open_body_card(self, pick=None) -> None:  # noqa: ANN001 - PlanetPick
+        """Open or raise the card for ``pick`` without touching the tables."""
+        runtime = self._runtime
+        if runtime is None:
             self.notified.emit(
-                f"Карточка тела (перенос в Qt ожидает): "
-                f"{pick.body.name} · {pick.system.name}"
+                "Карточка тела доступна только в живом приложении."
             )
+            return
+        if runtime.rule_pack is None:
+            detail = runtime.rule_pack_error or "набор правил не загружен"
+            self.notified.emit(f"Карточка тела недоступна: {detail}")
+            return
+        picks = list(self._snapshot.picks) if self._snapshot is not None else []
+        target = pick if pick is not None else (picks[0] if picks else None)
+        if target is None:
+            self.notified.emit(
+                "Сначала рассчитайте маршрут: карточке нужна планета."
+            )
+            return
+
+        key = tuple((item.rank, item.body.id64) for item in picks)
+        dialog = self._body_dialog
+        if dialog is not None and self._body_picks_key != key:
+            dialog.close()
+            dialog = None
+            self._body_dialog = None
+        if dialog is None:
+            dialog = BodyCardDialog(
+                self,
+                pack=runtime.rule_pack,
+                picks=picks,
+                selected=target,
+                include_optional=runtime.settings.extended_atmospheres,
+                label_for=runtime.label_for_pick,
+            )
+            self._body_dialog = dialog
+            self._body_picks_key = key
+        else:
+            dialog.set_include_optional(runtime.settings.extended_atmospheres)
+            dialog.select_pick(target)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _planet_activated(self, index: int) -> None:
+        picks = self._snapshot.picks if self._snapshot is not None else []
+        if 0 <= index < len(picks):
+            self.open_body_card(picks[index])
 
     # ------------------------------------------------------------ responsive
 

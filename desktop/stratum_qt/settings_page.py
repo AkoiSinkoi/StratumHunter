@@ -6,8 +6,8 @@ reads.  The page collects into a full :class:`Settings` value, validating the
 numbers before a single byte is written, and it never silently clamps: the Tk
 tab's bounds are repeated as messages.
 
-The theme is persisted but not applied live.  The Qt spike builds its palette at
-startup, so a new theme takes effect after a restart; the save notice says so.
+The theme is persisted and applied at startup.  The Qt palette is built once,
+so a new theme takes effect after a restart; the save notice says so.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ from .forms import (
     primary_button,
 )
 from .page_shell import PageScroll
+from .runtime import StratumRuntime
 from .widgets import GlassCard, SelectField
 
 _SOURCE_API = "api"
@@ -82,9 +83,15 @@ class SettingsPage(QWidget):
         parent: QWidget | None = None,
         *,
         store: SettingsStore | None = None,
+        runtime: StratumRuntime | None = None,
     ) -> None:
         super().__init__(parent)
-        self.store = store or SettingsStore()
+        self._runtime = runtime
+        self.store = (
+            runtime.settings_store
+            if runtime is not None
+            else (store or SettingsStore())
+        )
         self._settings = Settings()
         self._loaded_theme = self._settings.theme
 
@@ -105,7 +112,10 @@ class SettingsPage(QWidget):
         shell.add_right(self._build_terraform())
         shell.seal()
 
-        self._apply(self.store.load())
+        if runtime is not None:
+            self._apply(runtime.settings)
+        else:
+            self._apply(self.store.load())
 
     # ----------------------------------------------------------------- build
 
@@ -286,8 +296,8 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.theme_light)
         card.body.addWidget(
             note(
-                "Тема сохраняется в settings.json, но спайк строит палитру "
-                "при запуске: новая тема применится после перезапуска."
+                "Тема сохраняется в settings.json и применится после "
+                "перезапуска: палитра строится при запуске."
             )
         )
         return card
@@ -488,7 +498,10 @@ class SettingsPage(QWidget):
     # ------------------------------------------------------------------ save
 
     def _reload(self) -> None:
-        self._apply(self.store.load())
+        if self._runtime is not None:
+            self._apply(self._runtime.reload_settings())
+        else:
+            self._apply(self.store.load())
         self.notified.emit("Настройки перечитаны с диска")
 
     def _collect(self) -> Settings | None:
@@ -599,10 +612,12 @@ class SettingsPage(QWidget):
         settings = self._collect()
         if settings is None:
             return
-        try:
-            self.store.save(settings)
-        except OSError as exc:
-            self.notified.emit(f"Не удалось сохранить настройки: {exc}")
+        saved = (
+            self._runtime.save_settings(settings)
+            if self._runtime is not None
+            else self._save_store(settings)
+        )
+        if not saved:
             return
         self._settings = settings
         self._show_warnings()
@@ -614,6 +629,14 @@ class SettingsPage(QWidget):
             )
         else:
             self.notified.emit("Настройки сохранены")
+
+    def _save_store(self, settings: Settings) -> bool:
+        try:
+            self.store.save(settings)
+        except OSError as exc:
+            self.notified.emit(f"Не удалось сохранить настройки: {exc}")
+            return False
+        return True
 
     # ----------------------------------------------------------------- helpers
 

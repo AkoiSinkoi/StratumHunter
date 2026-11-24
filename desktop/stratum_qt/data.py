@@ -59,6 +59,9 @@ class RouteSnapshot:
     ship: ShipOption = DEFAULT_SHIP
     jump_range: float = 15.0
     notes: list[str] = field(default_factory=list)
+    #: The training switch the plan was calculated under; the verification tab
+    #: needs it to tell "no stop" apart from "mode is off".
+    training_mode: bool = False
 
     @property
     def start(self) -> str:

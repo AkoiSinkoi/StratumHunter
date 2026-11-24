@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from stratum_desktop.learning import SeedEnvelopeSummary
+from stratum_desktop.planner import SystemCandidates
 from stratum_desktop.ships import fuel_text, jump_text
 
 from .data import DEFAULT_SHIP, SHIP_OPTIONS, RouteSnapshot, ShipOption
@@ -22,6 +23,7 @@ from .models import (
     PLANET_COLUMNS,
     SORT_OPTIONS,
     SYSTEM_COLUMNS,
+    Column,
     DataTable,
     ordered_results,
     planet_rows,
@@ -29,6 +31,26 @@ from .models import (
 )
 from .theme import BODY, DISPLAY, PALETTE, rgba
 from .widgets import Badge, GlassCard, SelectField, ShipEmblem, StatTile
+
+VERIFICATION_COLUMNS: list[Column] = [
+    Column("Планета", 210),
+    Column("Вероятность", 95, Qt.AlignCenter),
+    Column("Приор", 80, Qt.AlignCenter),
+    Column("Расхождение", 100, Qt.AlignCenter),
+    Column("Почему проверить", 430),
+]
+
+
+def _parse_count(text: str) -> int | None:
+    """``"3"``, ``"3.0"`` and ``"3,0"`` all mean 3; anything else means ``None``."""
+    cleaned = text.replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    try:
+        value = float(cleaned)
+    except ValueError:
+        return None
+    if not value.is_integer():
+        return None
+    return int(value)
 
 
 class ShipCard(GlassCard):
@@ -72,16 +94,31 @@ class ShipCard(GlassCard):
         self.body.addLayout(stats)
 
         self._selector = SelectField()
-        for option in SHIP_OPTIONS:
+        self._options: tuple[ShipOption, ...] = SHIP_OPTIONS
+        for option in self._options:
             self._selector.addItem(option.label, option.key)
         self._selector.setCurrentIndex(0)
         self._selector.changed.connect(self._on_selected)
         self.body.addWidget(self._selector)
         self.body.addStretch(1)
 
+    def set_options(self, options: list[ShipOption] | tuple[ShipOption, ...]) -> None:
+        """Replace the manual hull list with the live roster."""
+        current = self._selector.currentData()
+        self._options = tuple(options)
+        self._selector.blockSignals(True)
+        self._selector.clear()
+        for option in self._options:
+            self._selector.addItem(option.label, option.key)
+        if current is not None:
+            index = self._selector.findData(current)
+            if index >= 0:
+                self._selector.setCurrentIndex(index)
+        self._selector.blockSignals(False)
+
     def _on_selected(self, index: int) -> None:
         key = self._selector.itemData(index)
-        for option in SHIP_OPTIONS:
+        for option in self._options:
             if option.key == key:
                 self.set_ship(option)
                 self.ship_changed.emit(option.key)
@@ -214,11 +251,13 @@ class ResultsCard(GlassCard):
     copy_requested = Signal()
     export_requested = Signal()
     train_requested = Signal()
+    body_requested = Signal()
     planet_activated = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._snapshot: RouteSnapshot | None = None
+        self._training_mode = False
         #: What the commander typed in the "Найдено" column, keyed by system
         #: id64 so a re-sort, a tab switch or a recalculation does not lose it.
         self._found_counts: dict[int, str] = {}
@@ -255,16 +294,17 @@ class ResultsCard(GlassCard):
         )
         self._stack.addWidget(self._systems)
         self._stack.addWidget(self._planets)
-        empty = QWidget()
-        empty_row = QVBoxLayout(empty)
-        empty_row.setContentsMargins(0, 0, 0, 0)
-        empty_row.addStretch(1)
-        note = QLabel("Проверочная остановка появится после расчёта.")
-        note.setObjectName("Muted")
-        note.setAlignment(Qt.AlignCenter)
-        empty_row.addWidget(note)
-        empty_row.addStretch(1)
-        self._stack.addWidget(empty)
+        verification = QWidget()
+        verification_row = QVBoxLayout(verification)
+        verification_row.setContentsMargins(0, 2, 0, 0)
+        verification_row.setSpacing(6)
+        self._verification_hint = QLabel("Расчёт не выполнялся.")
+        self._verification_hint.setObjectName("Muted")
+        self._verification_hint.setWordWrap(True)
+        verification_row.addWidget(self._verification_hint)
+        self._verification = DataTable()
+        verification_row.addWidget(self._verification, stretch=1)
+        self._stack.addWidget(verification)
         self.body.addWidget(self._stack)
 
         actions = QHBoxLayout()
@@ -277,20 +317,34 @@ class ResultsCard(GlassCard):
         self._copy = QPushButton("Скопировать топ-10")
         self._copy.setCursor(Qt.PointingHandCursor)
         self._copy.clicked.connect(lambda: self.copy_requested.emit())
+        self._body = QPushButton("Карточка тела")
+        self._body.setObjectName("Ghost")
+        self._body.setCursor(Qt.PointingHandCursor)
+        self._body.setEnabled(False)
+        self._body.clicked.connect(lambda: self.body_requested.emit())
         self._train = QPushButton("Проверить дообучение")
         self._train.setObjectName("Ghost")
         self._train.setCursor(Qt.PointingHandCursor)
         self._train.clicked.connect(lambda: self.train_requested.emit())
         actions.addWidget(self._export)
         actions.addWidget(self._copy)
+        actions.addWidget(self._body)
         actions.addWidget(self._train)
         actions.addStretch(1)
         self.body.addLayout(actions)
 
     def set_snapshot(self, snapshot: RouteSnapshot) -> None:
         self._snapshot = snapshot
+        self._training_mode = snapshot.training_mode
+        self._body.setEnabled(bool(snapshot.picks))
         self._render_systems()
         self._render_planets()
+        self._render_verification()
+
+    def set_training_mode(self, enabled: bool) -> None:
+        """Re-render the L-5 tab after the switch moved on the Training page."""
+        self._training_mode = bool(enabled)
+        self._render_verification()
 
     def _mode(self) -> str:
         return SORT_OPTIONS.get(self._sort.currentText(), "tour")
@@ -330,6 +384,45 @@ class ResultsCard(GlassCard):
                 "" if value is None else str(value)
             )
 
+    def entries(
+        self,
+        confirmations: dict[int, tuple[int, tuple[str, ...]]] | None = None,
+    ) -> list[tuple[SystemCandidates, int]]:
+        """``(system, found_count)`` for every row with a manual or journal count."""
+        if self._snapshot is None:
+            return []
+        confirmed_map = confirmations or {}
+        found: list[tuple[SystemCandidates, int]] = []
+        for system in ordered_results(self._snapshot, self._mode()):
+            key = system.system.id64
+            text = self._found_counts.get(key, "").strip()
+            confirmed = confirmed_map.get(key, (0, ()))[0]
+            if not text:
+                if confirmed > 0:
+                    found.append((system, confirmed))
+                continue
+            count = _parse_count(text)
+            if count is None:
+                raise ValueError(
+                    f"{system.system.name}: «{text}» — не целое число"
+                )
+            if count < 0:
+                raise ValueError(
+                    f"{system.system.name}: «{text}» — количество находок "
+                    "не может быть отрицательным"
+                )
+            if count > len(system.bodies):
+                raise ValueError(
+                    f"{system.system.name}: «{text}» больше, чем кандидатов "
+                    f"в системе ({len(system.bodies)})"
+                )
+            found.append((system, count))
+        return found
+
+    def clear_entries(self) -> None:
+        self._found_counts.clear()
+        self._render_systems()
+
     def rows_for_export(self) -> list[list[str]]:
         """System rows in the current sort order, with the typed find counts."""
         if self._snapshot is None:
@@ -347,8 +440,59 @@ class ResultsCard(GlassCard):
         rows, accent = planet_rows(self._snapshot)
         self._planets.set_spec(PLANET_COLUMNS, rows, accent_columns=accent)
 
+    def _render_verification(self) -> None:
+        stop = (
+            self._snapshot.plan.verification
+            if self._snapshot is not None and self._training_mode
+            else None
+        )
+        if self._snapshot is None:
+            self._verification_hint.setText("Расчёт не выполнялся.")
+        elif not self._training_mode:
+            self._verification_hint.setText(
+                "Режим обучения выключен. Включите его на странице "
+                "«Обучение», чтобы получать проверочные остановки."
+            )
+        elif stop is None:
+            self._verification_hint.setText(
+                "Проверочная остановка не выбрана: вне основного маршрута нет "
+                "системы с достаточно сильным сигналом."
+            )
+        else:
+            self._verification_hint.setText(
+                f"{stop.system.name}: {len(stop.bodies)} тел(а) вне основного "
+                "маршрута. Основной маршрут не изменён; это дополнительная "
+                "проверка для обучения."
+            )
+
+        rows: list[list[str]] = []
+        warn: set[int] = set()
+        if stop is not None:
+            for item in stop.bodies:
+                if item.near_threshold:
+                    warn.add(len(rows))
+                rows.append(
+                    [
+                        item.body_name,
+                        f"{item.probability:.0%}",
+                        f"{item.prior:.0%}",
+                        (
+                            f"{item.divergence:.0%}"
+                            if item.divergence >= 0.001
+                            else "—"
+                        ),
+                        " · ".join(item.reasons) or "нет отдельного сигнала",
+                    ]
+                )
+        self._verification.set_spec(
+            VERIFICATION_COLUMNS,
+            rows,
+            warn_rows=warn,
+        )
+        self._verification.stretch_section(4)
+
     def picks_count(self) -> int:
         return len(self._snapshot.picks) if self._snapshot else 0
 
 
-__all__ = ["ResultsCard", "SeedCard", "ShipCard"]
+__all__ = ["ResultsCard", "SeedCard", "ShipCard", "VERIFICATION_COLUMNS"]

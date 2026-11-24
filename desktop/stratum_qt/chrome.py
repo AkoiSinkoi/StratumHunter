@@ -35,6 +35,10 @@ class PulseDot(QWidget):
         self._timer.setInterval(45)
         self._timer.timeout.connect(self._beat)
 
+    def set_colour(self, colour: str) -> None:
+        self._colour = QColor(colour)
+        self.update()
+
     def showEvent(self, event) -> None:  # noqa: ANN001 - Qt override
         super().showEvent(event)
         self._timer.start()
@@ -109,7 +113,30 @@ class StatusPill(QFrame):
         )
         row.addWidget(self.dot)
         row.addWidget(label)
+        self._label = label
+        self._tone = tone
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+    def set_state(self, text: str | None = None, colour: str | None = None) -> None:
+        if text is not None:
+            self._label.setText(text)
+        if colour is not None and colour != self._tone:
+            self._tone = colour
+            self.setStyleSheet(
+                f"""
+                QFrame {{
+                    background: {rgba(colour, 28)};
+                    border: 1px solid {rgba(colour, 85)};
+                    border-radius: 10px;
+                }}
+                """
+            )
+            self._label.setStyleSheet(
+                f"color: {colour}; font-family: '{DISPLAY}'; font-size: 8pt;"
+                " font-weight: 700; letter-spacing: 0.6px;"
+                " background: transparent; border: none;"
+            )
+            self.dot.set_colour(colour)
 
 
 class TopBar(QWidget):
@@ -130,12 +157,34 @@ class TopBar(QWidget):
         brand.setTextFormat(Qt.RichText)
         row.addWidget(brand)
         row.addStretch(1)
-        stream = StatusPill("OnStream", colour=PALETTE.status_ok_fg)
-        stream.setToolTip("Журнал: демо-режим, файл журнала не подключён")
+        stream = StatusPill("OnStream", colour=PALETTE.muted_fg)
+        stream.setToolTip("Поток: журнал не найден")
         row.addWidget(stream)
         offline = StatusPill("Offline", colour=PALETTE.muted_fg)
-        offline.setToolTip("API: офлайн-режим шаблона")
+        offline.setToolTip("API: офлайн-режим работы")
         row.addWidget(offline)
+        self.stream = stream
+        self.offline = offline
+
+    def set_journal_state(self, online: bool, reading: bool = False) -> None:
+        """The Tk stream pill: green with a journal, muted without one."""
+        if online:
+            self.stream.set_state("OnStream", PALETTE.status_ok_fg)
+            self.stream.setToolTip(
+                "Поток: журнал прочитан"
+                + (", идёт чтение" if reading else "")
+            )
+        else:
+            self.stream.set_state("OnStream", PALETTE.muted_fg)
+            self.stream.setToolTip("Поток: журнал не найден")
+
+    def set_api_state(self, online: bool) -> None:
+        if online:
+            self.offline.set_state("Live", PALETTE.status_ok_fg)
+            self.offline.setToolTip("API: Spansh доступен")
+        else:
+            self.offline.set_state("Offline", PALETTE.muted_fg)
+            self.offline.setToolTip("API: офлайн-режим работы")
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt override
         super().paintEvent(event)

@@ -1,16 +1,18 @@
 """The Training page: the report, the bias check and contradictions.
 
-Training is a gated action in this project: no model is fitted here, the apply
-button stays disabled, and the page says why.  The contradictions table is
-driven by real :class:`Surprise` rows, and a resolution click only changes the
-visible demo state -- it never writes ``surprise-reviews.jsonl``.
+Training stays a gated action: ``learn`` only builds a candidate, and the apply
+button publishes it after an explicit confirmation.  With a runtime the report,
+the dataset shape, the IPS guard and the contradiction table all come from the
+domain; without one the page keeps its labelled demo snapshot for the Qt tests.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QGridLayout,
+    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -44,6 +46,7 @@ from .forms import (
 )
 from .models import Column, DataTable
 from .page_shell import PageScroll
+from .runtime import StratumRuntime, TrainingState
 from .widgets import Badge, GlassCard, StatTile
 
 REVIEW_COLUMNS: list[Column] = [
@@ -70,12 +73,19 @@ _LABEL_TITLES = {
 
 
 class TrainingPage(QWidget):
-    """Training reports and contradictions (offline demo data)."""
+    """Training reports and contradictions from the journal feedback."""
 
     notified = Signal(str)
+    THRESHOLD = 20
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        runtime: StratumRuntime | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._runtime = runtime
         data = training_demo()
         self._surprises = tuple(data["surprises"])  # type: ignore[arg-type]
         self._resolutions = [RESOLUTION_UNREVIEWED for _ in self._surprises]
@@ -92,60 +102,88 @@ class TrainingPage(QWidget):
         shell.add_full(self._build_training(data))
         shell.seal()
 
-        self._refresh_reviews()
+        if runtime is None:
+            self._refresh_reviews()
+        else:
+            self._live_boot(runtime)
+
+    def _live_boot(self, runtime: StratumRuntime) -> None:
+        self._mode_badge.setText("активная модель")
+        self._training_badge.setText("журнал")
+        self._mode_note.setText(
+            "Режим тренировки добавляет проверочную остановку вне маршрута. "
+            "IPS-веса применяются только при выполненном guard: ниже порога "
+            "меток или при одном классе веса остаются 1.0."
+        )
+        runtime.training_ready.connect(self._apply_training)
+        self.training_check.toggled.connect(runtime.set_training_mode)
+        self.ips_check.toggled.connect(runtime.set_ips_weighting)
+        self.refresh_button.clicked.connect(runtime.refresh_training)
+        self._reset_button.clicked.connect(self._reset)
+        self._rollback_button.clicked.connect(self._rollback)
+        self._file_button.clicked.connect(self._open_observations)
+        self.apply_button.clicked.connect(self._apply)
+        runtime.refresh_training()
 
     # ----------------------------------------------------------------- build
 
     def _build_mode(self, data: dict) -> GlassCard:
         card = GlassCard()
-        card.add_header("Режим обучения", badge=Badge("демо"))
+        self._mode_badge = Badge("демо")
+        card.add_header("Режим обучения", badge=self._mode_badge)
 
         self.training_check = checkbox("Режим тренировки", False)
         self.ips_check = checkbox("IPS-веса (P2)", False)
         card.body.addWidget(self.training_check)
         card.body.addWidget(self.ips_check)
         card.body.addWidget(note(str(data["ips_note"])))
-        card.body.addWidget(
-            note(
-                "Режим тренировки добавляет проверочную остановку вне "
-                "маршрута. P2 по умолчанию выключен; включение здесь ничего "
-                "не меняет, пока движок обучения не подключён."
-            )
+        self._mode_note = note(
+            "Режим тренировки добавляет проверочную остановку вне "
+            "маршрута. P2 по умолчанию выключен; включение здесь ничего "
+            "не меняет, пока движок обучения не подключён."
         )
+        card.body.addWidget(self._mode_note)
 
         self.refresh_button = primary_button("Пересчитать отчёт", width=158)
         card.body.addWidget(self.refresh_button)
-        for caption, message in (
-            ("Сбросить модель", "Сброс модели в Qt пока не перенесён"),
-            ("Откатить модель", "Откат модели в Qt пока не перенесён"),
-            ("Файл наблюдений…", "Файл наблюдений в спайке не открывается"),
+        self._reset_button = ghost_button("Сбросить модель")
+        self._rollback_button = ghost_button("Откатить модель")
+        self._file_button = ghost_button("Файл наблюдений…")
+        for button in (
+            self._reset_button,
+            self._rollback_button,
+            self._file_button,
         ):
-            button = ghost_button(caption)
-            button.clicked.connect(
-                lambda _checked=False, text=message: self.notified.emit(text)
-            )
             card.body.addWidget(button)
 
-        card.body.addWidget(
-            note(
-                "Меток: 0 при пороге 20. Holdout пуст. P3 не разрешён. "
-                "Применение остаётся заблокированным."
-            )
+        self._mode_footer = note(
+            "Меток: 0 при пороге 20. Holdout пуст. P3 не разрешён. "
+            "Применение остаётся заблокированным."
         )
+        card.body.addWidget(self._mode_footer)
 
-        self.training_check.stateChanged.connect(
-            lambda _state: self.notified.emit(
-                "Режим тренировки: демо, настройка не сохранена"
+        if self._runtime is None:
+            self.training_check.stateChanged.connect(
+                lambda _state: self.notified.emit(
+                    "Режим тренировки: демо, настройка не сохранена"
+                )
             )
-        )
-        self.ips_check.stateChanged.connect(
-            lambda _state: self.notified.emit(
-                "IPS-веса: демо, настройка не сохранена"
+            self.ips_check.stateChanged.connect(
+                lambda _state: self.notified.emit(
+                    "IPS-веса: демо, настройка не сохранена"
+                )
             )
-        )
-        self.refresh_button.clicked.connect(
-            lambda: self.notified.emit("Отчёт пересчитан (демо)")
-        )
+            self.refresh_button.clicked.connect(
+                lambda: self.notified.emit("Отчёт пересчитан (демо)")
+            )
+            for button, message in (
+                (self._reset_button, "Сброс модели в Qt пока не перенесён"),
+                (self._rollback_button, "Откат модели в Qt пока не перенесён"),
+                (self._file_button, "Файл наблюдений в спайке не открывается"),
+            ):
+                button.clicked.connect(
+                    lambda _checked=False, text=message: self.notified.emit(text)
+                )
         return card
 
     def _build_readiness(self, data: dict) -> GlassCard:
@@ -155,16 +193,18 @@ class TrainingPage(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(14)
-        labels = StatTile("Метки", f"{data['labels']} / {data['threshold']}")
-        holdout = StatTile("Holdout", str(data["holdout"]))
-        candidate = StatTile("Кандидат", str(data["candidate"]))
-        ips = StatTile("P2 (IPS)", str(data["ips"]))
-        p3 = StatTile("P3", str(data["p3"]))
-        grid.addWidget(labels, 0, 0)
-        grid.addWidget(holdout, 0, 1)
-        grid.addWidget(candidate, 1, 0)
-        grid.addWidget(ips, 1, 1)
-        grid.addWidget(p3, 2, 0)
+        self._labels_tile = StatTile(
+            "Метки", f"{data['labels']} / {data['threshold']}"
+        )
+        self._holdout_tile = StatTile("Holdout", str(data["holdout"]))
+        self._candidate_tile = StatTile("Кандидат", str(data["candidate"]))
+        self._ips_tile = StatTile("P2 (IPS)", str(data["ips"]))
+        self._p3_tile = StatTile("P3", str(data["p3"]))
+        grid.addWidget(self._labels_tile, 0, 0)
+        grid.addWidget(self._holdout_tile, 0, 1)
+        grid.addWidget(self._candidate_tile, 1, 0)
+        grid.addWidget(self._ips_tile, 1, 1)
+        grid.addWidget(self._p3_tile, 2, 0)
         card.body.addLayout(grid)
         card.body.addWidget(
             note(
@@ -177,7 +217,8 @@ class TrainingPage(QWidget):
 
     def _build_training(self, data: dict) -> GlassCard:
         card = GlassCard()
-        card.add_header("Обучение", badge=Badge("демо"))
+        self._training_badge = Badge("демо")
+        card.add_header("Обучение", badge=self._training_badge)
         self.segments = SegmentedControl(
             ["Дообучение", "Смещение", "Противоречия"]
         )
@@ -192,30 +233,49 @@ class TrainingPage(QWidget):
         self.segments.changed.connect(self.stack.setCurrentIndex)
         return card
 
+    def focus_review(self) -> None:
+        """Open the contradictions tab and select the first unreviewed row."""
+        self.segments.set_current(2)
+        self.stack.setCurrentIndex(2)
+        unresolved = next(
+            (
+                index
+                for index, resolution in enumerate(self._resolutions)
+                if resolution == RESOLUTION_UNREVIEWED
+            ),
+            0,
+        )
+        if self._surprises:
+            self._refresh_reviews(select=unresolved)
+
     def _build_learn(self, data: dict) -> QWidget:
         page = QWidget()
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 4, 0, 0)
         column.setSpacing(8)
 
-        summary = body_text(str(data["summary"]))
-        summary.setStyleSheet("font-size: 11pt; font-weight: 700;")
-        column.addWidget(summary)
-        column.addWidget(note(str(data["detail"])))
-        report = readonly_text(str(data["report"]), minimum_height=250)
-        column.addWidget(report, stretch=1)
+        self._learning_summary = body_text(str(data["summary"]))
+        self._learning_summary.setStyleSheet(
+            "font-size: 11pt; font-weight: 700;"
+        )
+        column.addWidget(self._learning_summary)
+        self._learning_detail = note(str(data["detail"]))
+        column.addWidget(self._learning_detail)
+        self._report_text = readonly_text(
+            str(data["report"]), minimum_height=250
+        )
+        column.addWidget(self._report_text, stretch=1)
         self.apply_button = primary_button("Применить", width=130)
         self.apply_button.setEnabled(False)
         self.apply_button.setToolTip(
             "Кандидат не готов: демо-страница не строит модель."
         )
         column.addWidget(action_row(self.apply_button, stretch_before=False))
-        column.addWidget(
-            note(
-                "Применение недоступно: нет размеченного holdout и явного "
-                "разрешения на обучение."
-            )
+        self._apply_note = note(
+            "Применение недоступно: нет размеченного holdout и явного "
+            "разрешения на обучение."
         )
+        column.addWidget(self._apply_note)
         return page
 
     def _build_bias(self, data: dict) -> QWidget:
@@ -223,12 +283,17 @@ class TrainingPage(QWidget):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 4, 0, 0)
         column.setSpacing(8)
-        summary = body_text(str(data["bias_summary"]))
-        summary.setStyleSheet("font-size: 11pt; font-weight: 700;")
-        column.addWidget(summary)
-        text = readonly_text(str(data["bias_text"]), minimum_height=250)
-        column.addWidget(text, stretch=1)
-        column.addWidget(note(str(data["ips_note"])))
+        self._bias_summary = body_text(str(data["bias_summary"]))
+        self._bias_summary.setStyleSheet(
+            "font-size: 11pt; font-weight: 700;"
+        )
+        column.addWidget(self._bias_summary)
+        self._bias_text = readonly_text(
+            str(data["bias_text"]), minimum_height=250
+        )
+        column.addWidget(self._bias_text, stretch=1)
+        self._ips_status = note(str(data["ips_note"]))
+        column.addWidget(self._ips_status)
         return page
 
     def _build_reviews(self, data: dict) -> QWidget:
@@ -255,12 +320,16 @@ class TrainingPage(QWidget):
                 self.unreviewed_button,
             )
         )
-        column.addWidget(
-            note(
-                "Кнопки разбора меняют только демо-таблицу. В Tk вердикт "
-                "пишется в surprise-reviews.jsonl; здесь файл не трогается."
-            )
+        self._review_note = note(
+            "Кнопки разбора меняют только демо-таблицу. В Tk вердикт "
+            "пишется в surprise-reviews.jsonl; здесь файл не трогается."
         )
+        column.addWidget(self._review_note)
+        if self._runtime is not None:
+            self._review_note.setText(
+                "Разбор пишется в surprise-reviews.jsonl. Он меняет состав "
+                "датасета и снимает неподтверждённого кандидата."
+            )
 
         self.model_button.clicked.connect(
             lambda: self._resolve(RESOLUTION_MODEL_ERROR)
@@ -297,11 +366,15 @@ class TrainingPage(QWidget):
         return rows
 
     def _refresh_reviews(self, select: int | None = None) -> None:
+        rows = self._review_rows()
         self.review_table.set_spec(
             REVIEW_COLUMNS,
-            self._review_rows(),
+            rows,
             accent_columns={3, 6},
         )
+        if not rows:
+            self.review_hint.setText("Противоречий нет.")
+            return
         if select is not None and 0 <= select < len(self._surprises):
             self._selected_row = select
             index = self.review_table.model().index(select, 0)
@@ -332,10 +405,127 @@ class TrainingPage(QWidget):
         if not 0 <= row < len(self._surprises):
             self.notified.emit("Выберите противоречие в таблице")
             return
+        runtime = self._runtime
+        if runtime is not None:
+            runtime.resolve_review(self._surprises[row], resolution)
+            self._selected_row = row
+            self._refresh_reviews(select=row)
+            return
         self._resolutions[row] = resolution
         self._refresh_reviews(select=row)
         self.notified.emit(
             f"Разбор: {RESOLUTION_TITLES.get(resolution, resolution)} (демо)"
+        )
+
+    # ------------------------------------------------------------ live actions
+
+    def _apply_training(self, state: TrainingState) -> None:
+        dataset = state.dataset
+        self._report_text.setPlainText(state.report)
+        self._bias_summary.setText(state.bias_summary or "Отчёт о смещении")
+        self._bias_text.setPlainText(state.bias)
+        self._ips_status.setText(state.ips_status)
+        self._learning_summary.setText(state.learning_summary)
+        self._learning_detail.setText(state.learning_detail)
+        self.apply_button.setEnabled(state.learning_ready)
+        self.apply_button.setToolTip(
+            "Кандидат готов: опубликовать модель после подтверждения."
+            if state.learning_ready
+            else "Кандидат не готов: сначала проверьте дообучение."
+        )
+        self._apply_note.setText(
+            "Кандидат ждёт явного подтверждения; активная модель не изменена."
+            if state.learning_ready
+            else "Применение недоступно: нет кандидата, прошедшего проверку."
+        )
+        self._labels_tile.set_value(f"{dataset.labelled} / {self.THRESHOLD}")
+        self._holdout_tile.set_value(
+            "готов"
+            if state.pending is not None and state.pending.holdout is not None
+            else "нет"
+        )
+        self._candidate_tile.set_value(
+            "готов" if state.pending is not None else "нет"
+        )
+        self._ips_tile.set_value("вкл" if state.ips_weighting else "выкл")
+        self._mode_footer.setText(state.ips_status)
+        for check, value in (
+            (self.training_check, state.training_mode),
+            (self.ips_check, state.ips_weighting),
+        ):
+            check.blockSignals(True)
+            check.setChecked(value)
+            check.blockSignals(False)
+        self._surprises = tuple(state.surprises)
+        self._resolutions = list(state.resolutions)
+        if len(self._resolutions) < len(self._surprises):
+            self._resolutions.extend(
+                [RESOLUTION_UNREVIEWED]
+                * (len(self._surprises) - len(self._resolutions))
+            )
+        if not self._surprises:
+            self._selected_row = -1
+            self._refresh_reviews()
+            return
+        selected = (
+            self._selected_row
+            if 0 <= self._selected_row < len(self._surprises)
+            else 0
+        )
+        self._refresh_reviews(select=selected)
+
+    def _apply(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        lines = runtime.pending_lines()
+        if not lines:
+            self.notified.emit("Кандидата на публикацию нет")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Применить модель",
+            "\n".join(lines)
+            + "\n\nТекущая модель будет заменена. Продолжить?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        runtime.apply_model()
+
+    def _reset(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Сброс обучения",
+            "Удалить обученные веса и вернуться к эвристике?\n"
+            "Журнал наблюдений останется — веса можно будет построить заново.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        runtime.reset_model()
+
+    def _rollback(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Откат модели",
+            "Вернуть предыдущую опубликованную версию? Текущая версия "
+            "останется в истории, откат будет записан в журнал.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        runtime.rollback_model()
+
+    def _open_observations(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(runtime.paths.observations))
         )
 
 

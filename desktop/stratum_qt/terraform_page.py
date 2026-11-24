@@ -1,17 +1,14 @@
 """The Terraform page: a radius search over the game's own terraform flag.
 
-The form, totals and body table mirror the Tk tab.  The search itself is the
-labelled offline demo: the real ``collect_terraform_hits`` loop needs a Spansh
-page source, which this spike does not own yet.  Validation and row rendering
-go through the same domain objects, so the layout is not a mock-up of a
-different data shape.
+The form, totals and body table mirror the Tk tab.  ``collect_terraform_hits``
+walks Spansh pages through :class:`StratumRuntime`, so the result limit, the
+scan ceiling and the local arrival filter are the same ones the Tk worker uses.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCompleter,
     QGridLayout,
     QLabel,
     QLineEdit,
@@ -20,8 +17,6 @@ from PySide6.QtWidgets import (
 )
 
 from stratum_desktop.terraform import (
-    DEFAULT_LIMIT,
-    DEFAULT_RADIUS_LY,
     LANDABLE_ANY,
     LANDABLE_CHOICES,
     MAX_LIMIT,
@@ -29,14 +24,15 @@ from stratum_desktop.terraform import (
     SUBTYPES,
 )
 
-from .demo import SYSTEM_NAMES, terraform_query, terraform_result
 from .forms import action_row, body_text, field, ghost_button, note, pair, primary_button
 from .models import Column, DataTable
 from .page_shell import PageScroll
-from .widgets import Badge, GlassCard, StatTile, ThinProgress
+from .runtime import StratumRuntime, TerraformOutcome
+from .widgets import GlassCard, StatTile, ThinProgress
 
 _ANY_SUBTYPE = "Любой"
 _LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
+_LANDABLE_LABELS = {value: label for label, value in LANDABLE_CHOICES}
 
 BODY_COLUMNS: list[Column] = [
     Column("Система", 145),
@@ -75,19 +71,19 @@ def _body_detail(hit) -> str:
 
 
 class TerraformPage(QWidget):
-    """Radius search over terraformable bodies (offline demo data)."""
+    """Radius search over terraformable bodies on the live Spansh source."""
 
     notified = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        runtime: StratumRuntime,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._runtime = runtime
         self._result = None
         self._hits: list = []
-        self._pending = None
-        self._calc_value = 0
-        self._timer = QTimer(self)
-        self._timer.setInterval(24)
-        self._timer.timeout.connect(self._tick)
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -101,58 +97,63 @@ class TerraformPage(QWidget):
         shell.add_full(self._build_results())
         shell.seal()
 
-        self._run_demo(announce=False)
+        settings = runtime.settings
+        self.start_edit.setText(settings.terraform_start_system)
+        self.radius_edit.setText(f"{settings.terraform_radius_ly:g}")
+        self.limit_edit.setText(str(settings.terraform_limit))
+        subtype = settings.terraform_subtype
+        self.subtype_select.setCurrentIndex(
+            self.subtype_select.findText(subtype)
+            if subtype and self.subtype_select.findText(subtype) >= 0
+            else 0
+        )
+        landable_label = _LANDABLE_LABELS.get(settings.terraform_landable)
+        if landable_label:
+            self.landable_select.setCurrentText(landable_label)
+        if settings.terraform_max_arrival_ls > 0:
+            self.arrival_edit.setText(f"{settings.terraform_max_arrival_ls:g}")
+
+        runtime.terraform_ready.connect(self._on_ready)
+        runtime.terraform_failed.connect(self._on_failed)
+        runtime.terraform_cancelled.connect(self._on_cancelled)
+        runtime.terraform_progress.connect(self._on_progress)
+        runtime.busy_changed.connect(self._set_busy)
 
     # ----------------------------------------------------------------- build
 
     def _build_form(self) -> GlassCard:
         card = GlassCard()
-        card.add_header("Терраформируемые", badge=Badge("демо"))
+        card.add_header("Терраформируемые")
 
-        self.start_edit = QLineEdit("Sol")
+        self.start_edit = QLineEdit()
         self.start_edit.setPlaceholderText("Стартовая система")
-        completer = QCompleter(SYSTEM_NAMES, self)
-        completer.setCaseSensitivity(Qt.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchContains)
-        self.start_edit.setCompleter(completer)
-        self._completer = completer
-
-        self.radius_edit = QLineEdit(f"{DEFAULT_RADIUS_LY:g}")
+        self.radius_edit = QLineEdit()
         self.radius_edit.setAlignment(Qt.AlignRight)
-        self.limit_edit = QLineEdit(str(DEFAULT_LIMIT))
+        self.limit_edit = QLineEdit()
         self.limit_edit.setAlignment(Qt.AlignRight)
-
         self.subtype_select = _combo([_ANY_SUBTYPE, *SUBTYPES])
         self.landable_select = _combo([label for label, _ in LANDABLE_CHOICES])
-
-        self.arrival_edit = QLineEdit("")
+        self.arrival_edit = QLineEdit()
         self.arrival_edit.setPlaceholderText("без ограничения")
         self.arrival_edit.setAlignment(Qt.AlignRight)
 
-        card.body.addWidget(
-            field("Стартовая система", self.start_edit),
-        )
+        card.body.addWidget(field("Стартовая система", self.start_edit))
         card.body.addWidget(
             pair(
                 field("Радиус поиска", self.radius_edit, suffix="св. лет"),
                 field("Лимит результатов", self.limit_edit),
             )
         )
-        card.body.addWidget(
-            field("Подтип тела", self.subtype_select)
-        )
-        card.body.addWidget(
-            field("Посадка", self.landable_select)
-        )
+        card.body.addWidget(field("Подтип тела", self.subtype_select))
+        card.body.addWidget(field("Посадка", self.landable_select))
         card.body.addWidget(
             field("Дальность прибытия", self.arrival_edit, suffix="св. с")
         )
         card.body.addWidget(
             note(
-                "Офлайн-демонстрация: тела строятся из демо-набора, Spansh не "
-                "вызывается. По умолчанию — только статус Terraformable, "
-                "любая посадка и все подтипы; дальность прибытия — локальный "
-                "фильтр, сервер её не ограничивает."
+                "Spansh ищет по статусу Terraformable; подтип, посадка и "
+                "дальность прибытия проверяются локально на тех же строках. "
+                "Дальность прибытия — фильтр экрана, сервер её не ограничивает."
             )
         )
 
@@ -163,7 +164,7 @@ class TerraformPage(QWidget):
 
         self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("")
+        self.status = QLabel("Поиск не выполнялся")
         self.status.setObjectName("Buffer")
         self.status.setWordWrap(True)
         card.body.addWidget(self.status)
@@ -194,8 +195,9 @@ class TerraformPage(QWidget):
         card.body.addWidget(self.totals_note)
         card.body.addWidget(
             note(
-                "«Просмотрено» — сколько демо-тел прошло локальный фильтр. "
-                "Ограничение лимита и потолок просмотра показываются честно."
+                "«Просмотрено» — сколько строк пришло от Spansh, а не сколько "
+                "тел подошло. Лимит результата и потолок просмотра "
+                "показываются честно."
             )
         )
         return card
@@ -225,8 +227,6 @@ class TerraformPage(QWidget):
     # ---------------------------------------------------------------- actions
 
     def _search(self) -> None:
-        if self._timer.isActive():
-            return
         start = self.start_edit.text().strip()
         if not start:
             self.notified.emit("Укажите стартовую систему")
@@ -278,60 +278,21 @@ class TerraformPage(QWidget):
         landable = _LANDABLE_BY_LABEL.get(
             self.landable_select.currentText(), LANDABLE_ANY
         )
-        try:
-            query = terraform_query(
-                start,
-                radius_ly=radius,
-                limit=limit,
-                subtype=subtype,
-                landable=landable,
-                max_arrival_ls=arrival,
-            )
-        except ValueError as exc:
-            self.notified.emit(str(exc))
-            return
 
-        self._pending = terraform_result(query)
-        self._calc_value = 0
-        self._set_busy(True)
-        self.progress.set_progress(0, "Поиск терраформируемых тел… демо")
-        self._timer.start()
-
-    def _tick(self) -> None:
-        self._calc_value = min(100, self._calc_value + 10)
-        self.progress.set_progress(
-            self._calc_value, "Поиск терраформируемых тел… демо"
-        )
-        if self._calc_value < 100:
-            return
-        self._timer.stop()
-        pending = self._pending
-        self._pending = None
-        self._set_busy(False)
-        if pending is None:
-            return
-        self._apply(pending)
-        if pending.empty:
-            self.notified.emit("Ничего не найдено")
-        else:
-            self.notified.emit(f"Найдено тел: {len(pending.hits)}")
+        self.status.setText("Идёт поиск...")
+        self.progress.start("Соединение со Spansh…")
+        if not self._runtime.start_terraform(
+            start,
+            radius,
+            limit,
+            subtype=subtype,
+            landable=landable,
+            max_arrival_ls=arrival,
+        ):
+            self.progress.stop()
 
     def _cancel(self) -> None:
-        if not self._timer.isActive():
-            return
-        self._timer.stop()
-        self._pending = None
-        self._set_busy(False)
-        self.status.setText("Поиск отменён")
-        self.notified.emit("Поиск отменён")
-
-    def _run_demo(self, *, announce: bool) -> None:
-        """Populate the page once so the accepted composition is visible."""
-        query = terraform_query("Sol")
-        result = terraform_result(query)
-        self._apply(result)
-        if announce:
-            self.notified.emit(f"Найдено тел: {len(result.hits)}")
+        self._runtime.cancel()
 
     def _set_busy(self, busy: bool) -> None:
         for widget in (
@@ -353,6 +314,29 @@ class TerraformPage(QWidget):
     @property
     def result(self):
         return self._result
+
+    def _on_progress(self, fraction, text: str) -> None:
+        self.progress.start(text)
+        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
+        self.progress.set_progress(percent, text)
+        self.status.setText(text)
+
+    def _on_ready(self, outcome: TerraformOutcome) -> None:
+        self._apply(outcome.result)
+        if outcome.result.empty:
+            self.notified.emit("Ничего не найдено")
+        else:
+            self.notified.emit(f"Найдено тел: {len(outcome.result.hits)}")
+
+    def _on_failed(self, message: str) -> None:
+        self.status.setText(f"Ошибка: {message}")
+        self.progress.stop()
+        self.notified.emit(message)
+
+    def _on_cancelled(self) -> None:
+        self.status.setText("Поиск отменён")
+        self.progress.stop()
+        self.notified.emit("Поиск отменён")
 
     def _apply(self, result) -> None:
         self._result = result
@@ -397,11 +381,12 @@ class TerraformPage(QWidget):
                 "Выберите тело в таблице, чтобы увидеть его параметры."
             )
             self.status.setText(
-                f"Демо-поиск: {len(rows)} тел из {result.scanned} просмотренных"
+                f"Найдено тел: {len(rows)} из {result.scanned} просмотренных"
             )
         else:
             self.detail.setText("Подходящих тел нет.")
-            self.status.setText("Демо-поиск: ничего не найдено")
+            self.status.setText("Ничего не найдено")
+        self.progress.stop()
 
     def _select_row(self, index) -> None:
         row = index.row()

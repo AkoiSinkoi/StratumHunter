@@ -29,6 +29,7 @@ class TableModel(QAbstractTableModel):
         *,
         editable_columns: set[int] | None = None,
         accent_columns: set[int] | None = None,
+        warn_rows: set[int] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -36,6 +37,7 @@ class TableModel(QAbstractTableModel):
         self.rows = rows or []
         self.editable_columns = editable_columns or set()
         self.accent_columns = accent_columns or set()
+        self.warn_rows = warn_rows or set()
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.rows)
@@ -52,6 +54,8 @@ class TableModel(QAbstractTableModel):
             return int(self.columns[index.column()].align)
         if role == Qt.ForegroundRole and index.column() in self.accent_columns:
             return QColor(PALETTE.accent_fg)
+        if role == Qt.ForegroundRole and index.row() in self.warn_rows:
+            return QColor(PALETTE.status_off_fg)
         if role == Qt.FontRole and index.column() in self.accent_columns:
             font = QFont(DISPLAY, 9)
             font.setBold(True)

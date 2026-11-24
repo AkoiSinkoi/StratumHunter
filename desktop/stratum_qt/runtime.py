@@ -1,0 +1,2042 @@
+"""Shared live runtime for the PySide6 shell.
+
+The Qt window owns presentation; this module owns the application wiring that
+used to live in :mod:`stratum_desktop.app`: profile paths, persisted settings,
+the journal poll, the stores and the background jobs.  It imports no Tk code,
+so the same domain objects drive both shells while the port is in progress.
+
+Everything that touches the window is a signal.  Worker threads only produce
+values; the slots run on the window thread, where the stores are mutated.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+
+from stratum_desktop.active import labelled_system_ids
+from stratum_desktop.arrival import ArrivalSummary, build_arrival_summary
+from stratum_desktop.bias import build_propensity_report
+from stratum_desktop.colonization import (
+    Branch,
+    ColonizationCancelled,
+    ColonizationQuery,
+    ColonizationResult,
+    collect_colony_systems,
+)
+from stratum_desktop.feedback import (
+    FeedbackError,
+    FeedbackHistory,
+    FeedbackStore,
+)
+from stratum_desktop.galaxy import (
+    ApiGalaxy,
+    BodySearchPage,
+    Galaxy,
+    GalaxyError,
+    RouteWaypoint,
+    Station,
+    StationSearchPage,
+    SystemRef,
+    SystemSearchPage,
+    open_galaxy,
+)
+from stratum_desktop.journal import (
+    JournalReadResult,
+    JournalReader,
+    JournalSnapshot,
+    default_journal_directory,
+    probe_directory,
+)
+from stratum_desktop.labeling import (
+    BodyLabel,
+    LabelReport,
+    Surprise,
+    apply_labels,
+    label_history,
+)
+from stratum_desktop.learning import (
+    ObservationStore,
+    SeedEnvelopeSummary,
+    SystemObservation,
+    load_seed,
+    merge_observations,
+    seed_envelope_summary,
+    seed_training_rows,
+)
+from stratum_desktop.model import LogisticScorer, PriorScorer, Scorer, report
+from stratum_desktop.modes import RouteOptions
+from stratum_desktop.neutron import (
+    NeutronRoute,
+    NeutronRouteError,
+    profile_for_range,
+    route_from_payload,
+)
+from stratum_desktop.planner import (
+    BodyScore,
+    PlanCancelled,
+    PlanetPick,
+    PlannerError,
+    RoutePlan,
+    SystemCandidates,
+    collect_candidates,
+    plan_from_waypoints,
+    plan_route,
+    plan_system_tour,
+    top_planets,
+)
+from stratum_desktop.publication import (
+    DatasetReport,
+    PublicationOutcome,
+    build_feedback_dataset,
+    evaluate_publication,
+)
+from stratum_desktop.reviews import ReviewEntry, ReviewError, ReviewState, ReviewStore
+from stratum_desktop.rules import RulePack, RulePackError, load_rule_pack
+from stratum_desktop.settings import Settings, SettingsStore, default_data_directory
+from stratum_desktop.ships import SHIPS, ShipProfile, ShipStore, ship_profile
+from stratum_desktop.snapshots import snapshot_plans
+from stratum_desktop.state import AppPaths, ModelStore
+from stratum_desktop.stats import Confirmation, StatsStore, observation_key
+from stratum_desktop.terraform import (
+    TerraformCancelled,
+    TerraformQuery,
+    TerraformResult,
+    collect_terraform_hits,
+)
+
+#: The bubble guard from the Tk app: inside this radius a first footfall is
+#: almost never available, so the planner refuses rather than disappoints.
+MIN_TARGET_DISTANCE_FROM_SOL = 3000.0
+
+
+def bubble_warning(system: SystemRef) -> str:
+    """The refusal text for a start inside the bubble, else ``""``."""
+    if system.distance_from_sol > MIN_TARGET_DISTANCE_FROM_SOL:
+        return ""
+    return (
+        f"«{system.name}» в {system.distance_from_sol:.0f} св. лет от Солнца.\n\n"
+        f"Маршрут не построен: внутри {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет "
+        "почти все планеты уже кем-то посещены, и первый шаг там не "
+        "подтверждён.  Сомнительные системы отбрасываются сразу, даже "
+        "прибыльные: лучше короткий маршрут со стопроцентной ставкой, чем "
+        "облёт, где часть планет окажется уже посещённой.\n\n"
+        f"Перебазируйтесь за {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет от "
+        "Солнца и повторите расчёт."
+    )
+
+
+@dataclass
+class ShipChoice:
+    """A hull offered by the ship card, with the range the journal gave it."""
+
+    key: str
+    profile: ShipProfile
+    jump_range: float
+    fuel: float | None = None
+    fuel_capacity: float | None = None
+    source: str = ""
+
+
+@dataclass
+class RouteOutcome:
+    """Everything the route page needs after a successful calculation."""
+
+    plan: RoutePlan
+    results: list[SystemCandidates]
+    picks: list[PlanetPick]
+    note: str = ""
+
+
+@dataclass
+class NeutronOutcome:
+    """The plotted neutron route for the neutron page."""
+
+    route: NeutronRoute
+
+
+@dataclass
+class TerraformOutcome:
+    """A completed terraform search."""
+
+    result: TerraformResult
+
+
+@dataclass
+class ColonizationOutcome:
+    """A completed colonisation search, with the branch and anchor stations."""
+
+    result: ColonizationResult
+    branch: Branch
+    stations: tuple[Station, ...] = ()
+    station_total: int | None = None
+    station_note: str = ""
+
+
+@dataclass
+class JournalUpdate:
+    """The window-thread view of one journal poll."""
+
+    result: JournalReadResult
+    confirmations: dict[int, tuple[int, tuple[str, ...]]]
+    status: str
+    ship: ShipChoice | None = None
+    jump_range: float | None = None
+
+
+@dataclass
+class TrainingState:
+    """The training/report snapshot shared by the training and stats pages."""
+
+    report: str
+    dataset: DatasetReport
+    bias: str
+    label_report: LabelReport
+    bias_summary: str = ""
+    ips_status: str = ""
+    pending: PublicationOutcome | None = None
+    pending_dataset: DatasetReport | None = None
+    pending_lines: tuple[str, ...] = ()
+    learning_summary: str = ""
+    learning_detail: str = ""
+    learning_ready: bool = False
+    scorer_kind: str = "prior"
+    training_mode: bool = False
+    ips_weighting: bool = False
+    surprises: tuple[Surprise, ...] = ()
+    resolutions: tuple[str, ...] = ()
+
+
+class _TaskSignals(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+
+class _Task(QRunnable):
+    """Run ``fn`` on the pool and deliver its value to the window thread."""
+
+    def __init__(
+        self,
+        fn: Callable[[], Any],
+        *,
+        cancelled_types: tuple[type[BaseException], ...] = (PlanCancelled,),
+    ) -> None:
+        super().__init__()
+        self._fn = fn
+        self._cancelled_types = cancelled_types
+        self.signals = _TaskSignals()
+        self.setAutoDelete(True)
+
+    def run(self) -> None:  # noqa: D401 - QRunnable override
+        try:
+            value = self._fn()
+        except self._cancelled_types:
+            self.signals.cancelled.emit()
+        except Exception as exc:  # noqa: BLE001 - reported to the window
+            self.signals.failed.emit(str(exc) or type(exc).__name__)
+        else:
+            self.signals.finished.emit(value)
+
+
+class StratumRuntime(QObject):
+    """Live data and jobs shared by every Qt page."""
+
+    journal_ready = Signal(object)          # JournalUpdate
+    journal_status = Signal(str)
+    stream_state = Signal(bool, bool)       # online, reading
+    ship_state = Signal(object)             # ShipChoice
+    confirmations_ready = Signal(object)    # dict[int, (count, names)]
+    arrival_ready = Signal(object)          # ArrivalSummary | None
+    route_ready = Signal(object)            # RouteOutcome
+    route_failed = Signal(str)
+    route_cancelled = Signal()
+    route_progress = Signal(object, str)    # float | None, text
+    neutron_ready = Signal(object)          # NeutronOutcome
+    neutron_failed = Signal(str)
+    neutron_cancelled = Signal()
+    neutron_progress = Signal(object, str)  # float | None, text
+    terraform_ready = Signal(object)        # TerraformOutcome
+    terraform_failed = Signal(str)
+    terraform_cancelled = Signal()
+    terraform_progress = Signal(object, str)
+    colonization_ready = Signal(object)     # ColonizationOutcome
+    colonization_failed = Signal(str)
+    colonization_cancelled = Signal()
+    colonization_progress = Signal(object, str)
+    busy_changed = Signal(bool)
+    notified = Signal(str)
+    stats_ready = Signal(object)
+    training_ready = Signal(object)         # TrainingState
+    results_rescored = Signal(object)       # RouteOutcome after a refit
+    question_requested = Signal(str)
+    settings_changed = Signal(object)
+
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        settings_store: SettingsStore | None = None,
+        journal_reader: JournalReader | None = None,
+        journal_interval_ms: int = 1750,
+    ) -> None:
+        super().__init__(parent)
+        self.paths = AppPaths(default_data_directory()).ensure()
+        self.settings_store = settings_store or SettingsStore(self.paths.directory)
+        self.settings: Settings = self.settings_store.load()
+        self.warnings: list[str] = list(self.settings_store.warnings)
+        self.rule_pack: RulePack | None = None
+        self.rule_pack_error = ""
+        try:
+            self.rule_pack = load_rule_pack()
+        except RulePackError as exc:
+            self.rule_pack_error = str(exc)
+            self.warnings.append(f"Набор правил не загружен: {exc}")
+
+        self.observations = ObservationStore(self.paths.observations)
+        self.model_store = ModelStore(self.paths.model)
+        self.scorer: Scorer = self.model_store.load()
+        self.warnings.extend(self.model_store.warnings)
+        self.stats_store = StatsStore(self.paths.stats)
+        self.stats_store.load()
+        self.warnings.extend(self.stats_store.warnings)
+        self.ship_store = ShipStore(self.paths.ships)
+        self.ship_store.load()
+        self.warnings.extend(self.ship_store.warnings)
+        self.seed = load_seed()
+        self.seed_summary: SeedEnvelopeSummary = seed_envelope_summary(self.seed)
+
+        self.feedback_store: FeedbackStore | None = None
+        self.feedback_error = ""
+        try:
+            self.feedback_store = FeedbackStore(self.paths.feedback)
+        except FeedbackError as exc:
+            self.warnings.append(f"feedback.jsonl отключён: {exc}")
+        self.review_store: ReviewStore | None = None
+        self.reviews = ReviewState()
+        try:
+            self.review_store = ReviewStore(self.paths.reviews)
+            self.reviews = self.review_store.load()
+            self.warnings.extend(
+                f"surprise-reviews.jsonl: {warning}"
+                for warning in self.reviews.warnings
+            )
+        except ReviewError as exc:
+            self.warnings.append(f"surprise-reviews.jsonl отключён: {exc}")
+
+        self.feedback_history = FeedbackHistory()
+        self.label_report = LabelReport()
+        self._load_feedback()
+
+        self.journal_reader = journal_reader or JournalReader()
+        self.journal_snapshot: JournalSnapshot | None = None
+        self.journal_error = ""
+        self.arrival_summary: ArrivalSummary | None = None
+        self._arrival_dismissed = ""
+        self._journal_reading = False
+        self._journal_force_pending = False
+        self.manual_ship: str | None = None
+        self.results: list[SystemCandidates] = []
+        self.plan: RoutePlan | None = None
+        self.picks: list[PlanetPick] = []
+        self.neutron_route: NeutronRoute | None = None
+        self.terraform_result: TerraformResult | None = None
+        self.colonization_result: ColonizationResult | None = None
+        self.colonization_branch: Branch | None = None
+        self.colonization_stations: tuple[Station, ...] = ()
+        self.colonization_station_total: int | None = None
+        self.colonization_station_note = ""
+        self.confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
+        self._pending_publication: PublicationOutcome | None = None
+        self._pending_dataset: DatasetReport | None = None
+        self._last_fit_reason = ""
+
+        self._busy = False
+        self._cancel = threading.Event()
+        self._question_event: threading.Event | None = None
+        self._question_answer = False
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(4)
+        #: Keep the runnable alive until its queued result has been delivered;
+        #: QThreadPool deletes it on return and a deleted signal object would
+        #: drop the value silently.
+        self._tasks: set[_Task] = set()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(max(250, journal_interval_ms))
+        self._timer.timeout.connect(self.refresh_journal)
+
+    # ------------------------------------------------------------ lifecycle
+
+    def start(self) -> None:
+        self.refresh_journal(force=True)
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self.cancel()
+        self._answer_question(False)
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def _launch(self, task: _Task) -> None:
+        self._tasks.add(task)
+        task.signals.finished.connect(
+            lambda _value, item=task: self._tasks.discard(item)
+        )
+        task.signals.failed.connect(
+            lambda _message, item=task: self._tasks.discard(item)
+        )
+        task.signals.cancelled.connect(
+            lambda item=task: self._tasks.discard(item)
+        )
+        self._pool.start(task)
+
+    def _set_busy(self, busy: bool) -> None:
+        if self._busy == busy:
+            return
+        self._busy = busy
+        self.busy_changed.emit(busy)
+
+    def cancel(self) -> None:
+        if self._busy:
+            self._cancel.set()
+            self.notified.emit("Останавливаюсь...")
+
+    # -------------------------------------------------------------- settings
+
+    def reload_settings(self) -> Settings:
+        self.settings = self.settings_store.load()
+        self.settings_changed.emit(self.settings)
+        return self.settings
+
+    def save_settings(self, settings: Settings) -> bool:
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            self.notified.emit(f"Настройки не сохранены: {exc}")
+            return False
+        self.settings = settings
+        self.settings_changed.emit(settings)
+        self.refresh_journal(force=True)
+        return True
+
+    # --------------------------------------------------------------- journal
+
+    def journal_directory(self) -> Path | None:
+        typed = self.settings.journal_directory.strip()
+        if typed:
+            directory = Path(typed).expanduser()
+            if directory.is_dir():
+                return directory
+        default = default_journal_directory()
+        return default if default is not None else None
+
+    def refresh_journal(self, *, force: bool = False) -> None:
+        if self._journal_reading:
+            if force:
+                self._journal_force_pending = True
+            return
+        self._journal_reading = True
+        self.stream_state.emit(self.journal_snapshot is not None, True)
+        directory = self.journal_directory()
+
+        def read() -> JournalReadResult:
+            try:
+                return self.journal_reader.read(directory, force=force)
+            except Exception as exc:  # noqa: BLE001 - a poll must never crash
+                return JournalReadResult(
+                    snapshot=self.journal_reader.snapshot,
+                    error=f"Журнал не прочитан: {type(exc).__name__}: {exc}",
+                )
+
+        task = _Task(read)
+        task.signals.finished.connect(
+            lambda result: self._apply_journal_result(result, force=force)
+        )
+        task.signals.failed.connect(self._journal_task_failed)
+        self._launch(task)
+
+    def _journal_task_failed(self, message: str) -> None:
+        self._journal_reading = False
+        self.stream_state.emit(self.journal_snapshot is not None, False)
+        self.journal_status.emit(f"Журнал не прочитан: {message}")
+
+    def _apply_journal_result(
+        self, result: JournalReadResult, *, force: bool
+    ) -> None:
+        self._journal_reading = False
+        snapshot = result.snapshot
+        previous_range = self.journal_jump_range()
+        changed = snapshot != self.journal_snapshot
+        self.journal_error = result.error
+        self.journal_snapshot = snapshot
+        update = JournalUpdate(
+            result=result,
+            confirmations={},
+            status="",
+            jump_range=None,
+        )
+
+        if snapshot is None:
+            update.status = (
+                result.error or "Журнал: не найден — отметки вводятся вручную"
+            )
+            self.journal_error = update.status
+        else:
+            jump_range = self.journal_jump_range()
+            if jump_range is not None and (
+                force
+                or previous_range is None
+                or abs(jump_range - previous_range) > 1e-9
+            ):
+                update.jump_range = jump_range
+            if result.error:
+                update.status = result.error
+                self.journal_error = result.error
+            else:
+                self._remember_journal_ship(snapshot.ship)
+                if changed or result.changed or result.reloaded or force:
+                    update.confirmations = self._apply_journal(snapshot)
+                    if update.confirmations:
+                        self.confirmations = dict(update.confirmations)
+                if result.changed or result.reloaded or force:
+                    self._ingest_feedback(snapshot)
+                update.status = self._journal_status(snapshot)
+
+        update.ship = self.current_ship()
+        self.refresh_arrival()
+        self.journal_ready.emit(update)
+        self.journal_status.emit(update.status)
+        self.stream_state.emit(
+            snapshot is not None and not result.error, False
+        )
+        self.ship_state.emit(update.ship)
+        self.confirmations_ready.emit(update.confirmations)
+
+        if self._journal_force_pending:
+            self._journal_force_pending = False
+            self.refresh_journal(force=True)
+
+    def _journal_status(self, snapshot: JournalSnapshot) -> str:
+        parts = [f"Журнал: {snapshot.system or 'система не определена'}"]
+        targets = snapshot.organic_targets
+        if not targets:
+            parts.append("подтверждённых находок нет")
+            return " · ".join(parts)
+        systems = {
+            scan.system_name or str(scan.system_id64) for scan in targets
+        }
+        parts.append(
+            f"Stratum Tectonicas: {len(targets)} в {len(systems)} сист."
+        )
+        return " · ".join(parts)
+
+    def _apply_journal(
+        self, snapshot: JournalSnapshot
+    ) -> dict[int, tuple[int, tuple[str, ...]]]:
+        """Count confirmations and turn them into training observations."""
+        bodies: dict[int, set[str]] = {}
+        names: dict[int, dict[str, str]] = {}
+        new_confirmations = 0
+        for scan in snapshot.organic_targets:
+            confirmation = Confirmation(
+                key=scan.key,
+                system_id64=scan.system_id64,
+                system_name=scan.system_name,
+                observed_at=scan.timestamp,
+            )
+            if self.stats_store.confirm(confirmation):
+                new_confirmations += 1
+            key = confirmation.system_key
+            marker = (
+                scan.body_name.casefold()
+                if scan.body_name
+                else f"#{scan.body_id}"
+            )
+            bodies.setdefault(key, set()).add(marker)
+            if scan.body_name:
+                names.setdefault(key, {})[
+                    scan.body_name.casefold()
+                ] = scan.body_name
+
+        route_confirmations = {
+            key: (len(markers), tuple(names.get(key, {}).values()))
+            for key, markers in bodies.items()
+        }
+        if new_confirmations:
+            try:
+                self.stats_store.save()
+            except OSError as exc:
+                self.notified.emit(f"Статистика не сохранена: {exc}")
+            self.refresh_stats()
+        self._record_journal_observations(snapshot)
+        return route_confirmations
+
+    def _record_journal_observations(self, snapshot: JournalSnapshot) -> None:
+        groups: dict[str, dict[str, Any]] = {}
+        for scan in snapshot.organic_targets:
+            key = (
+                str(scan.system_id64)
+                if scan.system_id64
+                else scan.system_name.strip().casefold()
+            )
+            if not key:
+                continue
+            group = groups.setdefault(
+                key,
+                {
+                    "system_id64": scan.system_id64,
+                    "system_name": scan.system_name,
+                    "markers": set(),
+                    "names": {},
+                    "observed_at": "",
+                },
+            )
+            marker = (
+                scan.body_name.casefold()
+                if scan.body_name
+                else f"#{scan.body_id}"
+            )
+            group["markers"].add(marker)
+            if scan.body_name:
+                group["names"][scan.body_name.casefold()] = scan.body_name
+            if scan.timestamp > group["observed_at"]:
+                group["observed_at"] = scan.timestamp
+        if not groups:
+            return
+        try:
+            observations = self.observations.load()
+        except OSError as exc:
+            self.journal_status.emit(
+                f"Журнал: находки не прочитаны из обучения ({exc})"
+            )
+            return
+        from stratum_desktop.learning import SystemObservation
+
+        existing = {observation_key(item): item for item in observations}
+        added: list[SystemObservation] = []
+        for group in groups.values():
+            matched = self._matching_result(
+                group["system_id64"], group["system_name"]
+            )
+            confirmed = tuple(group["names"].values())
+            observation = SystemObservation(
+                system_id64=(
+                    group["system_id64"]
+                    or (matched.system.id64 if matched else 0)
+                ),
+                system_name=(
+                    group["system_name"]
+                    or (matched.system.name if matched else "")
+                ),
+                found=len(group["markers"]),
+                bodies=(
+                    [scored.body for scored in matched.bodies]
+                    if matched
+                    else []
+                ),
+                probabilities=(
+                    [scored.probability for scored in matched.bodies]
+                    if matched
+                    else []
+                ),
+                observed_at=group["observed_at"],
+                scorer_kind="journal",
+                confirmed_bodies=list(confirmed),
+            )
+            current = existing.get(observation_key(observation))
+            if current is not None:
+                current_names = {
+                    name.casefold() for name in current.confirmed_bodies
+                }
+                new_names = {name.casefold() for name in confirmed}
+                if (
+                    new_names <= current_names
+                    and current.found >= observation.found
+                ):
+                    continue
+            added.append(observation)
+        if not added:
+            return
+        try:
+            self.observations.replace(
+                merge_observations(observations, added)
+            )
+            self.refresh_stats()
+        except OSError as exc:
+            self.journal_status.emit(f"Наблюдения не сохранены: {exc}")
+
+    def _matching_result(
+        self, system_id64: int, system_name: str
+    ) -> SystemCandidates | None:
+        folded = system_name.strip().casefold()
+        for system in self.results:
+            if system_id64 and system.system.id64 == system_id64:
+                return system
+            if (
+                not system_id64
+                and folded
+                and system.system.name.strip().casefold() == folded
+            ):
+                return system
+        return None
+
+    def _ingest_feedback(self, snapshot: JournalSnapshot) -> None:
+        if self.feedback_store is None or not snapshot.journal_file:
+            return
+        try:
+            history = self.feedback_store.ingest(snapshot.journal_file)
+            labelled = apply_labels(history, label_history(history))
+            self.feedback_store.save(labelled)
+            self.feedback_history = labelled
+            self.label_report = label_history(labelled)
+            self.feedback_error = ""
+            self.refresh_training()
+        except (OSError, FeedbackError) as exc:
+            self.feedback_error = str(exc)
+
+    # -------------------------------------------------------------- arrivals
+
+    def label_for_pick(self, pick: PlanetPick) -> BodyLabel | None:
+        """The stored journal label for a route planet, or ``None``."""
+        report = self.label_report
+        if report is None:
+            return None
+        return report.for_body(
+            pick.system.id64,
+            pick.body.name,
+            system_name=pick.system.name,
+        )
+
+    def arrival_key(self, summary: ArrivalSummary) -> str:
+        """The visit identity the arrival dismissal is remembered under."""
+        return f"{summary.system_id64}:{summary.visit_id or summary.system_name}"
+
+    def refresh_arrival(self) -> None:
+        """Rebuild the L-4 arrival card from the latest journal poll."""
+        snapshot = self.journal_snapshot
+        if snapshot is None:
+            self._publish_arrival(None)
+            return
+        summary = build_arrival_summary(
+            snapshot,
+            self.feedback_history,
+            self.label_report or LabelReport(),
+        )
+        if summary is None or self.arrival_key(summary) == self._arrival_dismissed:
+            self._publish_arrival(None)
+            return
+        self._publish_arrival(summary)
+
+    def dismiss_arrival(self, summary: ArrivalSummary | None) -> None:
+        """Hide the current arrival card until the next visit."""
+        if summary is None:
+            return
+        self._arrival_dismissed = self.arrival_key(summary)
+        self._publish_arrival(None)
+
+    def _publish_arrival(self, summary: ArrivalSummary | None) -> None:
+        self.arrival_summary = summary
+        self.arrival_ready.emit(summary)
+
+    # ----------------------------------------------------------------- ships
+
+    def journal_jump_range(self) -> float | None:
+        snapshot = self.journal_snapshot
+        if snapshot is None or snapshot.max_jump_range is None:
+            return None
+        value = snapshot.max_jump_range
+        return value if value > 0 else None
+
+    def _remember_journal_ship(self, identifier: str) -> None:
+        if not identifier:
+            return
+        result = self.ship_store.remember(identifier)
+        if result is None:
+            return
+        _profile, _created = result
+
+    def ship_choices(self) -> list[ShipChoice]:
+        snapshot = self.journal_snapshot
+        jump_range = self.journal_jump_range()
+        if jump_range is None:
+            jump_range = self.settings.jump_range
+        fuel = snapshot.fuel if snapshot is not None else None
+        capacity = snapshot.fuel_capacity if snapshot is not None else None
+        choices: list[ShipChoice] = []
+        seen: set[str] = set()
+        for profile in SHIPS:
+            if profile.key in seen:
+                continue
+            seen.add(profile.key)
+            choices.append(
+                ShipChoice(
+                    key=profile.key,
+                    profile=profile,
+                    jump_range=jump_range,
+                    fuel=fuel,
+                    fuel_capacity=capacity,
+                )
+            )
+        return choices
+
+    def current_ship(self) -> ShipChoice:
+        snapshot = self.journal_snapshot
+        pieces = self.ship_choices()
+        wanted = self.manual_ship
+        if wanted is None and snapshot is not None and snapshot.ship:
+            wanted = ship_profile(snapshot.ship).key
+        if wanted:
+            for choice in pieces:
+                if choice.key == wanted:
+                    choice.source = (
+                        "Корабль выбран вручную"
+                        if self.manual_ship
+                        else "Из журнала Elite Dangerous"
+                    )
+                    return choice
+        default = pieces[0] if pieces else ShipChoice(
+            key="default",
+            profile=ship_profile(None),
+            jump_range=self.settings.jump_range,
+        )
+        return default
+
+    def pick_ship(self, key: str) -> None:
+        self.manual_ship = key or None
+        self.ship_state.emit(self.current_ship())
+
+    # ---------------------------------------------------------------- stats
+
+    def refresh_stats(self) -> None:
+        try:
+            observations = self.observations.load()
+            snapshot = self.stats_store.snapshot(observations)
+        except (OSError, ValueError) as exc:
+            self.notified.emit(f"Статистика не прочитана: {exc}")
+            return
+        self.stats_ready.emit(snapshot)
+
+    def save_stats(self) -> None:
+        try:
+            self.stats_store.save()
+        except OSError as exc:
+            self.notified.emit(f"Статистика не сохранена: {exc}")
+            return
+        self.refresh_stats()
+
+    # ------------------------------------------------------------- learning
+
+    def _load_feedback(self) -> None:
+        if self.feedback_store is None:
+            return
+        try:
+            history = self.feedback_store.load()
+        except (OSError, FeedbackError, ValueError) as exc:
+            self.feedback_error = str(exc)
+            return
+        self.feedback_history = history
+        if history.warnings:
+            self.feedback_error = "; ".join(history.warnings)
+        self.label_report = label_history(history)
+
+    def learning_dataset(
+        self,
+    ) -> tuple[list[Any], DatasetReport, LabelReport]:
+        """Rows from frozen plan features plus the seed positives.
+
+        Reloads feedback.jsonl so a journal ingest or a prior report is visible
+        immediately, and refreshes the label report the body card also uses.
+        """
+        seed_rows = seed_training_rows(self.seed)
+        history = FeedbackHistory()
+        if self.feedback_store is not None:
+            try:
+                history = self.feedback_store.load()
+                self.feedback_error = (
+                    "; ".join(history.warnings) if history.warnings else ""
+                )
+            except (OSError, FeedbackError, ValueError) as exc:
+                self.feedback_error = str(exc)
+        self.feedback_history = history
+        labels = label_history(history)
+        self.label_report = labels
+        try:
+            dataset = build_feedback_dataset(
+                history,
+                reviews=self.reviews,
+                weighting=self.settings.ips_weighting,
+            ).with_seed(seed_rows)
+        except (OSError, FeedbackError, ValueError) as exc:
+            self.feedback_error = str(exc)
+            dataset = DatasetReport().with_seed(seed_rows)
+        return list(dataset.rows), dataset, labels
+
+    def _publication_lines(
+        self, outcome: PublicationOutcome, dataset: DatasetReport
+    ) -> list[str]:
+        """The same short candidate summary for the dialog and the page."""
+        scorer = outcome.scorer
+        lines = list(dataset.composition_lines())
+        if outcome.readiness is not None:
+            lines.extend(outcome.readiness.lines())
+        if scorer is not None:
+            metrics = scorer.metrics
+            if metrics.auc is not None:
+                lines.append(
+                    f"AUC на обучении {metrics.auc:.3f}; "
+                    f"строк {metrics.n_positives} positive / "
+                    f"{metrics.n_negatives} negative."
+                )
+            if outcome.holdout is not None:
+                holdout = outcome.holdout
+                previous = outcome.previous
+                lines.append(
+                    "Time holdout: "
+                    f"Brier {previous.brier if previous else 'n/a'} -> "
+                    f"{holdout.brier}; "
+                    f"AUC {previous.auc if previous else 'n/a'} -> "
+                    f"{holdout.auc}; "
+                    f"ECE {previous.ece if previous else 'n/a'} -> "
+                    f"{holdout.ece}"
+                )
+        lines.append(f"Причина: {outcome.reason}")
+        return lines
+
+    def pending_lines(self) -> tuple[str, ...]:
+        """The waiting candidate's summary, for an explicit confirmation."""
+        outcome = self._pending_publication
+        dataset = self._pending_dataset
+        if outcome is None or dataset is None:
+            return ()
+        return tuple(self._publication_lines(outcome, dataset))
+
+    def refresh_training(self) -> None:
+        _rows, dataset, labels = self.learning_dataset()
+        extra = list(dataset.composition_lines())
+        extra.extend(
+            [
+                f"Файл меток: {self.paths.feedback}",
+                f"Активная модель: {self.paths.model}",
+                f"Версии модели: {self.paths.models}",
+                f"Журнал откатов: {self.paths.model_rollbacks}",
+            ]
+        )
+        if isinstance(self.scorer, LogisticScorer):
+            extra.append(
+                f"Активная версия: v{self.scorer.version}; "
+                f"датасет {self.scorer.dataset_hash[:12] or 'n/a'}; "
+                f"признаки v{self.scorer.features_version}."
+            )
+            if self.scorer.reason:
+                extra.append(f"Причина публикации: {self.scorer.reason}")
+            if self.scorer.holdout is not None:
+                holdout = self.scorer.holdout
+                extra.append(
+                    "Holdout: "
+                    f"Brier {holdout.brier}; AUC {holdout.auc}; "
+                    f"ECE {holdout.ece}; "
+                    f"строк {holdout.n_positives + holdout.n_negatives}, "
+                    f"систем {holdout.groups}."
+                )
+        history = self.model_store.history()
+        if history:
+            extra.append(
+                f"Опубликованных версий: {len(history)}; "
+                f"последняя v{history[-1].version}."
+            )
+        if self.feedback_error:
+            extra.append(f"Журнал меток: {self.feedback_error}")
+        if self._last_fit_reason:
+            extra.append(f"Последняя попытка: {self._last_fit_reason}")
+        if self.observations.warnings:
+            extra.append(
+                "Замечания к наблюдениям: "
+                + "; ".join(self.observations.warnings)
+            )
+        if self.warnings:
+            extra.append(
+                "Замечания к файлам профиля: " + "; ".join(self.warnings)
+            )
+        extra.extend(
+            [
+                "",
+                "Правила разметки:",
+                "  positive только после ScanOrganic Analyse по Stratum;",
+                "  negative только после полного DSS, где список genus известен "
+                "и в нём нет Stratum;",
+                "  пропущенные тела остаются unknown/censored и не идут в "
+                "обучение.",
+            ]
+        )
+
+        try:
+            bias = build_propensity_report(self.feedback_history)
+        except (OSError, ValueError) as exc:
+            bias_text = f"Отчёт о смещении не построен: {exc}"
+            bias_summary = "Смещение выборки недоступно"
+            ips_status = "IPS недоступен: отчёт о смещении не построен."
+        else:
+            if not bias.weights_ready:
+                ips_status = f"IPS не применяется: {bias.weighting_blocker}."
+            elif self.settings.ips_weighting:
+                ips_status = (
+                    "IPS-веса включены в обучение; holdout не взвешен."
+                )
+            else:
+                ips_status = "Выборка готова, IPS-веса выключены."
+            bias_text = bias.text()
+            bias_summary = (
+                f"Смещение выборки: размечено {bias.labelled} из "
+                f"{bias.offered} предложенных тел; {ips_status}"
+            )
+
+        pending = self._pending_publication
+        pending_dataset = self._pending_dataset
+        pending_lines: tuple[str, ...] = ()
+        if pending is not None and pending_dataset is not None:
+            summary = (
+                "Кандидат готов. Проверьте метрики и нажмите «Применить»."
+            )
+            pending_lines = tuple(
+                self._publication_lines(pending, pending_dataset)
+            )
+            detail = " · ".join(pending_lines)
+            ready = True
+        elif self._last_fit_reason:
+            summary = (
+                "Кандидат не прошёл проверку; активная модель не изменена."
+            )
+            detail = self._last_fit_reason
+            ready = False
+        else:
+            summary = "Кандидата на публикацию нет."
+            detail = (
+                "Нажмите «Проверить дообучение» на странице маршрута. "
+                "Кандидат появится здесь и будет ждать «Применить»."
+            )
+            ready = False
+
+        resolutions = tuple(
+            self.reviews.resolution_for(
+                surprise.kind, surprise.system_id64, surprise.body_name
+            )
+            for surprise in labels.surprises
+        )
+        state = TrainingState(
+            report=report(self.scorer, extra="\n".join(extra)),
+            dataset=dataset,
+            bias=bias_text,
+            label_report=labels,
+            bias_summary=bias_summary,
+            ips_status=ips_status,
+            pending=pending,
+            pending_dataset=pending_dataset,
+            pending_lines=pending_lines,
+            learning_summary=summary,
+            learning_detail=detail,
+            learning_ready=ready,
+            scorer_kind=(
+                "learned"
+                if isinstance(self.scorer, LogisticScorer)
+                else "prior"
+            ),
+            training_mode=self.settings.training_mode,
+            ips_weighting=self.settings.ips_weighting,
+            surprises=labels.surprises,
+            resolutions=resolutions,
+        )
+        self.training_ready.emit(state)
+
+    def learn(self, entries: list[tuple[SystemCandidates, int]]) -> bool:
+        """Record the manual/journal counts and build a publication candidate.
+
+        Manual counts are statistics, not labels: L-3 trains on journal
+        evidence, so an empty table must not block a journal-only update.
+        Nothing is published here; the candidate waits for ``apply_model``.
+        """
+        if self._busy:
+            self.notified.emit("Дождитесь окончания текущей операции")
+            return False
+        if not self.results:
+            self.notified.emit("Сначала постройте маршрут")
+            return False
+        kind = "learned" if isinstance(self.scorer, LogisticScorer) else "prior"
+        reported: list[SystemObservation] = []
+        for system, count in entries:
+            confirmed = self.confirmations.get(
+                system.system.id64, (0, ())
+            )[1]
+            reported.append(
+                SystemObservation(
+                    system_id64=system.system.id64,
+                    system_name=system.system.name,
+                    found=count,
+                    bodies=[scored.body for scored in system.bodies],
+                    probabilities=[
+                        scored.probability for scored in system.bodies
+                    ],
+                    scorer_kind=kind,
+                    confirmed_bodies=list(confirmed),
+                )
+            )
+
+        try:
+            existing = self.observations.load()
+        except OSError as exc:
+            self.notified.emit(f"Наблюдения не прочитаны: {exc}")
+            return False
+        merged = merge_observations(existing, reported)
+        try:
+            self.observations.replace(merged)
+        except OSError as exc:
+            self.notified.emit(f"Не удалось записать наблюдения: {exc}")
+            return False
+        try:
+            self.stats_store.record_report(reported)
+            self.stats_store.save()
+        except OSError as exc:
+            self.warnings.append(f"Статистика не сохранена: {exc}")
+
+        rows, dataset, _labels = self.learning_dataset()
+        outcome = evaluate_publication(
+            rows,
+            self.scorer,
+            sample_weights=dataset.row_weights or None,
+        )
+        if outcome.ok and outcome.scorer is not None:
+            self._pending_publication = outcome
+            self._pending_dataset = dataset
+            self._last_fit_reason = ""
+            self.refresh_training()
+            self.refresh_stats()
+            self.notified.emit(
+                "Кандидат готов. Активная модель не изменена — проверьте "
+                "метрики и нажмите «Применить» на странице обучения."
+            )
+            return True
+
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = outcome.reason
+        self.refresh_training()
+        self.refresh_stats()
+        self.notified.emit(
+            "Модель не обучена: " + outcome.reason + " Текущая модель не изменена."
+        )
+        return False
+
+    def apply_model(self) -> bool:
+        """Publish the waiting candidate after an explicit confirmation."""
+        outcome = self._pending_publication
+        dataset = self._pending_dataset
+        if outcome is None or outcome.scorer is None or dataset is None:
+            self.notified.emit(
+                "Сначала проверьте дообучение: кандидата на публикацию нет."
+            )
+            return False
+        if self._busy:
+            self.notified.emit("Дождитесь окончания текущей операции")
+            return False
+        try:
+            saved = self.model_store.publish(
+                outcome.scorer,
+                dataset_hash=outcome.dataset_hash,
+                reason=outcome.reason,
+            )
+        except (OSError, ValueError) as exc:
+            self._last_fit_reason = f"публикация не записана: {exc}"
+            self.refresh_training()
+            self.notified.emit(f"Модель не опубликована: {exc}")
+            return False
+        self.scorer = saved
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = ""
+        self.rescore_results()
+        self.refresh_training()
+        self.refresh_stats()
+        self.notified.emit(f"Модель опубликована: v{saved.version}.")
+        return True
+
+    def rollback_model(self) -> bool:
+        if self._busy:
+            self.notified.emit("Дождитесь окончания текущей операции")
+            return False
+        if not isinstance(self.scorer, LogisticScorer):
+            self.notified.emit("Нет активной обученной модели для отката.")
+            return False
+        outcome = self.model_store.rollback(
+            reason="кнопка отката в окне обучения"
+        )
+        if not outcome.ok or outcome.scorer is None:
+            self.notified.emit(outcome.reason)
+            return False
+        self.scorer = outcome.scorer
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = outcome.reason
+        self.rescore_results()
+        self.refresh_training()
+        self.refresh_stats()
+        self.notified.emit(f"Модель откачена: v{outcome.to_version}.")
+        return True
+
+    def reset_model(self) -> bool:
+        if self._busy:
+            self.notified.emit("Дождитесь завершения текущего расчёта")
+            return False
+        self.model_store.clear()
+        self.scorer = PriorScorer()
+        self._pending_publication = None
+        self._pending_dataset = None
+        self._last_fit_reason = ""
+        self.rescore_results()
+        self.refresh_training()
+        self.notified.emit("Обучение сброшено: активна эвристика.")
+        return True
+
+    def set_training_mode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.settings.training_mode == enabled:
+            return
+        settings = replace(self.settings, training_mode=enabled)
+        if not self.save_settings(settings):
+            return
+        self.notified.emit(
+            "Режим обучения включён; проверочная остановка появится в "
+            "следующем расчёте."
+            if enabled
+            else "Режим обучения выключен; проверочные остановки не "
+            "предлагаются."
+        )
+        self.refresh_training()
+
+    def set_ips_weighting(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.settings.ips_weighting == enabled:
+            return
+        settings = replace(self.settings, ips_weighting=enabled)
+        if not self.save_settings(settings):
+            return
+        self.refresh_training()
+
+    def resolve_review(self, surprise: Surprise, resolution: str) -> bool:
+        if self.review_store is None:
+            self.notified.emit(
+                "Файл surprise-reviews.jsonl отключён: разбор не сохранится."
+            )
+            return False
+        entry = ReviewEntry(
+            kind=surprise.kind,
+            system_id64=surprise.system_id64,
+            system_name=surprise.system_name,
+            body_name=surprise.body_name,
+            label=surprise.label,
+            predicted=surprise.predicted,
+            resolution=resolution,
+            note="",
+        )
+        try:
+            self.review_store.record(entry)
+            self.reviews = self.review_store.load()
+        except (OSError, ReviewError) as exc:
+            self.notified.emit(f"Разбор не сохранён: {exc}")
+            return False
+        if self._pending_publication is not None:
+            self._pending_publication = None
+            self._pending_dataset = None
+            self._last_fit_reason = (
+                "Состав датасета изменился после разбора противоречия; "
+                "кандидат снят, проверьте дообучение заново."
+            )
+        self.refresh_training()
+        self.refresh_arrival()
+        self.notified.emit("Разбор сохранён.")
+        return True
+
+    def rescore_results(self) -> None:
+        """Apply the current scorer to the results already on screen."""
+        if not self.results:
+            return
+        for system in self.results:
+            system.bodies = [
+                BodyScore(
+                    body=scored.body,
+                    probability=self.scorer.probability(scored.body),
+                    tier=scored.tier,
+                )
+                for scored in system.bodies
+            ]
+            system.bodies.sort(key=lambda item: -item.probability)
+        self.results.sort(key=lambda item: -item.system_probability)
+        self.picks = top_planets(self.results, limit=10)
+        if self.plan is not None:
+            self.results_rescored.emit(
+                RouteOutcome(
+                    plan=self.plan,
+                    results=self.results,
+                    picks=self.picks,
+                )
+            )
+
+    def _remember_plan_snapshots(
+        self, plan: RoutePlan, results: list[SystemCandidates]
+    ) -> None:
+        if self.feedback_store is None or not results:
+            return
+        try:
+            snapshots = snapshot_plans(plan, results, self.scorer)
+            if plan.verification is not None:
+                snapshots.extend(
+                    snapshot_plans(
+                        plan,
+                        [plan.verification.candidates],
+                        self.scorer,
+                        created_at=snapshots[0].created_at if snapshots else "",
+                    )
+                )
+            if snapshots:
+                self.feedback_store.merge(plans=snapshots)
+            self.feedback_error = ""
+        except (OSError, FeedbackError, ValueError) as exc:
+            self.feedback_error = str(exc)
+
+    # ---------------------------------------------------------------- route
+
+    # ----------------------------------------------------- neutron/terraform
+    # The three search modes below share the route job machinery: one busy
+    # flag, one cancel event and one thread pool.  Their domain calls are the
+    # same ones the Tk workers use, so the two shells cannot drift apart.
+
+    def _open_api(self, settings: Settings, message: str) -> ApiGalaxy:
+        galaxy = open_galaxy(
+            database=None,
+            cache_directory=self.paths.cache,
+            base_url=settings.base_url,
+        )
+        if not isinstance(galaxy, ApiGalaxy):
+            galaxy.close()
+            raise GalaxyError(message)
+        return galaxy
+
+    def _save_mode_settings(self, settings: Settings) -> bool:
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            self.notified.emit(f"Настройки не сохранены: {exc}")
+            return False
+        self.settings = settings
+        self.settings_changed.emit(settings)
+        return True
+
+    def _require_api(self, title: str, message: str) -> bool:
+        if self.settings.source == "api":
+            return True
+        self.notified.emit(f"{title}: {message}")
+        return False
+
+    # -- neutron ---------------------------------------------------------- #
+
+    def start_neutron(
+        self,
+        start_name: str,
+        end_name: str,
+        jump_range: float,
+        use_neutron: bool = True,
+    ) -> bool:
+        if self._busy:
+            return False
+        if not self._require_api(
+            "Нейтронный маршрут",
+            "маршрут строится только через Spansh API; локальная база "
+            "для него не подходит.",
+        ):
+            return False
+        if not start_name:
+            self.notified.emit("Укажите начальную систему")
+            return False
+        if not end_name:
+            self.notified.emit("Укажите цель")
+            return False
+        if start_name.casefold() == end_name.casefold():
+            self.notified.emit("Начальная и конечная системы совпадают")
+            return False
+        try:
+            profile_for_range(jump_range)
+        except ValueError as exc:
+            self.notified.emit(str(exc))
+            return False
+
+        settings = replace(
+            self.settings,
+            neutron_start_system=start_name,
+            neutron_end_system=end_name,
+            neutron_jump_range=float(jump_range),
+            neutron_use_neutron=bool(use_neutron),
+        )
+        if not self._save_mode_settings(settings):
+            return False
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self.neutron_route = None
+        self.neutron_progress.emit(None, "Соединение со Spansh…")
+
+        def work() -> NeutronOutcome:
+            return self._plot_neutron(
+                settings, start_name, end_name, jump_range, use_neutron
+            )
+
+        task = _Task(work)
+        task.signals.finished.connect(self._neutron_finished)
+        task.signals.failed.connect(self._neutron_failed)
+        task.signals.cancelled.connect(self._neutron_cancelled)
+        self._launch(task)
+        return True
+
+    def _plot_neutron(
+        self,
+        settings: Settings,
+        start_name: str,
+        end_name: str,
+        jump_range: float,
+        use_neutron: bool,
+    ) -> NeutronOutcome:
+        galaxy: ApiGalaxy | None = None
+        try:
+            galaxy = self._open_api(
+                settings,
+                "Нейтронный маршрут строится только через Spansh API; "
+                "локальная база для него не подходит.",
+            )
+            start = galaxy.find_system(start_name)
+            if start is None:
+                raise NeutronRouteError(f"Система «{start_name}» не найдена")
+            end = galaxy.find_system(end_name)
+            if end is None:
+                raise NeutronRouteError(f"Система «{end_name}» не найдена")
+            if start.id64 == end.id64:
+                raise NeutronRouteError(
+                    "Начальная система и цель совпадают: маршрута нет."
+                )
+            ship = profile_for_range(jump_range)
+            options = RouteOptions(
+                use_neutron=use_neutron,
+                objective="min_jumps",
+                range_ly=float(jump_range),
+            )
+            self.neutron_progress.emit(
+                None, "Spansh строит нейтронный маршрут…"
+            )
+            payload = galaxy.generic_route(
+                start.id64,
+                end.id64,
+                ship,
+                options,
+                cancel=self._cancel,
+                timeout=600.0,
+            )
+            if payload is None:
+                if self._cancel.is_set():
+                    raise PlanCancelled("Расчёт отменён")
+                raise GalaxyError("Spansh не вернул маршрут")
+            return NeutronOutcome(route_from_payload(payload, end.id64))
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+
+    def _neutron_finished(self, outcome: NeutronOutcome) -> None:
+        self._set_busy(False)
+        self.neutron_route = outcome.route
+        self.neutron_ready.emit(outcome)
+
+    def _neutron_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.neutron_failed.emit(message)
+
+    def _neutron_cancelled(self) -> None:
+        self._set_busy(False)
+        self.neutron_cancelled.emit()
+
+    # -- terraform -------------------------------------------------------- #
+
+    def start_terraform(
+        self,
+        start_name: str,
+        radius_ly: float,
+        limit: int,
+        *,
+        subtype: str = "",
+        landable: str = "any",
+        max_arrival_ls: float | None = None,
+    ) -> bool:
+        if self._busy:
+            return False
+        if not self._require_api(
+            "Терраформируемые",
+            "поиск тел идёт только через Spansh API.  Локальная база хранит "
+            "лишь landable HMC и не содержит остальные тела с "
+            "terraforming_state.",
+        ):
+            return False
+        if not start_name:
+            self.notified.emit("Укажите начальную систему")
+            return False
+
+        settings = replace(
+            self.settings,
+            terraform_start_system=start_name,
+            terraform_radius_ly=float(radius_ly),
+            terraform_limit=int(limit),
+            terraform_subtype=subtype,
+            terraform_landable=landable,
+            terraform_max_arrival_ls=float(max_arrival_ls or 0.0),
+        )
+        if not self._save_mode_settings(settings):
+            return False
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self.terraform_result = None
+        self.terraform_progress.emit(None, "Соединение со Spansh…")
+
+        def work() -> TerraformOutcome:
+            return TerraformOutcome(
+                self._search_terraform(
+                    settings,
+                    start_name,
+                    radius_ly,
+                    limit,
+                    subtype,
+                    landable,
+                    max_arrival_ls,
+                )
+            )
+
+        task = _Task(work, cancelled_types=(TerraformCancelled,))
+        task.signals.finished.connect(self._terraform_finished)
+        task.signals.failed.connect(self._terraform_failed)
+        task.signals.cancelled.connect(self._terraform_cancelled)
+        self._launch(task)
+        return True
+
+    def _search_terraform(
+        self,
+        settings: Settings,
+        start_name: str,
+        radius_ly: float,
+        limit: int,
+        subtype: str,
+        landable: str,
+        max_arrival_ls: float | None,
+    ) -> TerraformResult:
+        galaxy: ApiGalaxy | None = None
+        try:
+            galaxy = self._open_api(
+                settings,
+                "Поиск терраформируемых тел идёт только через Spansh API.",
+            )
+            reference = galaxy.find_system(start_name)
+            if reference is None:
+                raise GalaxyError(f"Система «{start_name}» не найдена")
+            query = TerraformQuery(
+                reference=reference,
+                radius_ly=radius_ly,
+                limit=limit,
+                subtype=subtype,
+                landable=landable,
+                max_arrival_ls=max_arrival_ls,
+            )
+            self.terraform_progress.emit(
+                None,
+                f"Ищу Terraformable вокруг {reference.name} "
+                f"в радиусе {radius_ly:g} св. лет…",
+            )
+
+            def fetch(page: int, size: int) -> BodySearchPage:
+                return galaxy.terraform_page(
+                    reference,
+                    radius_ly,
+                    page=page,
+                    size=size,
+                    subtype=subtype or None,
+                    landable=landable,
+                )
+
+            def on_page(scanned: int, total: int | None, accepted: int) -> None:
+                fraction = (
+                    min(1.0, scanned / total)
+                    if total is not None and total > 0
+                    else None
+                )
+                message = f"Просмотрено строк: {scanned}"
+                if total is not None:
+                    message += f" из {total}"
+                message += f"; подходит тел: {accepted}"
+                self.terraform_progress.emit(fraction, message)
+
+            return collect_terraform_hits(
+                fetch,
+                query,
+                on_page=on_page,
+                cancel=self._cancel.is_set,
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+
+    def _terraform_finished(self, outcome: TerraformOutcome) -> None:
+        self._set_busy(False)
+        self.terraform_result = outcome.result
+        self.terraform_ready.emit(outcome)
+
+    def _terraform_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.terraform_failed.emit(message)
+
+    def _terraform_cancelled(self) -> None:
+        self._set_busy(False)
+        self.terraform_cancelled.emit()
+
+    # -- colonisation ----------------------------------------------------- #
+
+    def start_colonization(
+        self,
+        start_name: str,
+        limit: int,
+        hide_occupied: bool,
+        *,
+        branch: Branch | None = None,
+        extend_to: SystemRef | None = None,
+    ) -> bool:
+        if self._busy:
+            return False
+        if not self._require_api(
+            "Колонизация",
+            "поиск систем идёт только через Spansh API.  Локальная база "
+            "хранит лишь landable HMC и не знает население, флаги "
+            "колонизации и станции.",
+        ):
+            return False
+        if branch is None and not start_name:
+            self.notified.emit("Укажите начальную систему")
+            return False
+        if branch is not None:
+            if extend_to is None:
+                self.notified.emit(
+                    "Выберите следующую систему в таблице результатов."
+                )
+                return False
+            try:
+                branch = branch.extend(extend_to)
+            except ValueError as exc:
+                self.notified.emit(str(exc))
+                return False
+            start_name = branch.last.name
+        else:
+            start_name = start_name.strip()
+
+        settings = replace(
+            self.settings,
+            colonization_start_system=start_name,
+            colonization_limit=int(limit),
+            colonization_hide_occupied=bool(hide_occupied),
+        )
+        if not self._save_mode_settings(settings):
+            return False
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self.colonization_result = None
+        self.colonization_stations = ()
+        self.colonization_station_note = ""
+        self.colonization_progress.emit(None, "Соединение со Spansh…")
+
+        def work() -> ColonizationOutcome:
+            return self._search_colonization(
+                settings, start_name, limit, hide_occupied, branch
+            )
+
+        task = _Task(work, cancelled_types=(ColonizationCancelled,))
+        task.signals.finished.connect(self._colonization_finished)
+        task.signals.failed.connect(self._colonization_failed)
+        task.signals.cancelled.connect(self._colonization_cancelled)
+        self._launch(task)
+        return True
+
+    def _search_colonization(
+        self,
+        settings: Settings,
+        start_name: str,
+        limit: int,
+        hide_occupied: bool,
+        branch: Branch | None,
+    ) -> ColonizationOutcome:
+        galaxy: ApiGalaxy | None = None
+        try:
+            galaxy = self._open_api(
+                settings,
+                "Поиск систем для колонизации идёт только через Spansh API.",
+            )
+            if branch is None:
+                anchor = galaxy.find_system(start_name)
+                if anchor is None:
+                    raise GalaxyError(f"Система «{start_name}» не найдена")
+                branch = Branch.start(anchor)
+            else:
+                anchor = branch.last
+            query = ColonizationQuery(
+                anchor=anchor,
+                limit=limit,
+                hide_occupied=hide_occupied,
+            )
+            self.colonization_progress.emit(
+                None,
+                f"Ищу свободные системы вокруг {anchor.name} "
+                f"в радиусе 15 св. лет…",
+            )
+
+            def fetch(page: int, size: int) -> SystemSearchPage:
+                return galaxy.colonization_systems(
+                    anchor, query.radius_ly, page=page, size=size
+                )
+
+            def on_page(scanned: int, total: int | None, accepted: int) -> None:
+                fraction = (
+                    min(1.0, scanned / total)
+                    if total is not None and total > 0
+                    else None
+                )
+                message = f"Просмотрено строк: {scanned}"
+                if total is not None:
+                    message += f" из {total}"
+                message += f"; подходит систем: {accepted}"
+                self.colonization_progress.emit(fraction, message)
+
+            result = collect_colony_systems(
+                fetch,
+                query,
+                on_page=on_page,
+                cancel=self._cancel.is_set,
+            )
+            if self._cancel.is_set():
+                raise ColonizationCancelled
+
+            self.colonization_progress.emit(None, "Читаю станции якоря…")
+            stations: tuple[Station, ...] = ()
+            station_total: int | None = None
+            station_note = ""
+            try:
+                page = galaxy.stations_in_system(anchor)
+                stations = tuple(page.hits)
+                station_total = page.total
+            except (GalaxyError, OSError) as exc:
+                station_note = str(exc)
+            return ColonizationOutcome(
+                result=result,
+                branch=branch,
+                stations=stations,
+                station_total=station_total,
+                station_note=station_note,
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+
+    def _colonization_finished(self, outcome: ColonizationOutcome) -> None:
+        self._set_busy(False)
+        self.colonization_result = outcome.result
+        self.colonization_branch = outcome.branch
+        self.colonization_stations = outcome.stations
+        self.colonization_station_total = outcome.station_total
+        self.colonization_station_note = outcome.station_note
+        self.colonization_ready.emit(outcome)
+
+    def _colonization_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.colonization_failed.emit(message)
+
+    def _colonization_cancelled(self) -> None:
+        self._set_busy(False)
+        self.colonization_cancelled.emit()
+
+    def start_route(self, start_name: str, jump: float) -> bool:
+        if self._busy:
+            return False
+        settings = self.settings
+        if settings.source == "database" and settings.database is None:
+            self.notified.emit(
+                "Выбран локальный источник, но файл базы не указан."
+            )
+            return False
+        if (
+            settings.source == "database"
+            and settings.database is not None
+            and not settings.database.is_file()
+        ):
+            self.notified.emit(
+                f"Файл базы не найден: {settings.database_path}"
+            )
+            return False
+        if not start_name:
+            self.notified.emit("Укажите начальную систему")
+            return False
+        if jump <= 0:
+            self.notified.emit("Дистанция прыжка должна быть больше нуля")
+            return False
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self.route_progress.emit(None, "Соединение с источником данных…")
+        snapshot = self.journal_snapshot
+        scorer = self.scorer
+        labels = self.label_report
+
+        def work() -> RouteOutcome:
+            return self._calculate_route(
+                settings, start_name, jump, scorer, snapshot, labels
+            )
+
+        task = _Task(work)
+        task.signals.finished.connect(self._route_finished)
+        task.signals.failed.connect(self._route_failed)
+        task.signals.cancelled.connect(self._route_cancelled)
+        self._launch(task)
+        return True
+
+    def _calculate_route(
+        self,
+        settings: Settings,
+        start_name: str,
+        jump: float,
+        scorer: Scorer,
+        snapshot: JournalSnapshot | None,
+        labels: LabelReport,
+    ) -> RouteOutcome:
+        galaxy: Galaxy | None = None
+        try:
+            galaxy = open_galaxy(
+                database=settings.database,
+                cache_directory=self.paths.cache,
+                base_url=settings.base_url,
+            )
+            self.route_progress.emit(None, f"Источник: {galaxy.describe()}")
+            start = galaxy.find_system(start_name)
+            if start is None:
+                raise PlannerError(f"Система «{start_name}» не найдена")
+            notes: list[str] = []
+            if start.name.casefold() != start_name.casefold():
+                notes.append(f"«{start_name}» найдена как «{start.name}»")
+
+            warning = bubble_warning(start)
+            if warning:
+                raise PlannerError(warning)
+
+            if callable(getattr(galaxy, "search_bodies", None)):
+                plan, results, tour_notes = plan_system_tour(
+                    galaxy,
+                    start,
+                    jump,
+                    scorer,
+                    min_probability=settings.min_probability,
+                    min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
+                    extended_atmospheres=settings.extended_atmospheres,
+                    footfalled=(
+                        snapshot.footfalled_keys if snapshot is not None else ()
+                    ),
+                    analysed=(
+                        snapshot.analysed_keys if snapshot is not None else ()
+                    ),
+                    training_mode=settings.training_mode,
+                    labelled_systems=labelled_system_ids(labels),
+                    ask_more=self._ask_more_time,
+                    progress=self._emit_progress,
+                    cancel=self._cancel,
+                )
+                notes.extend(tour_notes)
+                self.route_progress.emit(
+                    None,
+                    f"Облёт: {len(plan.systems)} систем, "
+                    f"{plan.total_jumps} прыжков",
+                )
+                if not results:
+                    notes.append(
+                        "Кандидатов не найдено. Увеличьте дистанцию прыжка или "
+                        "снизьте минимальную вероятность."
+                    )
+            else:
+                end_name = settings.end_system.strip()
+                if not end_name:
+                    raise PlannerError(
+                        "Источник без поиска тел строит маршрут до цели: "
+                        "укажите конечную систему в настройках."
+                    )
+                end = galaxy.find_system(end_name)
+                if end is None:
+                    raise PlannerError(f"Система «{end_name}» не найдена")
+                if end.name.casefold() != end_name.casefold():
+                    notes.append(f"«{end_name}» найдена как «{end.name}»")
+                plan, waypoints = self._build_plan(
+                    galaxy, settings, start, end, jump
+                )
+                neutron_note = ""
+                if waypoints:
+                    neutron = sum(
+                        1 for item in waypoints if item.neutron_star
+                    )
+                    neutron_note = f", точек подкачки FSD: {neutron}"
+                self.route_progress.emit(
+                    None,
+                    f"Маршрут: {plan.total_jumps} прыжков, "
+                    f"{len(plan.systems)} систем в коридоре{neutron_note}",
+                )
+                results, extra = collect_candidates(
+                    galaxy,
+                    plan,
+                    scorer,
+                    min_probability=settings.min_probability,
+                    max_systems=settings.max_systems,
+                    extended_atmospheres=settings.extended_atmospheres,
+                    progress=self._emit_progress,
+                    cancel=self._cancel,
+                )
+                notes.extend(extra)
+                if not results:
+                    notes.append(
+                        "Кандидатов не найдено. Попробуйте расширить коридор, "
+                        "увеличить дистанцию прыжка, снизить минимальную "
+                        "вероятность или выбрать другую цель."
+                    )
+
+            picks = top_planets(results, limit=10)
+            notes.extend(getattr(galaxy, "warnings", []))
+            note = " ".join(dict.fromkeys(notes))
+            if note and results:
+                note = "Готово, с замечаниями: " + note
+            return RouteOutcome(
+                plan=plan, results=results, picks=picks, note=note
+            )
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+
+    def _build_plan(
+        self,
+        galaxy: Galaxy,
+        settings: Settings,
+        start: SystemRef,
+        end: SystemRef,
+        jump: float,
+    ) -> tuple[RoutePlan, list[RouteWaypoint] | None]:
+        plotter = getattr(galaxy, "plot_route", None)
+        if callable(plotter):
+            self.route_progress.emit(
+                None, "Spansh строит маршрут по нейтронным звёздам…"
+            )
+            try:
+                waypoints = plotter(
+                    start.name, end.name, jump, cancel=self._cancel
+                )
+            except GalaxyError as exc:
+                self.route_progress.emit(
+                    None,
+                    f"Маршрутизатор недоступен ({exc}), строю обычный маршрут",
+                )
+                waypoints = None
+            if waypoints:
+                return (
+                    plan_from_waypoints(
+                        galaxy,
+                        waypoints,
+                        corridor=settings.corridor,
+                        progress=self._emit_progress,
+                        cancel=self._cancel,
+                    ),
+                    list(waypoints),
+                )
+            if self._cancel.is_set():
+                raise PlanCancelled("Расчёт отменён")
+        self.route_progress.emit(
+            None,
+            f"{start.name} → {end.name}: строю маршрут по {jump:g} св. лет",
+        )
+        return (
+            plan_route(
+                galaxy,
+                start,
+                end,
+                jump,
+                corridor=settings.corridor,
+                progress=self._emit_progress,
+                cancel=self._cancel,
+            ),
+            None,
+        )
+
+    def _emit_progress(self, done: int, total: int, message: str) -> None:
+        fraction = (done / total) if total > 0 else None
+        self.route_progress.emit(fraction, message)
+
+    def _route_finished(self, outcome: RouteOutcome) -> None:
+        self._set_busy(False)
+        self.plan = outcome.plan
+        self.picks = outcome.picks
+        if outcome.results:
+            self.results = outcome.results
+            self._remember_plan_snapshots(outcome.plan, outcome.results)
+            if self.journal_snapshot is not None:
+                self._apply_journal(self.journal_snapshot)
+        self.route_ready.emit(outcome)
+
+    def _route_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.route_failed.emit(message)
+
+    def _route_cancelled(self) -> None:
+        self._set_busy(False)
+        self.route_cancelled.emit()
+
+    # ------------------------------------------------------------- question
+
+    def _ask_more_time(self, found: int, wanted: int) -> bool:
+        event = threading.Event()
+        self._question_event = event
+        self.question_requested.emit(
+            f"За отведённое время найдено систем: {found} из {wanted}.\n\n"
+            "Продолжить поиск ещё на минуту, чтобы собрать самый прибыльный "
+            "маршрут?  Отказ оставит найденные системы."
+        )
+        while not event.wait(0.1):
+            if self._cancel.is_set():
+                raise PlanCancelled("Расчёт отменён")
+        return self._question_answer
+
+    def _answer_question(self, answer: bool) -> None:
+        self._question_answer = answer
+        event = self._question_event
+        if event is not None:
+            event.set()
+
+    def answer_question(self, answer: bool) -> None:
+        self._answer_question(answer)
+
+
+__all__ = [
+    "ColonizationOutcome",
+    "JournalUpdate",
+    "NeutronOutcome",
+    "RouteOutcome",
+    "ShipChoice",
+    "StratumRuntime",
+    "TerraformOutcome",
+    "TrainingState",
+    "bubble_warning",
+]

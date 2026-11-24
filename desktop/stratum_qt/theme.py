@@ -14,12 +14,26 @@ from stratum_desktop.theme import (
     FONT_FAMILY,
     MONO_FONT_FAMILY,
     Theme,
+    get_theme,
 )
 
 PALETTE: Theme = DARK
 DISPLAY = DISPLAY_FONT_FAMILY
 BODY = FONT_FAMILY
 MONO = MONO_FONT_FAMILY
+
+
+def use_theme(name: str | None) -> Theme:
+    """Select the palette *before* the pages are imported.
+
+    Every Qt module does ``from .theme import PALETTE`` at import time and
+    keeps the object, so the palette has to be chosen before the window is
+    built.  The Settings page persists the name; this applies it on the next
+    start, which is what that page promises.
+    """
+    global PALETTE
+    PALETTE = get_theme(name)
+    return PALETTE
 
 
 def rgba(value: str, alpha: int) -> str:
@@ -34,12 +48,13 @@ def qcolor(value: str, alpha: int = 255) -> QColor:
     return colour
 
 
-def stylesheet(p: Theme = PALETTE) -> str:
+def stylesheet(p: Theme | None = None) -> str:
     """The whole application style sheet.
 
     Widgets that paint themselves (cards, ring, emblem) take colours from the
     same palette directly; this sheet covers the stock controls.
     """
+    p = p or PALETTE
     return f"""
     * {{
         font-family: "{BODY}";
@@ -402,4 +417,5 @@ __all__ = [
     "qcolor",
     "rgba",
     "stylesheet",
+    "use_theme",
 ]

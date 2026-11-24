@@ -1,17 +1,16 @@
 """The Neutron page: a plotter form, totals and the jump table.
 
 The layout follows the accepted Route page: inputs on the left, totals on the
-right, the wide jump table under both columns.  Until the Qt spike owns a live
-Spansh client, the plotter is the labelled demo from :mod:`demo`; the form
-still validates exactly like the Tk tab so the two cannot disagree about what a
-valid jump range is.
+right, the wide jump table under both columns.  The plotter runs through the
+live :class:`StratumRuntime`, which resolves both endpoints and calls the same
+Spansh generic route the Tk tab uses; validation stays local so an invalid jump
+range is refused before a job is queued.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCompleter,
     QGridLayout,
     QLabel,
     QLineEdit,
@@ -21,11 +20,11 @@ from PySide6.QtWidgets import (
 
 from stratum_desktop.neutron import profile_for_range
 
-from .demo import SYSTEM_NAMES, neutron_route
 from .forms import action_row, body_text, checkbox, field, ghost_button, note, pair, primary_button
 from .models import Column, DataTable
 from .page_shell import PageScroll
-from .widgets import Badge, GlassCard, StatTile, ThinProgress
+from .runtime import NeutronOutcome, StratumRuntime
+from .widgets import GlassCard, StatTile, ThinProgress
 
 JUMP_COLUMNS: list[Column] = [
     Column("№", 44, Qt.AlignCenter),
@@ -44,18 +43,18 @@ def _yes(value: bool) -> str:
 
 
 class NeutronPage(QWidget):
-    """Neutron route plotter (offline demo data)."""
+    """Neutron route plotter on the live Spansh source."""
 
     notified = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        runtime: StratumRuntime,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._runtime = runtime
         self._route = None
-        self._pending = None
-        self._calc_value = 0
-        self._timer = QTimer(self)
-        self._timer.setInterval(24)
-        self._timer.timeout.connect(self._tick)
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -68,29 +67,32 @@ class NeutronPage(QWidget):
         shell.add_full(self._build_results())
         shell.seal()
 
-        self._apply(neutron_route("Sol", "VY Canis Majoris", 50.0))
+        settings = runtime.settings
+        self.start_edit.setText(settings.neutron_start_system)
+        self.end_edit.setText(settings.neutron_end_system)
+        self.jump_edit.setText(f"{settings.neutron_jump_range:g}")
+        self.neutron_check.setChecked(settings.neutron_use_neutron)
+
+        runtime.neutron_ready.connect(self._on_ready)
+        runtime.neutron_failed.connect(self._on_failed)
+        runtime.neutron_cancelled.connect(self._on_cancelled)
+        runtime.neutron_progress.connect(self._on_progress)
+        runtime.busy_changed.connect(self._set_busy)
 
     # ----------------------------------------------------------------- build
 
     def _build_form(self) -> GlassCard:
         card = GlassCard()
-        card.add_header("Нейтронный маршрут", badge=Badge("демо"))
+        card.add_header("Нейтронный маршрут")
 
-        self.start_edit = QLineEdit("Sol")
+        self.start_edit = QLineEdit()
         self.start_edit.setPlaceholderText("Начальная система")
-        self.end_edit = QLineEdit("VY Canis Majoris")
+        self.end_edit = QLineEdit()
         self.end_edit.setPlaceholderText("Конечная система")
-        self.jump_edit = QLineEdit("50,0")
+        self.jump_edit = QLineEdit()
         self.jump_edit.setFixedWidth(74)
         self.jump_edit.setAlignment(Qt.AlignRight)
         self.neutron_check = checkbox("Использовать нейтронные звёзды", True)
-
-        completer = QCompleter(SYSTEM_NAMES, self)
-        completer.setCaseSensitivity(Qt.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchContains)
-        self.start_edit.setCompleter(completer)
-        self.end_edit.setCompleter(completer)
-        self._completer = completer
 
         card.body.addWidget(
             pair(
@@ -104,9 +106,9 @@ class NeutronPage(QWidget):
         card.body.addWidget(self.neutron_check)
         card.body.addWidget(
             note(
-                "Офлайн-демонстрация: маршрут строится из демо-точек, "
-                "Spansh не вызывается. Дистанция проверяется по тем же "
-                "границам 1–200 св. лет, что и в Tk."
+                "Маршрут строит Spansh по точной модели корабля.  Дистанция "
+                "прыжка проверяется по тем же границам, что и в Tk; первая "
+                "точка — старт, она не входит в число прыжков."
             )
         )
 
@@ -119,7 +121,7 @@ class NeutronPage(QWidget):
 
         self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("Демонстрационный маршрут загружен")
+        self.status = QLabel("Маршрут не рассчитан")
         self.status.setObjectName("Buffer")
         self.status.setWordWrap(True)
         card.body.addWidget(self.status)
@@ -179,8 +181,6 @@ class NeutronPage(QWidget):
     # ---------------------------------------------------------------- actions
 
     def _calculate(self) -> None:
-        if self._timer.isActive():
-            return
         start = self.start_edit.text().strip()
         end = self.end_edit.text().strip()
         if not start:
@@ -203,44 +203,26 @@ class NeutronPage(QWidget):
             self.notified.emit(str(exc))
             return
 
-        self._pending = neutron_route(
+        self.status.setText("Идёт расчёт...")
+        self.progress.start("Соединение со Spansh…")
+        if not self._runtime.start_neutron(
             start,
             end,
             jump_range,
-            use_neutron=self.neutron_check.isChecked(),
-        )
-        self._calc_value = 0
-        self._set_busy(True)
-        self.progress.set_progress(0, "Расчёт маршрута… демо")
-        self._timer.start()
-
-    def _tick(self) -> None:
-        self._calc_value = min(100, self._calc_value + 10)
-        self.progress.set_progress(self._calc_value, "Расчёт маршрута… демо")
-        if self._calc_value < 100:
-            return
-        self._timer.stop()
-        pending = self._pending
-        self._pending = None
-        self._set_busy(False)
-        if pending is not None:
-            self._apply(pending)
-            self.notified.emit(
-                f"Демо-маршрут: {pending.total_jumps} прыжков, "
-                f"{pending.total_ly:.0f} св. лет"
-            )
+            self.neutron_check.isChecked(),
+        ):
+            self.progress.stop()
 
     def _cancel(self) -> None:
-        if not self._timer.isActive():
-            return
-        self._timer.stop()
-        self._pending = None
-        self._set_busy(False)
-        self.status.setText("Расчёт отменён")
-        self.notified.emit("Расчёт отменён")
+        self._runtime.cancel()
 
     def _set_busy(self, busy: bool) -> None:
-        for widget in (self.start_edit, self.end_edit, self.jump_edit, self.neutron_check):
+        for widget in (
+            self.start_edit,
+            self.end_edit,
+            self.jump_edit,
+            self.neutron_check,
+        ):
             widget.setEnabled(not busy)
         self.calculate_button.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
@@ -252,6 +234,29 @@ class NeutronPage(QWidget):
     @property
     def route(self):
         return self._route
+
+    def _on_progress(self, fraction, text: str) -> None:
+        self.progress.start(text)
+        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
+        self.progress.set_progress(percent, text)
+        self.status.setText(text)
+
+    def _on_ready(self, outcome: NeutronOutcome) -> None:
+        self._apply(outcome.route)
+        self.notified.emit(
+            f"Маршрут: {outcome.route.total_jumps} прыжков, "
+            f"{outcome.route.total_ly:.0f} св. лет"
+        )
+
+    def _on_failed(self, message: str) -> None:
+        self.status.setText(f"Ошибка: {message}")
+        self.progress.stop()
+        self.notified.emit(message)
+
+    def _on_cancelled(self) -> None:
+        self.status.setText("Расчёт отменён")
+        self.progress.stop()
+        self.notified.emit("Расчёт отменён")
 
     def _apply(self, route) -> None:
         self._route = route
@@ -289,7 +294,7 @@ class NeutronPage(QWidget):
         else:
             self.warning.hide()
         self.status.setText(
-            f"Демо-маршрут: {route.total_jumps} прыжков, "
+            f"Маршрут рассчитан: {route.total_jumps} прыжков, "
             f"{route.total_ly:.0f} св. лет"
         )
         self.progress.stop()

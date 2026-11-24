@@ -1,16 +1,16 @@
 """The Colonisation page: claimable systems within the game's 15 ly rule.
 
 The branch is a real :class:`Branch`, so a hop over 15 ly is refused by the
-domain object rather than by the screen.  The search rows are the labelled
-offline demo; the local claim predicate, hide-occupied switch and branch
-extension are the same code the Tk tab uses.
+domain object rather than by the screen.  The candidates and the anchor's
+stations come from Spansh through :class:`StratumRuntime`; the local claim
+predicate, hide-occupied switch and branch extension are the same code the Tk
+tab uses.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCompleter,
     QGridLayout,
     QLabel,
     QLineEdit,
@@ -22,17 +22,10 @@ from stratum_desktop.colonization import (
     COLONY_RANGE_LY,
     DEFAULT_LIMIT,
     MAX_LIMIT,
-    Branch,
     station_summary,
 )
-from stratum_desktop.galaxy import SystemHit
+from stratum_desktop.galaxy import Station, SystemHit
 
-from .demo import (
-    SYSTEM_NAMES,
-    colonization_result,
-    demo_stations,
-    system,
-)
 from .forms import (
     action_row,
     body_text,
@@ -44,7 +37,8 @@ from .forms import (
 )
 from .models import Column, DataTable
 from .page_shell import PageScroll
-from .widgets import Badge, GlassCard, StatTile, ThinProgress
+from .runtime import ColonizationOutcome, StratumRuntime
+from .widgets import GlassCard, StatTile, ThinProgress
 
 SYSTEM_COLUMNS: list[Column] = [
     Column("Система", 200),
@@ -88,10 +82,16 @@ def _system_detail(hit: SystemHit) -> str:
     )
 
 
-def _logistics_text(anchor_name: str, stations_page) -> str:
-    summary = station_summary(stations_page.hits)
-    total = stations_page.total
-    shown = len(stations_page.hits)
+def _logistics_text(
+    anchor_name: str,
+    stations: tuple[Station, ...] | list[Station],
+    total: int | None = None,
+    error: str = "",
+) -> str:
+    if error:
+        return f"Станции якоря не загружены: {error}"
+    summary = station_summary(stations)
+    shown = len(stations)
     head = (
         f"Станции {anchor_name}: показано {shown}"
         + (f" из {total}" if total is not None and total > shown else "")
@@ -99,7 +99,7 @@ def _logistics_text(anchor_name: str, stations_page) -> str:
         f"контактов колонизации: {summary.contact_count}; площадок "
         f"строительства: {summary.depot_count}."
     )
-    if not stations_page.hits:
+    if not stations:
         return (
             head
             + " Для новой ветки это нормально: первая станция ещё не построена."
@@ -118,22 +118,22 @@ def _logistics_text(anchor_name: str, stations_page) -> str:
 
 
 class ColonizationPage(QWidget):
-    """Claimable systems around one anchor (offline demo data)."""
+    """Claimable systems around one anchor on the live Spansh source."""
 
     notified = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        runtime: StratumRuntime,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self._branch: Branch | None = None
+        self._runtime = runtime
+        self._branch = None
         self._anchor = None
         self._result = None
         self._hits: list[SystemHit] = []
         self._selected: SystemHit | None = None
-        self._pending = None
-        self._calc_value = 0
-        self._timer = QTimer(self)
-        self._timer.setInterval(24)
-        self._timer.timeout.connect(self._tick)
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -150,25 +150,27 @@ class ColonizationPage(QWidget):
         shell.add_full(self._build_results())
         shell.seal()
 
-        anchor = system("Sol", id64=9_400_001)
-        result = colonization_result(anchor, hide_occupied=True)
-        self._apply(result, Branch.start(anchor))
+        settings = runtime.settings
+        self.start_edit.setText(settings.colonization_start_system)
+        self.limit_edit.setText(str(settings.colonization_limit))
+        self.hide_check.setChecked(settings.colonization_hide_occupied)
+        self._sync_continue()
+
+        runtime.colonization_ready.connect(self._on_ready)
+        runtime.colonization_failed.connect(self._on_failed)
+        runtime.colonization_cancelled.connect(self._on_cancelled)
+        runtime.colonization_progress.connect(self._on_progress)
+        runtime.busy_changed.connect(self._set_busy)
 
     # ----------------------------------------------------------------- build
 
     def _build_form(self) -> GlassCard:
         card = GlassCard()
-        card.add_header("Колония", badge=Badge("демо"))
+        card.add_header("Колония")
 
-        self.start_edit = QLineEdit("Sol")
+        self.start_edit = QLineEdit()
         self.start_edit.setPlaceholderText("Начальная система ветки")
-        completer = QCompleter(SYSTEM_NAMES, self)
-        completer.setCaseSensitivity(Qt.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchContains)
-        self.start_edit.setCompleter(completer)
-        self._completer = completer
-
-        self.limit_edit = QLineEdit(str(DEFAULT_LIMIT))
+        self.limit_edit = QLineEdit()
         self.limit_edit.setAlignment(Qt.AlignRight)
         self.limit_edit.setFixedWidth(80)
         self.hide_check = checkbox(
@@ -176,16 +178,13 @@ class ColonizationPage(QWidget):
         )
 
         card.body.addWidget(field("Начальная система", self.start_edit))
-        card.body.addWidget(
-            field("Лимит результатов", self.limit_edit)
-        )
+        card.body.addWidget(field("Лимит результатов", self.limit_edit))
         card.body.addWidget(self.hide_check)
         card.body.addWidget(
             note(
-                f"Офлайн-демонстрация: системы строятся из демо-набора. "
                 f"Правило {COLONY_RANGE_LY:g} св. лет и проверка кандидата — "
                 "настоящие: население 0, нет флага колонизации, нет пропуска, "
-                "есть тела."
+                "есть тела. Spansh отдаёт строки, фильтр применяется локально."
             )
         )
 
@@ -199,7 +198,7 @@ class ColonizationPage(QWidget):
 
         self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("")
+        self.status = QLabel("Поиск не выполнялся")
         self.status.setObjectName("Buffer")
         self.status.setWordWrap(True)
         card.body.addWidget(self.status)
@@ -209,7 +208,6 @@ class ColonizationPage(QWidget):
         self.cancel_button.clicked.connect(self._cancel)
         self.start_edit.returnPressed.connect(self._new_branch)
         self.limit_edit.returnPressed.connect(self._new_branch)
-        self.hide_check.stateChanged.connect(self._hide_changed)
         return card
 
     def _build_branch(self) -> GlassCard:
@@ -255,7 +253,7 @@ class ColonizationPage(QWidget):
         grid.addWidget(self.scanned_tile, 0, 1)
         grid.addWidget(self.branch_tile, 1, 0)
         card.body.addLayout(grid)
-        self.totals_note = body_text("")
+        self.totals_note = body_text("Поиск не выполнялся")
         card.body.addWidget(self.totals_note)
         return card
 
@@ -304,8 +302,6 @@ class ColonizationPage(QWidget):
         return limit
 
     def _new_branch(self) -> None:
-        if self._timer.isActive():
-            return
         name = self.start_edit.text().strip()
         if not name:
             self.notified.emit("Укажите начальную систему колонизации")
@@ -313,90 +309,41 @@ class ColonizationPage(QWidget):
         limit = self._read_limit()
         if limit is None:
             return
-        anchor = system(name, id64=9_400_000 + len(name))
-        branch = Branch.start(anchor)
-        result = colonization_result(
-            anchor,
-            hide_occupied=self.hide_check.isChecked(),
-            limit=limit,
-        )
-        self._start(result, branch)
-        self.start_edit.setText(anchor.name)
+        self.status.setText("Идёт поиск...")
+        self.progress.start("Соединение со Spansh…")
+        if not self._runtime.start_colonization(
+            name, limit, self.hide_check.isChecked()
+        ):
+            self.progress.stop()
 
     def _continue_branch(self) -> None:
-        if self._timer.isActive():
-            return
         if self._branch is None:
             self.notified.emit("Сначала начните ветку")
             return
         if self._selected is None:
             self.notified.emit("Выберите систему в таблице")
             return
-        try:
-            branch = self._branch.extend(self._selected.system)
-        except ValueError as exc:
-            self.notified.emit(str(exc))
-            return
         limit = self._read_limit()
         if limit is None:
             return
-        result = colonization_result(
-            branch.last,
-            hide_occupied=self.hide_check.isChecked(),
-            limit=limit,
-        )
-        self._start(result, branch)
-
-    def _start(self, result, branch: Branch) -> None:
-        self._pending = (result, branch)
-        self._calc_value = 0
-        self._set_busy(True)
-        self.progress.set_progress(0, "Поиск систем колонизации… демо")
-        self._timer.start()
-
-    def _tick(self) -> None:
-        self._calc_value = min(100, self._calc_value + 10)
-        self.progress.set_progress(
-            self._calc_value, "Поиск систем колонизации… демо"
-        )
-        if self._calc_value < 100:
-            return
-        self._timer.stop()
-        pending = self._pending
-        self._pending = None
-        self._set_busy(False)
-        if pending is None:
-            return
-        result, branch = pending
-        self._apply(result, branch)
-        if result.empty:
-            self.notified.emit("Кандидатов нет")
-        else:
-            self.notified.emit(
-                f"Ветка: {branch.label()} · найдено {len(result.hits)}"
-            )
+        self.status.setText("Идёт поиск...")
+        self.progress.start("Соединение со Spansh…")
+        if not self._runtime.start_colonization(
+            self._branch.last.name,
+            limit,
+            self.hide_check.isChecked(),
+            branch=self._branch,
+            extend_to=self._selected.system,
+        ):
+            self.progress.stop()
 
     def _cancel(self) -> None:
-        if not self._timer.isActive():
-            return
-        self._timer.stop()
-        self._pending = None
-        self._set_busy(False)
-        self.status.setText("Поиск отменён")
-        self.notified.emit("Поиск отменён")
+        self._runtime.cancel()
 
-    def _hide_changed(self, *_args) -> None:
-        if self._anchor is None or self._branch is None or self._timer.isActive():
-            return
-        limit = self._read_limit()
-        if limit is None:
-            return
-        result = colonization_result(
-            self._anchor,
-            hide_occupied=self.hide_check.isChecked(),
-            limit=limit,
+    def _sync_continue(self) -> None:
+        self.continue_button.setEnabled(
+            self._branch is not None and self._selected is not None
         )
-        self._apply(result, self._branch)
 
     def _set_busy(self, busy: bool) -> None:
         for widget in (
@@ -404,24 +351,66 @@ class ColonizationPage(QWidget):
             self.limit_edit,
             self.hide_check,
             self.new_button,
-            self.continue_button,
         ):
             widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
+        if busy:
+            self.continue_button.setEnabled(False)
+        else:
+            self._sync_continue()
         if not busy:
             self.progress.stop()
 
     # ------------------------------------------------------------------ state
 
     @property
-    def branch(self) -> Branch | None:
+    def branch(self):
         return self._branch
 
     @property
     def result(self):
         return self._result
 
-    def _apply(self, result, branch: Branch) -> None:
+    def _on_progress(self, fraction, text: str) -> None:
+        self.progress.start(text)
+        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
+        self.progress.set_progress(percent, text)
+        self.status.setText(text)
+
+    def _on_ready(self, outcome: ColonizationOutcome) -> None:
+        self._apply(
+            outcome.result,
+            outcome.branch,
+            outcome.stations,
+            outcome.station_total,
+            outcome.station_note,
+        )
+        if outcome.result.empty:
+            self.notified.emit("Кандидатов нет")
+        else:
+            self.notified.emit(
+                f"Ветка: {outcome.branch.label()} · "
+                f"найдено {len(outcome.result.hits)}"
+            )
+
+    def _on_failed(self, message: str) -> None:
+        self.status.setText(f"Ошибка: {message}")
+        self.progress.stop()
+        self.notified.emit(message)
+
+    def _on_cancelled(self) -> None:
+        self.status.setText("Поиск отменён")
+        self.progress.stop()
+        self.notified.emit("Поиск отменён")
+
+    def _apply(
+        self,
+        result,
+        branch,
+        stations: tuple[Station, ...],
+        station_total: int | None,
+        station_note: str,
+    ) -> None:
         self._result = result
         self._branch = branch
         self._anchor = branch.last
@@ -454,30 +443,42 @@ class ColonizationPage(QWidget):
         self.empty.setVisible(not rows)
         self.found_tile.set_value(str(len(rows)))
         self.scanned_tile.set_value(str(result.scanned))
+        total_note = (
+            f" · всего {result.total}" if result.total is not None else ""
+        )
         self.totals_note.setText(
             f"Якорь: {result.query.anchor.name} · радиус "
             f"{result.query.radius_ly:g} св. лет · "
             f"порты {'скрыты' if result.query.hide_occupied else 'показаны'}"
+            f"{total_note}"
         )
 
-        stations = demo_stations(self._anchor)
-        self.logistics.setText(_logistics_text(self._anchor.name, stations))
-        self.status.setText(
-            f"Демо-поиск: {len(rows)} систем из {result.scanned} просмотренных"
+        self.logistics.setText(
+            _logistics_text(
+                self._anchor.name,
+                stations,
+                station_total,
+                station_note,
+            )
         )
+        if result.empty:
+            self.status.setText(
+                f"Кандидатов нет: {result.scanned} строк просмотрено. "
+                "Снимите скрытие постоянных портов или смените якорь."
+            )
+        else:
+            self.status.setText(
+                f"Найдено систем: {len(rows)} из {result.scanned} просмотренных"
+            )
         self.progress.stop()
+        self._sync_continue()
 
     def _select_row(self, index) -> None:
         row = index.row()
         if 0 <= row < len(self._hits):
             self._selected = self._hits[row]
             self.detail.setText(_system_detail(self._selected))
-            self.logistics.setText(
-                _logistics_text(
-                    self._selected.system.name,
-                    demo_stations(self._selected.system),
-                )
-            )
+            self._sync_continue()
 
 
 __all__ = ["ColonizationPage", "SYSTEM_COLUMNS"]
