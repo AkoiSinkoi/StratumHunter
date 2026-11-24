@@ -1,0 +1,657 @@
+"""The Settings page: the real persisted settings, not a demo copy.
+
+Unlike the other Qt pages this one is backed by :class:`SettingsStore` from the
+Tk application, so saving here writes the same ``settings.json`` the desktop app
+reads.  The page collects into a full :class:`Settings` value, validating the
+numbers before a single byte is written, and it never silently clamps: the Tk
+tab's bounds are repeated as messages.
+
+The theme is persisted but not applied live.  The Qt spike builds its palette at
+startup, so a new theme takes effect after a restart; the save notice says so.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from stratum_desktop.colonization import MAX_LIMIT as COLONY_MAX_LIMIT
+from stratum_desktop.journal import default_journal_directory, latest_journal_file
+from stratum_desktop.modes import MODE_SPECS
+from stratum_desktop.settings import Settings, SettingsStore
+from stratum_desktop.terraform import (
+    LANDABLE_CHOICES,
+    MAX_LIMIT as TERRAFORM_MAX_LIMIT,
+    MAX_RADIUS_LY,
+    SUBTYPES,
+)
+
+from .forms import (
+    action_row,
+    checkbox,
+    field,
+    ghost_button,
+    note,
+    pair,
+    primary_button,
+)
+from .page_shell import PageScroll
+from .widgets import GlassCard, SelectField
+
+_SOURCE_API = "api"
+_SOURCE_DATABASE = "database"
+_THEME_DARK = "dark"
+_THEME_LIGHT = "light"
+_ANY_SUBTYPE = "Любой"
+_LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
+
+
+class _Invalid(ValueError):
+    """A field the page refuses to save."""
+
+
+def _radio(text: str, checked: bool = False) -> QRadioButton:
+    button = QRadioButton(text)
+    button.setChecked(checked)
+    button.setCursor(Qt.PointingHandCursor)
+    return button
+
+
+class SettingsPage(QWidget):
+    """The persisted settings form (``settings.json``)."""
+
+    notified = Signal(str)
+    saved = Signal(object)
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        store: SettingsStore | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store or SettingsStore()
+        self._settings = Settings()
+        self._loaded_theme = self._settings.theme
+
+        shell = PageScroll(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(shell)
+        self.shell = shell
+
+        shell.add_left(self._build_source())
+        shell.add_left(self._build_search())
+        shell.add_left(self._build_mode())
+        shell.add_left(self._build_neutron())
+        shell.add_left(self._build_colonization())
+        shell.add_right(self._build_data())
+        shell.add_right(self._build_interface())
+        shell.add_right(self._build_journal())
+        shell.add_right(self._build_terraform())
+        shell.seal()
+
+        self._apply(self.store.load())
+
+    # ----------------------------------------------------------------- build
+
+    def _build_source(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Источник")
+
+        self.source_api = _radio("Spansh API", True)
+        self.source_database = _radio("Локальная база")
+        self._source_group = QButtonGroup(self)
+        self._source_group.addButton(self.source_api)
+        self._source_group.addButton(self.source_database)
+        card.body.addWidget(self.source_api)
+        card.body.addWidget(self.source_database)
+
+        self.database_edit = QLineEdit("")
+        self.database_edit.setPlaceholderText("Путь к SQLite-базе")
+        database_button = ghost_button("Обзор…")
+        database_button.clicked.connect(self._browse_database)
+        database_row = QWidget()
+        row = QHBoxLayout(database_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(self.database_edit, stretch=1)
+        row.addWidget(database_button)
+        self.database_row = field("Файл базы", database_row)
+
+        self.base_url_edit = QLineEdit("")
+        card.body.addWidget(self.database_row)
+        card.body.addWidget(
+            field("Базовый адрес Spansh", self.base_url_edit)
+        )
+        card.body.addWidget(
+            note(
+                "Режим «Локальная база» читает SQLite-файл и не ходит в сеть. "
+                "Пустой путь допустим, но тогда источник не выбран: маршрут "
+                "не построится."
+            )
+        )
+
+        self.source_api.toggled.connect(self._source_changed)
+        return card
+
+    def _build_search(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Поиск")
+
+        self.jump_edit = QLineEdit("")
+        self.jump_edit.setAlignment(Qt.AlignRight)
+        self.corridor_edit = QLineEdit("")
+        self.corridor_edit.setAlignment(Qt.AlignRight)
+        self.probability_edit = QLineEdit("")
+        self.probability_edit.setAlignment(Qt.AlignRight)
+        self.max_systems_edit = QLineEdit("")
+        self.max_systems_edit.setAlignment(Qt.AlignRight)
+        self.extended_check = checkbox("Расширенные атмосферы", False)
+
+        card.body.addWidget(
+            pair(
+                field("Дистанция прыжка", self.jump_edit, suffix="св. лет"),
+                field("Коридор", self.corridor_edit, suffix="св. лет"),
+            )
+        )
+        card.body.addWidget(
+            pair(
+                field("Мин. вероятность", self.probability_edit),
+                field("Максимум систем", self.max_systems_edit),
+            )
+        )
+        card.body.addWidget(self.extended_check)
+        card.body.addWidget(
+            note(
+                "Коридор 0 означает «как дистанция прыжка». Расширенные "
+                "атмосферы выключены по умолчанию: три редкие ветви иначе "
+                "забирают места в туре из десяти остановок."
+            )
+        )
+        return card
+
+    def _build_mode(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Режим")
+        self.mode_select = SelectField()
+        for key, spec in MODE_SPECS.items():
+            self.mode_select.addItem(spec.title, key)
+        card.body.addWidget(field("Активный режим", self.mode_select))
+        card.body.addWidget(
+            note(
+                "Режим выбирает стартовую страницу и набор полей. Значения "
+                "режимов хранятся отдельно и не перезаписывают друг друга."
+            )
+        )
+        return card
+
+    def _build_neutron(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Нейтрон")
+        self.neutron_start_edit = QLineEdit("")
+        self.neutron_end_edit = QLineEdit("")
+        self.neutron_jump_edit = QLineEdit("")
+        self.neutron_jump_edit.setAlignment(Qt.AlignRight)
+        self.neutron_check = checkbox("Использовать нейтронные звёзды", True)
+        card.body.addWidget(
+            pair(
+                field("Начальная система", self.neutron_start_edit),
+                field("Конечная система", self.neutron_end_edit),
+            )
+        )
+        card.body.addWidget(
+            field("Дистанция прыжка", self.neutron_jump_edit, suffix="св. лет")
+        )
+        card.body.addWidget(self.neutron_check)
+        card.body.addWidget(
+            note("Собственные поля нейтронного режима: 1–200 св. лет.")
+        )
+        return card
+
+    def _build_colonization(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Колонизация")
+        self.colony_start_edit = QLineEdit("")
+        self.colony_limit_edit = QLineEdit("")
+        self.colony_limit_edit.setAlignment(Qt.AlignRight)
+        self.colony_hide_check = checkbox(
+            "Скрывать системы с постоянным портом", True
+        )
+        card.body.addWidget(
+            field("Начальная система", self.colony_start_edit)
+        )
+        card.body.addWidget(
+            field("Лимит результатов", self.colony_limit_edit)
+        )
+        card.body.addWidget(self.colony_hide_check)
+        card.body.addWidget(
+            note("Радиус 15 св. лет — правило игры, а не настройка.")
+        )
+        return card
+
+    def _build_data(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Данные")
+        self.data_path_edit = QLineEdit("")
+        self.data_path_edit.setReadOnly(True)
+        self.data_path_edit.setCursorPosition(0)
+        card.body.addWidget(field("Папка данных", self.data_path_edit))
+
+        open_button = ghost_button("Открыть папку")
+        open_button.clicked.connect(self._open_data_directory)
+        self.reload_button = ghost_button("Перечитать")
+        self.reload_button.clicked.connect(self._reload)
+        self.save_button = primary_button("Сохранить настройки", width=170)
+        self.save_button.clicked.connect(self._save)
+        card.body.addWidget(
+            action_row(self.save_button, open_button, self.reload_button)
+        )
+
+        self.save_status = QLabel("")
+        self.save_status.setObjectName("Buffer")
+        self.save_status.setWordWrap(True)
+        card.body.addWidget(self.save_status)
+        self.warning_label = QLabel("")
+        self.warning_label.setObjectName("Muted")
+        self.warning_label.setWordWrap(True)
+        self.warning_label.setStyleSheet("color: #fbbf24;")
+        self.warning_label.hide()
+        card.body.addWidget(self.warning_label)
+        return card
+
+    def _build_interface(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Интерфейс")
+        self.theme_dark = _radio("Тёмная", True)
+        self.theme_light = _radio("Светлая", False)
+        self._theme_group = QButtonGroup(self)
+        self._theme_group.addButton(self.theme_dark)
+        self._theme_group.addButton(self.theme_light)
+        card.body.addWidget(self.theme_dark)
+        card.body.addWidget(self.theme_light)
+        card.body.addWidget(
+            note(
+                "Тема сохраняется в settings.json, но спайк строит палитру "
+                "при запуске: новая тема применится после перезапуска."
+            )
+        )
+        return card
+
+    def _build_journal(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Журнал игры")
+        self.journal_edit = QLineEdit("")
+        self.journal_edit.setPlaceholderText(
+            "Пусто — стандартная папка Saved Games"
+        )
+        browse_button = ghost_button("Обзор…")
+        browse_button.clicked.connect(self._browse_journal)
+        journal_row = QWidget()
+        row = QHBoxLayout(journal_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(self.journal_edit, stretch=1)
+        row.addWidget(browse_button)
+        check_button = ghost_button("Проверить")
+        check_button.clicked.connect(self._check_journal)
+        card.body.addWidget(field("Папка журнала", journal_row))
+        card.body.addWidget(action_row(check_button, stretch_before=False))
+        self.journal_status = QLabel("")
+        self.journal_status.setObjectName("Muted")
+        self.journal_status.setWordWrap(True)
+        card.body.addWidget(self.journal_status)
+        card.body.addWidget(
+            note(
+                "Пустое поле — стандартное расположение Frontier. OneDrive "
+                "может увести папку из профиля, поэтому путь можно задать."
+            )
+        )
+        return card
+
+    def _build_terraform(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Терраформ")
+        self.terraform_start_edit = QLineEdit("")
+        self.terraform_radius_edit = QLineEdit("")
+        self.terraform_radius_edit.setAlignment(Qt.AlignRight)
+        self.terraform_limit_edit = QLineEdit("")
+        self.terraform_limit_edit.setAlignment(Qt.AlignRight)
+        self.terraform_subtype_select = SelectField()
+        self.terraform_subtype_select.addItem(_ANY_SUBTYPE, "")
+        for subtype in SUBTYPES:
+            self.terraform_subtype_select.addItem(subtype, subtype)
+        self.terraform_landable_select = SelectField()
+        for label, value in LANDABLE_CHOICES:
+            self.terraform_landable_select.addItem(label, value)
+        self.terraform_arrival_edit = QLineEdit("")
+        self.terraform_arrival_edit.setAlignment(Qt.AlignRight)
+        self.terraform_arrival_edit.setPlaceholderText("0 — без потолка")
+
+        card.body.addWidget(
+            field("Стартовая система", self.terraform_start_edit)
+        )
+        card.body.addWidget(
+            pair(
+                field("Радиус поиска", self.terraform_radius_edit, suffix="св. лет"),
+                field("Лимит результатов", self.terraform_limit_edit),
+            )
+        )
+        card.body.addWidget(
+            field("Подтип тела", self.terraform_subtype_select)
+        )
+        card.body.addWidget(field("Посадка", self.terraform_landable_select))
+        card.body.addWidget(
+            field("Прибытие", self.terraform_arrival_edit, suffix="св. с")
+        )
+        card.body.addWidget(
+            note(
+                "Радиус 1–500 св. лет, лимит 1–500. Прибытие 0 означает "
+                "«без потолка»."
+            )
+        )
+        return card
+
+    # ------------------------------------------------------------------ state
+
+    def _apply(self, settings: Settings) -> None:
+        self._settings = settings
+        self._loaded_theme = settings.theme
+        self.source_api.setChecked(settings.source != _SOURCE_DATABASE)
+        self.source_database.setChecked(settings.source == _SOURCE_DATABASE)
+        self.database_edit.setText(settings.database_path)
+        self.base_url_edit.setText(settings.base_url)
+        self.jump_edit.setText(f"{settings.jump_range:g}")
+        self.corridor_edit.setText(f"{settings.corridor_ly:g}")
+        self.probability_edit.setText(f"{settings.min_probability:g}")
+        self.max_systems_edit.setText(str(settings.max_systems))
+        self.extended_check.setChecked(settings.extended_atmospheres)
+        index = self.mode_select.findData(settings.mode)
+        self.mode_select.setCurrentIndex(index if index >= 0 else 0)
+        self.neutron_start_edit.setText(settings.neutron_start_system)
+        self.neutron_end_edit.setText(settings.neutron_end_system)
+        self.neutron_jump_edit.setText(f"{settings.neutron_jump_range:g}")
+        self.neutron_check.setChecked(settings.neutron_use_neutron)
+        self.colony_start_edit.setText(settings.colonization_start_system)
+        self.colony_limit_edit.setText(str(settings.colonization_limit))
+        self.colony_hide_check.setChecked(settings.colonization_hide_occupied)
+        self.terraform_start_edit.setText(settings.terraform_start_system)
+        self.terraform_radius_edit.setText(f"{settings.terraform_radius_ly:g}")
+        self.terraform_limit_edit.setText(str(settings.terraform_limit))
+        subtype_index = self.terraform_subtype_select.findData(
+            settings.terraform_subtype
+        )
+        self.terraform_subtype_select.setCurrentIndex(
+            subtype_index if subtype_index >= 0 else 0
+        )
+        landable_index = self.terraform_landable_select.findData(
+            settings.terraform_landable
+        )
+        self.terraform_landable_select.setCurrentIndex(
+            landable_index if landable_index >= 0 else 0
+        )
+        self.terraform_arrival_edit.setText(
+            f"{settings.terraform_max_arrival_ls:g}"
+        )
+        self.theme_dark.setChecked(settings.theme != _THEME_LIGHT)
+        self.theme_light.setChecked(settings.theme == _THEME_LIGHT)
+        self.data_path_edit.setText(str(self.store.directory))
+        self.data_path_edit.setCursorPosition(0)
+        self._source_changed()
+        self._show_warnings()
+        self.save_status.setText(f"Загружено: {self.store.path}")
+
+    def _show_warnings(self) -> None:
+        warnings = list(self.store.warnings)
+        if not warnings:
+            self.warning_label.hide()
+            return
+        self.warning_label.setText("; ".join(warnings))
+        self.warning_label.show()
+
+    def _source_changed(self) -> None:
+        enabled = self.source_database.isChecked()
+        self.database_row.setEnabled(enabled)
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
+    # ------------------------------------------------------------------ browse
+
+    def _browse_database(self) -> None:
+        start = self.database_edit.text().strip() or str(self.store.directory)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Файл локальной базы",
+            start,
+            "SQLite (*.sqlite *.sqlite3 *.db);;Все файлы (*)",
+        )
+        if path:
+            self.database_edit.setText(path)
+
+    def _browse_journal(self) -> None:
+        start = self.journal_edit.text().strip()
+        if not start:
+            standard = default_journal_directory()
+            start = str(standard) if standard is not None else str(Path.home())
+        path = QFileDialog.getExistingDirectory(
+            self, "Папка журнала Elite Dangerous", start
+        )
+        if path:
+            self.journal_edit.setText(path)
+
+    def _open_data_directory(self) -> None:
+        try:
+            path = self.store.ensure_directory()
+        except OSError as exc:
+            self.notified.emit(f"Не удалось открыть папку данных: {exc}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _check_journal(self) -> None:
+        raw = self.journal_edit.text().strip()
+        path = Path(raw) if raw else default_journal_directory()
+        if path is None:
+            self.journal_status.setText(
+                "Стандартная папка журнала не определена на этой платформе."
+            )
+            return
+        if not path.is_dir():
+            self.journal_status.setText(f"Папка не найдена: {path}")
+            return
+        files = sorted(path.glob("Journal*.log"))
+        latest = latest_journal_file(path)
+        if latest is None:
+            self.journal_status.setText(
+                f"Папка найдена, файлов Journal*.log нет: {path}"
+            )
+            return
+        self.journal_status.setText(
+            f"Файлов Journal*.log: {len(files)} · последний: {latest.name}"
+        )
+
+    # ------------------------------------------------------------------ save
+
+    def _reload(self) -> None:
+        self._apply(self.store.load())
+        self.notified.emit("Настройки перечитаны с диска")
+
+    def _collect(self) -> Settings | None:
+        try:
+            jump_range = self._float(
+                self.jump_edit,
+                "Дистанция прыжка должна быть числом не меньше 1",
+                1.0,
+            )
+            corridor = self._float(
+                self.corridor_edit,
+                "Коридор должен быть числом не меньше нуля",
+                0.0,
+            )
+            probability = self._float(
+                self.probability_edit,
+                "Минимальная вероятность должна быть числом от 0 до 1",
+                0.0,
+                1.0,
+            )
+            max_systems = self._integer(
+                self.max_systems_edit,
+                "Максимум систем должен быть целым числом больше нуля",
+                1,
+            )
+            neutron_jump = self._float(
+                self.neutron_jump_edit,
+                "Дистанция нейтронного прыжка должна быть числом от 1 до 200",
+                1.0,
+                200.0,
+            )
+            terraform_radius = self._float(
+                self.terraform_radius_edit,
+                "Радиус поиска должен быть числом от 1 до 500",
+                1.0,
+                MAX_RADIUS_LY,
+            )
+            terraform_limit = self._integer(
+                self.terraform_limit_edit,
+                (
+                    "Лимит результатов должен быть целым числом "
+                    f"от 1 до {TERRAFORM_MAX_LIMIT}"
+                ),
+                1,
+                TERRAFORM_MAX_LIMIT,
+            )
+            terraform_arrival = (
+                0.0
+                if not self.terraform_arrival_edit.text().strip()
+                else self._float(
+                    self.terraform_arrival_edit,
+                    "Дальность прибытия должна быть числом не меньше нуля",
+                    0.0,
+                )
+            )
+            colony_limit = self._integer(
+                self.colony_limit_edit,
+                (
+                    "Лимит колонизации должен быть целым числом "
+                    f"от 1 до {COLONY_MAX_LIMIT}"
+                ),
+                1,
+                COLONY_MAX_LIMIT,
+            )
+        except _Invalid as exc:
+            self.notified.emit(str(exc))
+            return None
+
+        source = (
+            _SOURCE_DATABASE
+            if self.source_database.isChecked()
+            else _SOURCE_API
+        )
+        theme = _THEME_LIGHT if self.theme_light.isChecked() else _THEME_DARK
+        mode = self.mode_select.currentData()
+        subtype = self.terraform_subtype_select.currentData()
+        landable = self.terraform_landable_select.currentData()
+
+        return replace(
+            self._settings,
+            source=source,
+            database_path=self.database_edit.text().strip(),
+            base_url=self.base_url_edit.text().strip(),
+            journal_directory=self.journal_edit.text().strip(),
+            jump_range=jump_range,
+            corridor_ly=corridor,
+            min_probability=probability,
+            max_systems=max_systems,
+            extended_atmospheres=self.extended_check.isChecked(),
+            theme=theme,
+            mode=str(mode or "stratum"),
+            neutron_start_system=self.neutron_start_edit.text().strip(),
+            neutron_end_system=self.neutron_end_edit.text().strip(),
+            neutron_jump_range=neutron_jump,
+            neutron_use_neutron=self.neutron_check.isChecked(),
+            terraform_start_system=self.terraform_start_edit.text().strip(),
+            terraform_radius_ly=terraform_radius,
+            terraform_limit=terraform_limit,
+            terraform_subtype=str(subtype or ""),
+            terraform_landable=str(landable or "any"),
+            terraform_max_arrival_ls=terraform_arrival,
+            colonization_start_system=self.colony_start_edit.text().strip(),
+            colonization_limit=colony_limit,
+            colonization_hide_occupied=self.colony_hide_check.isChecked(),
+        )
+
+    def _save(self) -> None:
+        settings = self._collect()
+        if settings is None:
+            return
+        try:
+            self.store.save(settings)
+        except OSError as exc:
+            self.notified.emit(f"Не удалось сохранить настройки: {exc}")
+            return
+        self._settings = settings
+        self._show_warnings()
+        self.save_status.setText(f"Сохранено: {self.store.path}")
+        self.saved.emit(settings)
+        if settings.theme != self._loaded_theme:
+            self.notified.emit(
+                "Настройки сохранены. Новая тема применится после перезапуска."
+            )
+        else:
+            self.notified.emit("Настройки сохранены")
+
+    # ----------------------------------------------------------------- helpers
+
+    def _float(
+        self,
+        edit: QLineEdit,
+        message: str,
+        minimum: float,
+        maximum: float | None = None,
+    ) -> float:
+        raw = edit.text().strip().replace(",", ".")
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise _Invalid(message) from exc
+        if (
+            not math.isfinite(value)
+            or value < minimum
+            or (maximum is not None and value > maximum)
+        ):
+            raise _Invalid(message)
+        return value
+
+    def _integer(
+        self,
+        edit: QLineEdit,
+        message: str,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int:
+        raw = edit.text().strip()
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise _Invalid(message) from exc
+        if value < minimum or (maximum is not None and value > maximum):
+            raise _Invalid(message)
+        return value
+
+
+__all__ = ["SettingsPage"]

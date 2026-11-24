@@ -80,6 +80,17 @@ def test_the_header_is_not_inside_the_scrolling_holder(root: tk.Tk) -> None:
     assert table._header_frame.master is table._header_canvas
 
 
+def test_the_table_edge_is_the_quiet_one_pixel_panel_border(
+    root: tk.Tk,
+) -> None:
+    table = make_table(root)
+
+    assert table._border.cget("background") == DARK.border_fg
+    inner = table._border.winfo_children()[0]
+    assert int(inner.grid_info()["padx"]) == 1
+    assert int(inner.grid_info()["pady"]) == 1
+
+
 def test_the_header_stays_above_the_rows_after_a_wheel_turn(root: tk.Tk) -> None:
     table = make_table(root)
     header_row = int(table._header_canvas.grid_info()["row"])

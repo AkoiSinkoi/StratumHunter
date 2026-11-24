@@ -170,6 +170,33 @@ def _membership(value: float, low: float, high: float, soft_low: float, soft_hig
     return (soft_high - value) / (soft_high - high)
 
 
+#: The confirmed Stratum envelope ends near 253 K; every seed positive and every
+#: confirmed live find is below it.  The branch gate deliberately stays wider --
+#: a 400 K carbon-dioxide world is still a legal candidate -- but above this
+#: point the prior starts discounting instead of treating the body as equally
+#: likely.  This is a soft ranking term, never a hard cut.
+STRATUM_SOFT_CEILING = 255.0
+
+_CARBON_BRANCHES = frozenset(
+    {"Thin Carbon dioxide", "Thin Sulphur dioxide"}
+)
+
+
+def _temperature_penalty(temperature: float, atmosphere: str) -> float:
+    """Linear discount between the observed envelope and the branch ceiling."""
+    if atmosphere not in _CARBON_BRANCHES:
+        return 1.0
+    rule = predicate.rule_for(atmosphere, include_extended=True)
+    if rule is None or not math.isfinite(rule.max_temperature):
+        return 1.0
+    hard = rule.max_temperature
+    if temperature <= STRATUM_SOFT_CEILING:
+        return 1.0
+    if temperature >= hard:
+        return 0.0
+    return (hard - temperature) / (hard - STRATUM_SOFT_CEILING)
+
+
 @dataclass(frozen=True, slots=True)
 class PriorScorer:
     """Heuristic ranking for a fresh install.
@@ -200,6 +227,7 @@ class PriorScorer:
         p_score = _membership(body.pressure, 0.0, 0.05, -0.001, 0.112)
 
         score = 0.45 * t_score + 0.35 * g_score + 0.20 * p_score
+        penalty = _temperature_penalty(body.temperature, atmosphere)
         if predicate.is_candidate(
             atmosphere=atmosphere,
             gravity=body.gravity,
@@ -208,7 +236,7 @@ class PriorScorer:
             subtype=predicate.HMC_SUBTYPE,
             include_extended=True,
         ):
-            return min(0.92, 0.02 + 0.90 * score)
+            return min(0.92, 0.02 + 0.90 * score * penalty)
         # Outside the gate a body is not a stop at all, so it must rank below
         # every in-gate body regardless of its partial score.
         return min(0.019, 0.002 + 0.02 * score)
@@ -233,7 +261,12 @@ class PriorScorer:
         g_score = _membership(gravity, 0.15, 0.45, 0.03, 0.64)
         p_score = _membership(pressure, 0.0, 0.05, -0.001, 0.112)
         score = 0.45 * t_score + 0.35 * g_score + 0.20 * p_score
-        return min(0.92, 0.02 + 0.90 * score)
+        penalty = 1.0
+        if features[7] > 0.0:
+            penalty = _temperature_penalty(temperature, "Thin Carbon dioxide")
+        elif features[8] > 0.0:
+            penalty = _temperature_penalty(temperature, "Thin Sulphur dioxide")
+        return min(0.92, 0.02 + 0.90 * score * penalty)
 
 
 # --------------------------------------------------------------------------- #

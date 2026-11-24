@@ -1,4 +1,4 @@
-"""One scroll bar for the whole page, and orange outlines on every field."""
+"""One scroll bar for the whole page, and thin outlines on every field."""
 
 from __future__ import annotations
 
@@ -82,23 +82,34 @@ def test_a_short_page_hides_the_bar(root: tk.Tk) -> None:
     assert scroller.offset == 0
 
 
-def test_fields_are_outlined_with_the_theme_orange(root: tk.Tk) -> None:
+def test_fields_and_buttons_keep_a_single_thin_edge(root: tk.Tk) -> None:
     theme = get_theme("dark")
     apply_styles(root, theme)
     style = ttk.Style(root)
 
+    # ``clam`` draws the ``bordercolor`` edge plus a highlight from
+    # ``lightcolor``/``darkcolor``.  Those two match the field background so
+    # the outline is one pixel, not the two-pixel bevel it used to be.
     for name in ("TEntry", "Card.TEntry", "Cell.TEntry"):
         assert style.lookup(name, "bordercolor") == theme.field_border_fg
-        assert style.lookup(name, "lightcolor") == theme.field_border_fg
-        assert style.lookup(name, "darkcolor") == theme.field_border_fg
+        assert style.lookup(name, "lightcolor") == theme.entry_bg
+        assert style.lookup(name, "darkcolor") == theme.entry_bg
+        assert (
+            style.lookup(name, "bordercolor", ["focus"])
+            == theme.field_focus_fg
+        )
+        assert style.lookup(name, "lightcolor", ["focus"]) == theme.entry_bg
+        assert style.lookup(name, "darkcolor", ["focus"]) == theme.entry_bg
+
+    for name in ("TCombobox", "Card.TCombobox"):
+        assert style.lookup(name, "bordercolor") == theme.field_border_fg
+        assert style.lookup(name, "lightcolor") == theme.entry_bg
+        assert style.lookup(name, "darkcolor") == theme.entry_bg
         assert (
             style.lookup(name, "bordercolor", ["focus"])
             == theme.field_focus_fg
         )
 
-    for name in ("TCombobox", "Card.TCombobox"):
-        assert style.lookup(name, "bordercolor") == theme.field_border_fg
-        assert (
-            style.lookup(name, "bordercolor", ["focus"])
-            == theme.field_focus_fg
-        )
+    assert style.lookup("TButton", "bordercolor") == theme.field_border_fg
+    assert style.lookup("TButton", "lightcolor") == theme.button_bg
+    assert style.lookup("TButton", "darkcolor") == theme.button_bg

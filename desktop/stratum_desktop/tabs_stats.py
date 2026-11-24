@@ -11,7 +11,7 @@ from .stats import (
     StatsSnapshot,
     format_credits,
 )
-from .theme import Theme, get_theme
+from .theme import DISPLAY_FONT_FAMILY, Theme, get_theme
 from .widgets import Card, Column, RowSpec, ScrollTable, add_backdrop
 
 DAY_COLUMNS: tuple[Column, ...] = (
@@ -88,7 +88,7 @@ class StatsTab(ttk.Frame):
             textvariable=self.session_finds_var,
             background=palette.panel_bg,
             foreground=palette.accent_fg,
-            font=("Segoe UI", 34, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 34, "bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
         ttk.Label(
@@ -113,7 +113,7 @@ class StatsTab(ttk.Frame):
             textvariable=self.credits_var,
             background=palette.panel_bg,
             foreground=palette.accent_fg,
-            font=("Segoe UI", 24, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 24, "bold"),
             anchor="w",
         ).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(

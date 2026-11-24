@@ -12,11 +12,16 @@ from .active import VerificationStop
 from .arrival import ArrivalSummary
 from .body_card import BodyCardWindow
 from .labeling import BodyLabel
+from .learning import (
+    SeedEnvelopeSummary,
+    load_seed,
+    seed_envelope_summary,
+)
 from .planner import PlanetPick, RoutePlan, SystemCandidates, route_progress
 from .rules import RulePack
 from .ships import ShipContext
 from .tabs_ship import ShipPanel
-from .theme import Theme, get_theme
+from .theme import DISPLAY_FONT_FAMILY, FONT_FAMILY, Theme, get_theme
 from .widgets import (
     Card,
     CardTabs,
@@ -80,6 +85,140 @@ SORT_OPTIONS = {
 #: short, and a table nobody can read helps nobody.  Every scored system stays in
 #: ``_results`` for learning and export -- only the view is cut.
 TOP_SYSTEMS = 10
+
+SEED_ENVELOPE_COLUMNS = ("Ветка", "N", "T, K", "g", "P, атм")
+
+
+class SeedEnvelopeCard(Card):
+    """The route-accuracy "Seed-конверты" table as a route-page card.
+
+    The audit page builds the same table from ``seed_positives.jsonl``.  The
+    card sits beside the current-route card, so the commander can see which
+    temperature, gravity and pressure box the confirmed finds actually occupy
+    without leaving the route screen.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        summary: SeedEnvelopeSummary,
+        theme: Theme | None = None,
+    ) -> None:
+        palette = theme or get_theme(None)
+        super().__init__(
+            master,
+            title="Seed-конверты",
+            theme=palette,
+        )
+        self.theme = palette
+        self.summary_var = tk.StringVar()
+        self.envelope_rows: list[tuple[str, str, str, str, str]] = []
+        self._row_widgets: list[tk.Widget] = []
+
+        self.body.columnconfigure(0, weight=1)
+        tk.Label(
+            self.body,
+            textvariable=self.summary_var,
+            background=palette.panel_bg,
+            foreground=palette.muted_fg,
+            font=(FONT_FAMILY, 9),
+            anchor="w",
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew")
+
+        self._table = ttk.Frame(self.body, style="Card.TFrame")
+        self._table.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        self._table.columnconfigure(0, weight=1)
+        for index, title in enumerate(SEED_ENVELOPE_COLUMNS):
+            tk.Label(
+                self._table,
+                text=title.upper(),
+                background=palette.panel_bg,
+                foreground=palette.muted_fg,
+                font=(DISPLAY_FONT_FAMILY, 8, "bold"),
+                anchor="w" if index == 0 else "e",
+            ).grid(
+                row=0,
+                column=index,
+                sticky="ew" if index == 0 else "e",
+                padx=(0 if index == 0 else 8, 0),
+            )
+        tk.Frame(
+            self._table, height=1, background=palette.border_fg
+        ).grid(row=1, column=0, columnspan=5, sticky="ew", pady=(4, 0))
+
+        self.render(summary)
+
+    def render(self, summary: SeedEnvelopeSummary) -> None:
+        """Rebuild the table from one audit summary."""
+        for widget in self._row_widgets:
+            widget.destroy()
+        self._row_widgets.clear()
+        self.envelope_rows.clear()
+
+        if summary.total:
+            self.summary_var.set(
+                f"Подтверждённых находок: {summary.total} · max T "
+                f"{summary.max_temperature:.2f} K · выше "
+                f"{summary.soft_ceiling:g} K: {summary.above_soft_ceiling}"
+            )
+        else:
+            self.summary_var.set(
+                "Нет данных аудита: seed_positives.jsonl не найден."
+            )
+
+        if not summary.envelopes:
+            label = tk.Label(
+                self._table,
+                text="Нет данных аудита.",
+                background=self.theme.panel_bg,
+                foreground=self.theme.muted_fg,
+                font=(FONT_FAMILY, 9),
+                anchor="w",
+            )
+            label.grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
+            self._row_widgets.append(label)
+            return
+
+        for row_index, atmosphere in enumerate(sorted(summary.envelopes), start=2):
+            item = summary.envelopes[atmosphere]
+            values = (
+                atmosphere,
+                str(int(item["count"])),
+                f"{float(item['min_temperature']):.1f}–"
+                f"{float(item['max_temperature']):.1f}",
+                f"{float(item['min_gravity']):.2f}–"
+                f"{float(item['max_gravity']):.2f}",
+                f"{float(item['min_pressure']):.3f}–"
+                f"{float(item['max_pressure']):.3f}",
+            )
+            self.envelope_rows.append(values)
+            for column, text in enumerate(values):
+                label = tk.Label(
+                    self._table,
+                    text=text,
+                    background=self.theme.panel_bg,
+                    foreground=(
+                        self.theme.accent_fg
+                        if column == 1
+                        else self.theme.text_fg
+                    ),
+                    font=(
+                        DISPLAY_FONT_FAMILY,
+                        9,
+                        "bold" if column == 1 else "normal",
+                    ),
+                    anchor="w" if column == 0 else "e",
+                )
+                label.grid(
+                    row=row_index,
+                    column=column,
+                    sticky="ew" if column == 0 else "e",
+                    padx=(0 if column == 0 else 8, 0),
+                    pady=(4, 0),
+                )
+                self._row_widgets.append(label)
 
 
 class RouteTab(ttk.Frame):
@@ -288,8 +427,23 @@ class RouteTab(ttk.Frame):
         self.ship_panel.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
         self.ship_panel.configure(width=430)
 
-        self.progress_card = ProgressCard(self, theme=self.theme)
-        self.progress_card.grid(row=1, column=0, sticky="ew", pady=(8, 8))
+        # The current-route card used to own the full row.  The seed envelope
+        # table belongs beside it: both answer "where are the confirmed finds",
+        # and the split keeps the rest of the page from growing taller.
+        self.progress_row = ttk.Frame(self)
+        self.progress_row.grid(row=1, column=0, sticky="ew", pady=(8, 8))
+        self.progress_row.columnconfigure(0, weight=1, uniform="route-progress")
+        self.progress_row.columnconfigure(1, weight=1, uniform="route-progress")
+        self.progress_row.rowconfigure(0, weight=1)
+
+        self.progress_card = ProgressCard(self.progress_row, theme=self.theme)
+        self.progress_card.grid(row=0, column=0, sticky="nsew")
+        self.seed_card = SeedEnvelopeCard(
+            self.progress_row,
+            summary=seed_envelope_summary(load_seed()),
+            theme=self.theme,
+        )
+        self.seed_card.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
         controls = self.progress_card.controls
         ttk.Label(controls, text="Сейчас в:", style="CardHint.TLabel").grid(
             row=0, column=0, padx=(0, 6)
@@ -335,7 +489,7 @@ class RouteTab(ttk.Frame):
             textvariable=self.arrival_title_var,
             background=palette.panel_bg,
             foreground=palette.text_fg,
-            font=("Segoe UI", 11, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 11, "bold"),
             anchor="w",
             justify="left",
         ).grid(row=0, column=0, sticky="ew")
@@ -344,7 +498,7 @@ class RouteTab(ttk.Frame):
             textvariable=self.arrival_detail_var,
             background=palette.panel_bg,
             foreground=palette.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         )

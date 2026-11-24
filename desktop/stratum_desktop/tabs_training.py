@@ -29,7 +29,7 @@ from .reviews import (
     RESOLUTION_TITLES,
     RESOLUTION_UNREVIEWED,
 )
-from .theme import Theme, get_theme
+from .theme import MONO_FONT_FAMILY, Theme, get_theme
 from .widgets import Card, CardTabs, Column, RowSpec, ScrollTable, add_backdrop
 
 REVIEW_COLUMNS: tuple[Column, ...] = (
@@ -150,6 +150,8 @@ class TrainingTab(ttk.Frame):
         self._build_bias_page(self._bias_page)
         self._tabs.add(self._bias_page, text="Смещение")
 
+        add_backdrop(self, self.theme)
+
     # ------------------------------------------------------------------ #
     # Construction
     # ------------------------------------------------------------------ #
@@ -203,7 +205,7 @@ class TrainingTab(ttk.Frame):
             foreground=self.theme.text_fg,
             insertbackground=self.theme.text_fg,
             relief="flat",
-            font=("Consolas", 9),
+            font=(MONO_FONT_FAMILY, 9),
             padx=8,
             pady=6,
         )
@@ -274,7 +276,7 @@ class TrainingTab(ttk.Frame):
             foreground=self.theme.text_fg,
             insertbackground=self.theme.text_fg,
             relief="flat",
-            font=("Consolas", 9),
+            font=(MONO_FONT_FAMILY, 9),
             padx=8,
             pady=6,
         )

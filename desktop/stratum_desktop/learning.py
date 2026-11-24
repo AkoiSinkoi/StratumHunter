@@ -30,13 +30,20 @@ from __future__ import annotations
 
 import json
 import zlib
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .filter import normalise_atmosphere
 from .galaxy import Body
-from .model import PriorScorer, TrainingRow, extract_features
+from .model import (
+    STRATUM_SOFT_CEILING,
+    PriorScorer,
+    TrainingRow,
+    extract_features,
+)
 from .schema import (
     CURRENT_SCHEMA_VERSION,
     UnsupportedSchema,
@@ -210,6 +217,65 @@ def load_seed(path: Path | None = None) -> list[Body]:
     except OSError:
         return []
     return bodies
+
+
+@dataclass(frozen=True, slots=True)
+class SeedEnvelopeSummary:
+    """The observed seed envelope, shared by the audit and the route tab."""
+
+    total: int
+    max_temperature: float
+    above_soft_ceiling: int
+    soft_ceiling: float
+    envelopes: dict[str, dict[str, float | int]]
+
+
+def seed_envelope_summary(bodies: list[Body]) -> SeedEnvelopeSummary:
+    """Group confirmed seed bodies by atmosphere and measure their T/g/P box."""
+    grouped: dict[str, list[Body]] = defaultdict(list)
+    for body in bodies:
+        grouped[normalise_atmosphere(body.atmosphere)].append(body)
+
+    envelopes: dict[str, dict[str, float | int]] = {}
+    for atmosphere, items in sorted(grouped.items()):
+        temperatures = [
+            float(item.temperature)
+            for item in items
+            if item.temperature is not None
+        ]
+        gravities = [
+            float(item.gravity) for item in items if item.gravity is not None
+        ]
+        pressures = [
+            float(item.pressure) for item in items if item.pressure is not None
+        ]
+        envelopes[atmosphere] = {
+            "count": len(items),
+            "min_temperature": min(temperatures) if temperatures else 0.0,
+            "max_temperature": max(temperatures) if temperatures else 0.0,
+            "min_gravity": min(gravities) if gravities else 0.0,
+            "max_gravity": max(gravities) if gravities else 0.0,
+            "min_pressure": min(pressures) if pressures else 0.0,
+            "max_pressure": max(pressures) if pressures else 0.0,
+        }
+
+    all_temperatures = [
+        float(body.temperature)
+        for body in bodies
+        if body.temperature is not None
+    ]
+    return SeedEnvelopeSummary(
+        total=len(bodies),
+        max_temperature=max(all_temperatures) if all_temperatures else 0.0,
+        above_soft_ceiling=sum(
+            1
+            for body in bodies
+            if body.temperature is not None
+            and body.temperature > STRATUM_SOFT_CEILING
+        ),
+        soft_ceiling=STRATUM_SOFT_CEILING,
+        envelopes=envelopes,
+    )
 
 
 def seed_training_rows(bodies: list[Body]) -> list[TrainingRow]:

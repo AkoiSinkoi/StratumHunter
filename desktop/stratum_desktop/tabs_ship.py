@@ -21,7 +21,7 @@ from .ships import (
     jump_text,
     ship_profile,
 )
-from .theme import Theme
+from .theme import DISPLAY_FONT_FAMILY, FONT_FAMILY, Theme
 from .widgets import Card
 
 
@@ -90,7 +90,7 @@ class ShipPanel(Card):
             textvariable=self.ship_var,
             background=theme.panel_bg,
             foreground=theme.accent_fg,
-            font=("Segoe UI", 13, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 13, "bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="ew")
         tk.Label(
@@ -98,7 +98,7 @@ class ShipPanel(Card):
             textvariable=self.custom_var,
             background=theme.panel_bg,
             foreground=theme.text_fg,
-            font=("Segoe UI", 10),
+            font=(FONT_FAMILY, 10),
             anchor="w",
         ).grid(row=1, column=0, sticky="ew", pady=(1, 6))
 
@@ -128,7 +128,7 @@ class ShipPanel(Card):
                 textvariable=variable,
                 background=theme.panel_bg,
                 foreground=theme.text_fg,
-                font=("Segoe UI", 10, "bold"),
+                font=(DISPLAY_FONT_FAMILY, 10, "bold"),
                 anchor="w",
             ).grid(
                 row=line,
@@ -142,7 +142,7 @@ class ShipPanel(Card):
             textvariable=self.description_var,
             background=theme.panel_bg,
             foreground=theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             justify="left",
             anchor="nw",
             wraplength=360,

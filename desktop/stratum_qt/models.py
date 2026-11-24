@@ -1,0 +1,271 @@
+"""Qt table models for the systems and top-planets views."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
+
+from stratum_desktop.planner import PlanetPick, RoutePlan, SystemCandidates
+
+from .data import RouteSnapshot
+from .theme import DISPLAY, PALETTE
+
+
+@dataclass(frozen=True)
+class Column:
+    title: str
+    width: int
+    align: Qt.AlignmentFlag = Qt.AlignLeft | Qt.AlignVCenter
+
+
+class TableModel(QAbstractTableModel):
+    def __init__(
+        self,
+        columns: list[Column],
+        rows: list[list[str]] | None = None,
+        *,
+        editable_columns: set[int] | None = None,
+        accent_columns: set[int] | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.columns = columns
+        self.rows = rows or []
+        self.editable_columns = editable_columns or set()
+        self.accent_columns = accent_columns or set()
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self.columns)
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):  # noqa: ANN201
+        if not index.isValid():
+            return None
+        if role == Qt.DisplayRole:
+            return self.rows[index.row()][index.column()]
+        if role == Qt.TextAlignmentRole:
+            return int(self.columns[index.column()].align)
+        if role == Qt.ForegroundRole and index.column() in self.accent_columns:
+            return QColor(PALETTE.accent_fg)
+        if role == Qt.FontRole and index.column() in self.accent_columns:
+            font = QFont(DISPLAY, 9)
+            font.setBold(True)
+            return font
+        return None
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):  # noqa: N802, ANN201
+        if orientation != Qt.Horizontal or role != Qt.DisplayRole:
+            return None
+        return self.columns[section].title
+
+    def flags(self, index: QModelIndex) -> Qt.ItemFlags:
+        flags = super().flags(index)
+        if index.column() in self.editable_columns:
+            flags |= Qt.ItemIsEditable
+        return flags
+
+    def setData(self, index: QModelIndex, value, role: int = Qt.EditRole) -> bool:  # noqa: N802
+        if not index.isValid() or role != Qt.EditRole:
+            return False
+        if index.column() not in self.editable_columns:
+            return False
+        text = str(value).strip()
+        self.rows[index.row()][index.column()] = text
+        self.dataChanged.emit(index, index, [Qt.DisplayRole, Qt.EditRole])
+        return True
+
+    def set_rows(self, rows: list[list[str]]) -> None:
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+
+class DataTable(QTableView):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setShowGrid(False)
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.setWordWrap(False)
+        self.setSortingEnabled(False)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(29)
+        self.horizontalHeader().setFixedHeight(33)
+        self.horizontalHeader().setStretchLastSection(False)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.horizontalHeader().setHighlightSections(False)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.viewport().setAutoFillBackground(False)
+        self.viewport().setStyleSheet("background: transparent;")
+
+    def stretch_all(self) -> None:
+        """Share the width between every column (small tables)."""
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+
+    def stretch_section(self, section: int) -> None:
+        """Let one column absorb the width left by the fixed ones."""
+        self.horizontalHeader().setSectionResizeMode(
+            section, QHeaderView.Stretch
+        )
+
+    def set_spec(self, columns: list[Column], rows: list[list[str]], **kwargs) -> TableModel:
+        old = self.model()
+        model = TableModel(columns, rows, parent=self, **kwargs)
+        self.setModel(model)
+        for index, column in enumerate(columns):
+            self.setColumnWidth(index, column.width)
+        if old is not None:
+            old.deleteLater()
+        return model
+
+
+# --------------------------------------------------------------------------- #
+# Row builders
+# --------------------------------------------------------------------------- #
+
+SYSTEM_COLUMNS: list[Column] = [
+    Column("№", 40, Qt.AlignCenter),
+    Column("Система", 190),
+    Column("От старта, св. лет", 120, Qt.AlignCenter),
+    Column("Прыжков", 78, Qt.AlignCenter),
+    Column("Планет", 65, Qt.AlignCenter),
+    Column("Лучшая планета", 170),
+    Column("T, K", 70, Qt.AlignCenter),
+    Column("g", 60, Qt.AlignCenter),
+    Column("P, атм", 82, Qt.AlignCenter),
+    Column("Атмосфера", 150),
+    Column("До прибытия, ls", 110, Qt.AlignCenter),
+    Column("Вероятность", 98, Qt.AlignCenter),
+    Column("Топ-10", 66, Qt.AlignCenter),
+    Column("Найдено", 70, Qt.AlignCenter),
+]
+
+PLANET_COLUMNS: list[Column] = [
+    Column("№", 40, Qt.AlignCenter),
+    Column("Система", 190),
+    Column("Планета", 200),
+    Column("Вероятность", 98, Qt.AlignCenter),
+    Column("Класс", 82, Qt.AlignCenter),
+    Column("T, K", 70, Qt.AlignCenter),
+    Column("g", 60, Qt.AlignCenter),
+    Column("P, атм", 82, Qt.AlignCenter),
+    Column("Атмосфера", 150),
+    Column("До прибытия, ls", 110, Qt.AlignCenter),
+    Column("Прыжков", 78, Qt.AlignCenter),
+]
+
+SORT_OPTIONS = {
+    "Порядок облёта": "tour",
+    "Сначала много планет": "bodies",
+    "Сначала близко к старту": "distance",
+    "Сначала вероятные системы": "probability",
+}
+
+
+def ordered_results(
+    snapshot: RouteSnapshot, mode: str = "tour", limit: int = 10
+) -> list[SystemCandidates]:
+    order = {hop.system.id64: index for index, hop in enumerate(snapshot.plan.hops)}
+    items = list(snapshot.results)
+    if mode == "bodies":
+        items.sort(key=lambda item: (-len(item.bodies), -item.system_probability))
+    elif mode == "distance":
+        items.sort(key=lambda item: (item.distance_from_start, -item.system_probability))
+    elif mode == "probability":
+        items.sort(key=lambda item: (-item.system_probability, -item.expected_finds))
+    else:
+        items.sort(key=lambda item: order.get(item.system.id64, 999))
+    return items[:limit]
+
+
+def _number(value: float | None, digits: int = 1) -> str:
+    if value is None:
+        return "-"
+    return f"{value:.{digits}f}"
+
+
+def system_rows(
+    snapshot: RouteSnapshot, mode: str = "tour"
+) -> tuple[list[list[str]], set[int]]:
+    listed = ordered_results(snapshot, mode)
+    top_systems: dict[int, int] = {}
+    for pick in snapshot.picks:
+        top_systems.setdefault(pick.system.id64, pick.rank)
+    rows: list[list[str]] = []
+    for index, item in enumerate(listed, start=1):
+        best = item.best
+        rank = top_systems.get(item.system.id64)
+        rows.append(
+            [
+                str(index),
+                item.system.name,
+                f"{item.distance_from_start:.0f}",
+                str(item.jumps),
+                str(len(item.bodies)),
+                best.body.name if best else "-",
+                _number(best.body.temperature if best else None),
+                _number(best.body.gravity if best else None, 3),
+                _number(best.body.pressure if best else None, 4),
+                best.body.atmosphere if best else "-",
+                _number(best.body.distance_to_arrival if best else None, 0),
+                f"{item.system_probability:.0%}" if item.bodies else "-",
+                f"#{rank}" if rank else "",
+                "",
+            ]
+        )
+    accent = {11, 12}
+    return rows, accent
+
+
+def planet_rows(
+    snapshot: RouteSnapshot,
+) -> tuple[list[list[str]], set[int]]:
+    rows: list[list[str]] = []
+    for pick in snapshot.picks:
+        body = pick.body
+        rows.append(
+            [
+                str(pick.rank),
+                pick.system.name,
+                body.name,
+                f"{pick.probability:.0%}",
+                "высокий" if pick.tier == "high" else "обычный",
+                _number(body.temperature),
+                _number(body.gravity, 3),
+                _number(body.pressure, 4),
+                body.atmosphere or "-",
+                _number(body.distance_to_arrival, 0),
+                str(pick.jumps),
+            ]
+        )
+    return rows, {3}
+
+
+def planet_name(pick: PlanetPick) -> str:
+    return pick.body.name
+
+
+def plan_title(plan: RoutePlan) -> str:
+    return f"{plan.start.name} → {plan.end.name}"
+
+
+__all__ = [
+    "Column",
+    "DataTable",
+    "PLANET_COLUMNS",
+    "SORT_OPTIONS",
+    "SYSTEM_COLUMNS",
+    "TableModel",
+    "ordered_results",
+    "planet_rows",
+    "system_rows",
+]

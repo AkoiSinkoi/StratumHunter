@@ -2,8 +2,8 @@
 
 The dark theme exists so the screen is comfortable to read for a long session,
 and "comfortable" has a number: WCAG AA wants 4.5:1 for body text.  These tests
-fail if a future palette tweak makes a table unreadable, or turns the blue
-corner glow of the reference board back into a flat grey ramp.
+fail if a future palette tweak makes a table unreadable, or turns the cool and
+gray glows of the reference dashboard back into a flat grey ramp.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ DARK_SURFACES = (
     DARK.window_bg,
     DARK.gradient_center_bg,
     DARK.gradient_corner_bg,
+    DARK.gradient_warm_bg,
     DARK.panel_bg,
     DARK.panel_start_bg,
     DARK.panel_end_bg,
@@ -79,37 +80,50 @@ def test_light_theme_is_readable_too() -> None:
 def test_dark_background_is_actually_dark() -> None:
     assert luminance(DARK.window_bg) < 0.02
     assert luminance(DARK.cell_bg) < 0.02
-    # The glow is the brightest the backdrop ever gets, so it has to stay dark
-    # enough for the green headings to read against it.
+    # The glows are the brightest the backdrop ever gets, so they have to
+    # stay dark enough for the pale blue headings to read against them.
     assert luminance(DARK.gradient_corner_bg) < 0.10
+    assert luminance(DARK.gradient_warm_bg) < 0.10
     assert luminance(DARK.gradient_center_bg) < luminance(DARK.gradient_corner_bg)
+    assert luminance(DARK.gradient_center_bg) < luminance(DARK.gradient_warm_bg)
     assert luminance(DARK.window_bg) < luminance(DARK.text_fg)
 
 
 def test_background_gradients_are_visible_but_subtle() -> None:
-    # The reference board runs black along one diagonal and opens into a blue
-    # glow in the other two corners: visible, but not a pattern behind cards.
-    for theme in (DARK, LIGHT):
-        backdrop = contrast_ratio(
-            theme.gradient_center_bg, theme.gradient_corner_bg
-        )
-        cards = contrast_ratio(theme.panel_start_bg, theme.panel_end_bg)
-        if theme.name == "dark":
-            assert 1.30 < backdrop < 2.20, theme.name
-        else:
-            # On white a strong glow reads as a stain, so the light palette
-            # keeps the same shape with a much shallower ramp.
-            assert 1.05 < backdrop < 1.60, theme.name
-        assert 1.01 < cards < 1.25, theme.name
+    # The dashboard runs black along one diagonal and opens into an indigo
+    # glow on one side and a neutral gray glow on the other: visible, but not
+    # a pattern behind cards.  The light palette deliberately has no shared
+    # backdrop at all.
+    backdrop = contrast_ratio(
+        DARK.gradient_center_bg, DARK.gradient_corner_bg
+    )
+    warm = contrast_ratio(DARK.gradient_center_bg, DARK.gradient_warm_bg)
+    cards = contrast_ratio(DARK.panel_start_bg, DARK.panel_end_bg)
+    assert 1.30 < backdrop < 2.20
+    assert 1.30 < warm < 2.20
+    assert 1.01 < cards < 1.25
+    assert LIGHT.gradient_center_bg == LIGHT.gradient_corner_bg
+    assert LIGHT.gradient_center_bg == LIGHT.gradient_warm_bg
+    assert LIGHT.gradient_center_bg == LIGHT.window_bg
 
 
 def test_dark_backdrop_glows_blue_in_the_corners() -> None:
-    # Blue is the brightest channel both in the glow and along the dark
+    # Blue is the brightest channel in the cool glow and along the dark
     # diagonal, which is what gives the board its cold sci-fi cast.
     for surface in (DARK.gradient_center_bg, DARK.gradient_corner_bg):
         text = surface.lstrip("#")
         red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
         assert blue > green > red, surface
+
+
+def test_dark_backdrop_has_a_neutral_gray_on_the_opposite_side() -> None:
+    # The second glow is deliberately neutral: it is the gray counterweight
+    # that keeps the dashboard from reading as one flat blue wash without
+    # turning the board back into a warm orange smear.
+    text = DARK.gradient_warm_bg.lstrip("#")
+    channels = tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
+    assert max(channels) - min(channels) <= 8, DARK.gradient_warm_bg
+    assert max(channels) >= 24, DARK.gradient_warm_bg
 
 
 def test_dark_surfaces_are_cool_tinted_not_neutral_grey() -> None:
@@ -138,13 +152,13 @@ def test_table_stripes_and_cards_are_visible_but_quiet() -> None:
     assert contrast_ratio(DARK.header_bg, DARK.row_bg) > 1.05
 
 
-def test_dark_headings_and_outlines_are_bright_green() -> None:
-    # The user asked for green headings and outlines on the dark board; body
-    # text stays a cool near-white so long paragraphs do not vibrate.
+def test_dark_headings_and_outlines_are_bright_blue() -> None:
+    # The dashboard uses pale blue headings and outlines on the dark board;
+    # body text stays a cool near-white so long paragraphs do not vibrate.
     for colour in (DARK.accent_fg, DARK.field_border_fg, DARK.field_focus_fg):
         text = colour.lstrip("#")
         red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
-        assert green > red and green > blue, colour
+        assert blue > green > red, colour
     text = DARK.text_fg.lstrip("#")
     red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
     assert blue >= green >= red, DARK.text_fg
@@ -153,16 +167,11 @@ def test_dark_headings_and_outlines_are_bright_green() -> None:
 @pytest.mark.parametrize("theme", (DARK, LIGHT))
 def test_fields_have_a_coloured_edge_not_a_grey_one(theme: Theme) -> None:
     # The white outline of the default ttk field is what the field must not
-    # look like: each theme keeps its own hue instead of a grey edge.  The
-    # terminal palette uses green; on white a warm line reads too hard, so
-    # the light palette takes a calm blue instead.
+    # look like: each theme keeps its own blue hue instead of a grey edge.
     assert theme.field_border_fg != theme.border_fg
     text = theme.field_border_fg.lstrip("#")
     red, green, blue = (int(text[index : index + 2], 16) for index in (0, 2, 4))
-    if theme.name == "light":
-        assert blue > green > red, theme.field_border_fg
-    else:
-        assert green > red and green > blue, theme.field_border_fg
+    assert blue > green > red, theme.field_border_fg
 
 
 def test_themes_are_registered_by_name() -> None:

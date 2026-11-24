@@ -102,6 +102,33 @@ def test_the_results_table_is_half_of_its_former_height(tab: RouteTab) -> None:
     assert tab.planets_table.height == 320
 
 
+def test_the_current_route_row_is_split_into_two_equal_columns(tab: RouteTab) -> None:
+    assert tab.progress_row.grid_columnconfigure(0)["weight"] == 1
+    assert tab.progress_row.grid_columnconfigure(1)["weight"] == 1
+    assert (
+        tab.progress_row.grid_columnconfigure(0)["uniform"]
+        == tab.progress_row.grid_columnconfigure(1)["uniform"]
+    )
+    assert int(tab.progress_card.grid_info()["column"]) == 0
+    assert int(tab.seed_card.grid_info()["column"]) == 1
+
+
+def test_the_seed_card_renders_the_route_accuracy_envelopes(tab: RouteTab) -> None:
+    assert "204" in tab.seed_card.summary_var.get()
+    assert [row[0] for row in tab.seed_card.envelope_rows] == [
+        "Thin Ammonia",
+        "Thin Carbon dioxide",
+        "Thin Sulphur dioxide",
+    ]
+    assert tab.seed_card.envelope_rows[0] == (
+        "Thin Ammonia",
+        "54",
+        "165.0–175.2",
+        "0.16–0.36",
+        "0.001–0.008",
+    )
+
+
 def system(system_id: int, name: str, distance: float = 0.0) -> SystemRef:
     return SystemRef(
         id64=system_id, name=name, x=distance, y=0.0, z=0.0

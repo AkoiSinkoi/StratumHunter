@@ -37,6 +37,7 @@ from .galaxy import (
 from .model import Scorer
 
 Progress = Callable[[int, int, str], None]
+EdgeCost = Callable[[SystemRef, SystemRef], float]
 
 #: Shares of the tour's progress bar.  The body search owns the first part: it
 #: is the only stage that talks to the network for a long time.  The jump counts
@@ -84,6 +85,28 @@ _QUERY_SLACK = 1.15
 #: answer takes Spansh a couple of seconds; six hides that latency without
 #: turning the route into a scraper.
 _PARALLEL_WORKERS = 6
+
+#: One thousand light-seconds is roughly the scale on which a body is close to
+#: its arrival star; the in-system cost is normalised against it so it can be
+#: added to a jump count without pretending to know the ship's real speed.
+ARRIVAL_COST_SCALE = 1000.0
+
+
+@dataclass(frozen=True, slots=True)
+class RouteCost:
+    """How a stop is valued against the travel it costs.
+
+    ``expected_finds`` alone favours a rich system a long way out; the tour is
+    local and a jump is a real interruption.  The score is expected finds per
+    cost unit, where one jump costs ``jump_weight`` and one thousand light
+    seconds of in-system travel costs ``arrival_weight``.  Both are dimensionless
+    by design: the model has no trustworthy wall-clock estimate for either, so
+    the defaults encode ordering, not minutes.
+    """
+
+    jump_weight: float = 1.0
+    arrival_weight: float = 0.05
+
 
 _Item = TypeVar("_Item")
 _Result = TypeVar("_Result")
@@ -212,6 +235,32 @@ class SystemCandidates:
     def best(self) -> BodyScore | None:
         return self.bodies[0] if self.bodies else None
 
+    @property
+    def arrival_ls(self) -> float:
+        """Summed arrival distance of the candidate bodies, in light-seconds.
+
+        The bodies are separate landings, so their in-system travel adds up.
+        Unknown distances contribute nothing rather than a guessed average.
+        """
+        total = 0.0
+        for scored in self.bodies:
+            value = scored.body.distance_to_arrival
+            if value is not None and math.isfinite(value) and value > 0.0:
+                total += value
+        return total
+
+    def route_value(self, cost: RouteCost, *, jump_range: float) -> float:
+        """Expected finds per jump plus in-system travel, for ranking."""
+        jumps = _estimated_jumps(self.distance_from_start, jump_range)
+        units = (
+            1.0
+            + max(0.0, cost.jump_weight) * jumps
+            + max(0.0, cost.arrival_weight) * self.arrival_ls / ARRIVAL_COST_SCALE
+        )
+        if units <= 0.0:
+            return 0.0
+        return self.expected_finds / units
+
 
 # --------------------------------------------------------------------------- #
 # Tour: the best systems around the start
@@ -239,6 +288,7 @@ def plan_system_tour(
     *,
     min_probability: float = 0.0,
     max_systems: int = TOUR_SYSTEMS,
+    route_cost: RouteCost = RouteCost(),
     ring_jumps: float = RING_JUMPS,
     max_rings: int = _MAX_RINGS,
     max_pages: int = _MAX_SEARCH_PAGES,
@@ -293,12 +343,14 @@ def plan_system_tour(
     and the walk normally ends long before that because it runs out of new
     systems.
 
-    Systems are ranked by the sum of their planets' probabilities: four
-    candidates beat one, even if that one planet is the single best of the two.
-    The start itself is never a stop -- the commander is already there, and a
-    zero-jump leg would only take one of the ten slots.
-    The visit order is a nearest-neighbour tour polished by 2-opt, so the ten
-    stops cost as few jumps as the geometry allows.
+    Systems are ranked by expected finds per unit of travel: a rich system
+    still beats a poor one, but a long leg and a distant arrival body are paid
+    for, so a slightly worse system next door can win.  The start itself is
+    never a stop -- the commander is already there, and a zero-jump leg would
+    only take one of the ten slots.
+    The visit order is a nearest-neighbour tour polished by 2-opt over estimated
+    jump counts, so the ten stops cost as few jumps as the geometry allows; the
+    final legs are then counted against the real star map.
     """
     if jump_range <= 0:
         raise PlannerError("Дистанция прыжка должна быть больше нуля")
@@ -422,6 +474,8 @@ def plan_system_tour(
                 scorer,
                 min_probability=min_probability,
                 extended_atmospheres=extended_atmospheres,
+                cost=route_cost,
+                jump_range=jump_range,
             )
             if item.system.id64 != start.id64
         ]
@@ -503,7 +557,15 @@ def plan_system_tour(
             f"{_rings_word(rings)} по {radius:.0f} св. лет"
         )
 
-    stops = tour_order(start, [item.system for item in chosen])
+    stops = tour_order(
+        start,
+        [item.system for item in chosen],
+        edge_cost=lambda first, second: float(
+            _estimated_jumps(
+                math.dist(first.position, second.position), jump_range
+            )
+        ),
+    )
     by_id = {item.system.id64: item for item in chosen}
     legs: list[tuple[SystemRef, SystemRef]] = [(start, stops[0])]
     legs.extend(zip(stops, stops[1:]))
@@ -552,8 +614,15 @@ def rank_systems(
     *,
     min_probability: float = 0.0,
     extended_atmospheres: bool = False,
+    cost: RouteCost | None = None,
+    jump_range: float = 20.0,
 ) -> list[SystemCandidates]:
-    """Score every body and sort systems by the sum of their probabilities."""
+    """Score every body and sort systems for the route.
+
+    Without ``cost`` the order is the historical sum of probabilities.  The
+    tour passes a :class:`RouteCost`, which discounts the sum by estimated jumps
+    from the start and by the candidate bodies' arrival distances.
+    """
     ranked: list[SystemCandidates] = []
     for system_id, candidates in bodies.items():
         system = systems.get(system_id)
@@ -599,13 +668,25 @@ def rank_systems(
                 jumps=0,
             )
         )
-    ranked.sort(
-        key=lambda item: (
-            -item.expected_finds,
-            -item.system_probability,
-            item.distance_from_start,
+    if cost is None:
+        ranked.sort(
+            key=lambda item: (
+                -item.expected_finds,
+                -item.system_probability,
+                item.distance_from_start,
+            )
         )
-    )
+    else:
+        # A stable secondary key keeps a tie on distance and not on dictionary
+        # order: the ring walk can return the same systems in any sequence.
+        ranked.sort(
+            key=lambda item: (
+                -item.route_value(cost, jump_range=jump_range),
+                -item.expected_finds,
+                -item.system_probability,
+                item.distance_from_start,
+            )
+        )
     return ranked
 
 
@@ -623,13 +704,20 @@ def _outward(start: SystemRef, systems: Iterable[SystemRef]) -> SystemRef | None
 
 
 def tour_order(
-    start: SystemRef, systems: Sequence[SystemRef]
+    start: SystemRef,
+    systems: Sequence[SystemRef],
+    *,
+    edge_cost: EdgeCost | None = None,
 ) -> list[SystemRef]:
     """Visit order from ``start``: nearest neighbour, then 2-opt.
 
     The commander is still sitting at the start when the route is planned, so
     the order is free to change: a greedy walk is only a first guess, and 2-opt
     removes the crossings that would otherwise cost jumps.
+
+    ``edge_cost`` lets the caller measure a leg in jumps instead of light
+    years; the default remains Euclidean so a caller that only has coordinates
+    keeps the old behaviour.
 
     Every system is visited once.  The rings overlap by design -- each one is
     built around the previous edge -- so the same system arrives twice, and a
@@ -646,21 +734,30 @@ def tour_order(
     order: list[SystemRef] = []
     here = start
     while remaining:
-        index = min(
-            range(len(remaining)),
-            key=lambda item: math.dist(
-                here.position, remaining[item].position
-            ),
-        )
+        def leg_key(item: int) -> tuple[float, float]:
+            target = remaining[item]
+            distance = math.dist(here.position, target.position)
+            if edge_cost is None:
+                return distance, 0.0
+            # The distance is a deterministic tie-break between two systems
+            # that cost the same number of jumps.
+            return edge_cost(here, target), distance
+
+        index = min(range(len(remaining)), key=leg_key)
         here = remaining.pop(index)
         order.append(here)
-    return _two_opt(start, order)
+    return _two_opt(start, order, edge_cost=edge_cost)
 
 
-def _two_opt(start: SystemRef, order: list[SystemRef]) -> list[SystemRef]:
+def _two_opt(
+    start: SystemRef,
+    order: list[SystemRef],
+    *,
+    edge_cost: EdgeCost | None = None,
+) -> list[SystemRef]:
     """Reverse segments while the path gets shorter; the start stays first."""
     nodes = [start, *order]
-    best = _path_length(nodes)
+    best = _path_length(nodes, edge_cost=edge_cost)
     improved = True
     while improved:
         improved = False
@@ -671,7 +768,7 @@ def _two_opt(start: SystemRef, order: list[SystemRef]) -> list[SystemRef]:
                     + list(reversed(nodes[first + 1 : last + 1]))
                     + nodes[last + 1 :]
                 )
-                length = _path_length(candidate)
+                length = _path_length(candidate, edge_cost=edge_cost)
                 if length + 1e-9 < best:
                     nodes = candidate
                     best = length
@@ -679,11 +776,29 @@ def _two_opt(start: SystemRef, order: list[SystemRef]) -> list[SystemRef]:
     return nodes[1:]
 
 
-def _path_length(nodes: Sequence[SystemRef]) -> float:
+def _path_length(
+    nodes: Sequence[SystemRef], *, edge_cost: EdgeCost | None = None
+) -> float:
+    if edge_cost is not None:
+        return sum(
+            edge_cost(first, second)
+            for first, second in zip(nodes, nodes[1:])
+        )
     return sum(
         math.dist(first.position, second.position)
         for first, second in zip(nodes, nodes[1:])
     )
+
+
+def _estimated_jumps(distance: float, jump_range: float) -> int:
+    """Straight-line jump count: a lower bound, used for ranking and ordering."""
+    if distance <= 0.0:
+        return 0
+    if jump_range <= 0.0:
+        return 1
+    if distance <= jump_range:
+        return 1
+    return max(1, int(math.ceil(distance / jump_range)))
 
 
 def _leg_jumps(
@@ -693,9 +808,9 @@ def _leg_jumps(
     distance = math.dist(start.position, end.position)
     if distance <= 0.0:
         return 0
-    if distance <= jump_range:
+    estimate = _estimated_jumps(distance, jump_range)
+    if estimate == 1:
         return 1
-    estimate = max(1, int(math.ceil(distance / jump_range)))
     try:
         marched = _march_jumps(galaxy, start, end, jump_range)
     except GalaxyError:
@@ -1520,6 +1635,7 @@ __all__ = [
     "PlanetPick",
     "PlannerError",
     "RingResult",
+    "RouteCost",
     "RoutePlan",
     "RouteProgress",
     "SystemCandidates",

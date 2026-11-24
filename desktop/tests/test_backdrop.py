@@ -1,9 +1,10 @@
-"""The painted page backdrop: the reference glow has to reach the canvas.
+"""The painted page backdrop: the reference glows have to reach the canvas.
 
 Tk has no transparency, so the gradient is a canvas under the page.  These
 tests check that it is really painted, that it runs dark along one diagonal and
-bright towards the two other corners, and that :func:`add_backdrop` stretches
-it across the page and keeps it behind the widgets.
+opens into a cool and a neutral-gray corner, and that :func:`add_backdrop`
+stretches it across the page and keeps it behind the widgets.  The light theme
+is the opposite case: the same surface, but deliberately flat.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ def test_the_backdrop_is_a_ramp_between_a_dark_diagonal_and_glowing_corners(
 
 def test_a_resize_repaints_instead_of_stacking_stripes(root: tk.Tk) -> None:
     root.geometry("240x180+5000+5000")
-    canvas = GradientCanvas(root, theme=LIGHT)
+    canvas = GradientCanvas(root, theme=DARK)
     canvas.pack(fill="both", expand=True)
     root.update()
     first = len(canvas.find_withtag("gradient"))
@@ -80,6 +81,19 @@ def test_a_resize_repaints_instead_of_stacking_stripes(root: tk.Tk) -> None:
     second = len(canvas.find_withtag("gradient"))
     assert second > 0
     assert second != first
+
+
+def test_the_light_backdrop_is_plain_window_colour(root: tk.Tk) -> None:
+    # The light theme keeps the layout and cards but deliberately drops the
+    # shared glow: the window colour is the whole backdrop.
+    canvas = GradientCanvas(root, theme=LIGHT)
+    canvas.pack(fill="both", expand=True)
+    root.update()
+
+    fills = {
+        canvas.itemcget(item, "fill") for item in canvas.find_withtag("gradient")
+    }
+    assert fills == {LIGHT.window_bg}
 
 
 def test_add_backdrop_covers_the_page_and_sits_behind_it(root: tk.Tk) -> None:

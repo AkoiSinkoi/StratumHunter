@@ -7,8 +7,9 @@ from tkinter import ttk
 from typing import Callable, cast
 
 from .connectivity import ServiceStatus
-from .theme import Theme
+from .theme import DISPLAY_FONT_FAMILY, FONT_FAMILY, Theme
 from .widgets import RoundedFrame, StatusPill, apply_styles
+from .window_chrome import DIALOG_ALPHA, apply_window_alpha
 
 
 class ServicesWindow(tk.Toplevel):
@@ -31,14 +32,16 @@ class ServicesWindow(tk.Toplevel):
         self._on_close = on_close
         self._rows: dict[str, tuple[tk.Label, tk.Label]] = {}
         self._panels: dict[str, RoundedFrame] = {}
+        self._dots: dict[str, tk.Canvas] = {}
         self._statuses = statuses
 
         self.title("Stratum Hunter — доступность сервисов")
         self.configure(background=theme.window_bg)
-        self.geometry("760x430")
-        self.minsize(620, 380)
+        self.geometry("760x500")
+        self.minsize(620, 440)
         self.transient(cast(tk.Wm, master))
         apply_styles(self, theme)
+        apply_window_alpha(self, DIALOG_ALPHA)
         self.protocol("WM_DELETE_WINDOW", self._close)
 
         outer = tk.Frame(self, background=theme.window_bg, padx=18, pady=16)
@@ -51,7 +54,7 @@ class ServicesWindow(tk.Toplevel):
             text="ДОСТУПНОСТЬ СЕРВИСОВ",
             background=theme.window_bg,
             foreground=theme.accent_fg,
-            font=("Segoe UI", 13, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 13, "bold"),
             anchor="w",
         ).pack(side="left")
         self._pill = StatusPill(
@@ -68,7 +71,7 @@ class ServicesWindow(tk.Toplevel):
             textvariable=self._mode_var,
             background=theme.window_bg,
             foreground=theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
         ).pack(fill="x", pady=(4, 0))
 
@@ -81,7 +84,7 @@ class ServicesWindow(tk.Toplevel):
             text="СЕРВИСЫ",
             background=theme.window_bg,
             foreground=theme.accent_fg,
-            font=("Segoe UI", 10, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 10, "bold"),
             anchor="w",
         ).pack(fill="x", pady=(14, 0))
 
@@ -107,7 +110,7 @@ class ServicesWindow(tk.Toplevel):
             textvariable=self._hint_var,
             background=theme.window_bg,
             foreground=theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
         ).pack(side="left", padx=(12, 0))
         ttk.Button(footer, text="Закрыть", command=self._close).pack(
             side="right"
@@ -141,12 +144,19 @@ class ServicesWindow(tk.Toplevel):
             state, detail = row
             if not status.checked:
                 colour = self._theme.muted_fg
+                halo = self._theme.button_active_bg
             elif status.ok:
                 colour = self._theme.status_ok_fg
+                halo = self._theme.status_ok_dim_fg
             else:
                 colour = self._theme.status_off_fg
+                halo = self._theme.status_off_dim_fg
             state.configure(text=status.state_text, foreground=colour)
             detail.configure(text=_detail_text(status))
+            dot = self._dots.get(status.key)
+            if dot is not None:
+                dot.itemconfigure("halo", fill=halo)
+                dot.itemconfigure("dot", fill=colour)
         self._check_button.configure(
             state="disabled" if checking else "normal",
             text="Проверяю..." if checking else "Проверить доступ",
@@ -184,7 +194,7 @@ class ServicesWindow(tk.Toplevel):
             text=status.title,
             background=self._theme.button_bg,
             foreground=self._theme.text_fg,
-            font=("Segoe UI", 10, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 10, "bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
         detail = tk.Label(
@@ -192,20 +202,36 @@ class ServicesWindow(tk.Toplevel):
             text=_detail_text(status),
             background=self._theme.button_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         )
         detail.grid(row=0, column=1, sticky="w", padx=(12, 0))
+        dot = tk.Canvas(
+            body,
+            width=14,
+            height=14,
+            background=self._theme.button_bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        dot.create_oval(
+            1, 1, 13, 13, fill=self._theme.button_active_bg, outline="", tags="halo"
+        )
+        dot.create_oval(
+            4, 4, 10, 10, fill=self._theme.muted_fg, outline="", tags="dot"
+        )
+        dot.grid(row=0, column=2, sticky="e", padx=(12, 0))
+        self._dots[status.key] = dot
         state = tk.Label(
             body,
             text=status.state_text,
             background=self._theme.button_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9, "bold"),
+            font=(FONT_FAMILY, 9, "bold"),
             anchor="e",
         )
-        state.grid(row=0, column=2, sticky="e", padx=(12, 0))
+        state.grid(row=0, column=3, sticky="e", padx=(8, 0))
         return state, detail
 
     def _check(self) -> None:

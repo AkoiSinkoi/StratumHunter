@@ -104,6 +104,14 @@ def test_the_card_opens_on_the_selected_planet(root: tk.Tk) -> None:
         window.destroy()
 
 
+def test_the_card_is_partly_see_through(root: tk.Tk) -> None:
+    window = make_card(root, [pick(1, body())])
+    try:
+        assert float(window.attributes("-alpha")) == pytest.approx(0.95)
+    finally:
+        window.destroy()
+
+
 def test_the_picker_moves_the_explanation(root: tk.Tk) -> None:
     first = pick(1, body(id64=11, name="A 1"))
     second = pick(2, body(id64=12, name="A 2"))

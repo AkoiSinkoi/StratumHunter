@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from stratum_desktop.galaxy import Body
 from stratum_desktop.model import (
     CALIBRATION_MIN_ROWS,
@@ -73,6 +75,37 @@ def test_prior_ranks_a_hot_but_valid_co2_world_above_the_gate_floor() -> None:
     prior = PriorScorer()
     hot = prior.probability(body(temperature=300.0, gravity=0.3, pressure=0.04))
     assert hot > 0.019
+
+
+def test_prior_softly_discounts_hot_carbon_dioxide() -> None:
+    prior = PriorScorer()
+    cool = prior.probability(body(temperature=200.0, gravity=0.3, pressure=0.04))
+    warm = prior.probability(body(temperature=300.0, gravity=0.3, pressure=0.04))
+    near_ceiling = prior.probability(
+        body(temperature=400.0, gravity=0.3, pressure=0.04)
+    )
+
+    assert cool > warm > near_ceiling > 0.019
+    # The frozen-vector path must agree with the Body path: the holdout compares
+    # the prior and the learned model on the same stored rows.
+    for temperature, expected in (
+        (200.0, cool),
+        (300.0, warm),
+        (400.0, near_ceiling),
+    ):
+        features = extract_features(
+            body(temperature=temperature, gravity=0.3, pressure=0.04)
+        )
+        assert prior.probability_from_features(features) == pytest.approx(expected)
+
+
+def test_prior_does_not_discount_hot_ammonia() -> None:
+    # The soft ceiling belongs to the carbon branches; ammonia has its own
+    # physical cap, and the gate already handles that.
+    prior = PriorScorer()
+    assert prior.probability(
+        body(atmosphere="Thin Ammonia", temperature=175.0, gravity=0.3, pressure=0.005)
+    ) > 0.5
 
 
 def test_prior_rejects_wrong_atmosphere() -> None:

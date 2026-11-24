@@ -1,0 +1,420 @@
+"""The Terraform page: a radius search over the game's own terraform flag.
+
+The form, totals and body table mirror the Tk tab.  The search itself is the
+labelled offline demo: the real ``collect_terraform_hits`` loop needs a Spansh
+page source, which this spike does not own yet.  Validation and row rendering
+go through the same domain objects, so the layout is not a mock-up of a
+different data shape.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QCompleter,
+    QGridLayout,
+    QLabel,
+    QLineEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from stratum_desktop.terraform import (
+    DEFAULT_LIMIT,
+    DEFAULT_RADIUS_LY,
+    LANDABLE_ANY,
+    LANDABLE_CHOICES,
+    MAX_LIMIT,
+    MAX_RADIUS_LY,
+    SUBTYPES,
+)
+
+from .demo import SYSTEM_NAMES, terraform_query, terraform_result
+from .forms import action_row, body_text, field, ghost_button, note, pair, primary_button
+from .models import Column, DataTable
+from .page_shell import PageScroll
+from .widgets import Badge, GlassCard, StatTile, ThinProgress
+
+_ANY_SUBTYPE = "Любой"
+_LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
+
+BODY_COLUMNS: list[Column] = [
+    Column("Система", 145),
+    Column("Тело", 155),
+    Column("Подтип", 165),
+    Column("Атмосфера", 135),
+    Column("Посадка", 66, Qt.AlignCenter),
+    Column("Гравитация, g", 86, Qt.AlignCenter),
+    Column("Темп., K", 74, Qt.AlignCenter),
+    Column("Давление, атм", 88, Qt.AlignCenter),
+    Column("Прибытие, св. с", 98, Qt.AlignCenter),
+    Column("От старта, св. лет", 125, Qt.AlignCenter),
+]
+
+
+def _number(value: float | None, digits: int = 1) -> str:
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def _body_detail(hit) -> str:
+    body = hit.body
+    return (
+        f"{body.name} — {hit.system.name}\n"
+        f"Подтип: {body.subtype or '—'}\n"
+        f"Атмосфера: {body.atmosphere or '—'}\n"
+        f"Посадка: {'да' if body.is_landable else 'нет'}\n"
+        f"Гравитация: {_number(body.gravity, 2)} g\n"
+        f"Температура: {_number(body.temperature, 0)} K\n"
+        f"Давление: {_number(body.pressure, 3)} атм\n"
+        f"До прибытия: {_number(body.distance_to_arrival, 0)} св. с\n"
+        f"От старта: {hit.distance:.1f} св. лет\n"
+        f"Радиус: {_number(body.radius, 0)} км · "
+        f"Масса: {_number(body.earth_masses, 2)} M⊕\n"
+        f"Вулканизм: {body.volcanism or '—'}"
+    )
+
+
+class TerraformPage(QWidget):
+    """Radius search over terraformable bodies (offline demo data)."""
+
+    notified = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._result = None
+        self._hits: list = []
+        self._pending = None
+        self._calc_value = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(24)
+        self._timer.timeout.connect(self._tick)
+
+        shell = PageScroll(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(shell)
+        self.shell = shell
+
+        shell.add_left(self._build_form())
+        shell.add_right(self._build_totals())
+        shell.add_right(self._build_detail())
+        shell.add_full(self._build_results())
+        shell.seal()
+
+        self._run_demo(announce=False)
+
+    # ----------------------------------------------------------------- build
+
+    def _build_form(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Терраформируемые", badge=Badge("демо"))
+
+        self.start_edit = QLineEdit("Sol")
+        self.start_edit.setPlaceholderText("Стартовая система")
+        completer = QCompleter(SYSTEM_NAMES, self)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchContains)
+        self.start_edit.setCompleter(completer)
+        self._completer = completer
+
+        self.radius_edit = QLineEdit(f"{DEFAULT_RADIUS_LY:g}")
+        self.radius_edit.setAlignment(Qt.AlignRight)
+        self.limit_edit = QLineEdit(str(DEFAULT_LIMIT))
+        self.limit_edit.setAlignment(Qt.AlignRight)
+
+        self.subtype_select = _combo([_ANY_SUBTYPE, *SUBTYPES])
+        self.landable_select = _combo([label for label, _ in LANDABLE_CHOICES])
+
+        self.arrival_edit = QLineEdit("")
+        self.arrival_edit.setPlaceholderText("без ограничения")
+        self.arrival_edit.setAlignment(Qt.AlignRight)
+
+        card.body.addWidget(
+            field("Стартовая система", self.start_edit),
+        )
+        card.body.addWidget(
+            pair(
+                field("Радиус поиска", self.radius_edit, suffix="св. лет"),
+                field("Лимит результатов", self.limit_edit),
+            )
+        )
+        card.body.addWidget(
+            field("Подтип тела", self.subtype_select)
+        )
+        card.body.addWidget(
+            field("Посадка", self.landable_select)
+        )
+        card.body.addWidget(
+            field("Дальность прибытия", self.arrival_edit, suffix="св. с")
+        )
+        card.body.addWidget(
+            note(
+                "Офлайн-демонстрация: тела строятся из демо-набора, Spansh не "
+                "вызывается. По умолчанию — только статус Terraformable, "
+                "любая посадка и все подтипы; дальность прибытия — локальный "
+                "фильтр, сервер её не ограничивает."
+            )
+        )
+
+        self.cancel_button = ghost_button("Отмена")
+        self.cancel_button.setEnabled(False)
+        self.search_button = primary_button("Искать")
+        card.body.addWidget(action_row(self.search_button, self.cancel_button))
+
+        self.progress = ThinProgress()
+        card.body.addWidget(self.progress)
+        self.status = QLabel("")
+        self.status.setObjectName("Buffer")
+        self.status.setWordWrap(True)
+        card.body.addWidget(self.status)
+
+        self.search_button.clicked.connect(self._search)
+        self.cancel_button.clicked.connect(self._cancel)
+        self.start_edit.returnPressed.connect(self._search)
+        self.radius_edit.returnPressed.connect(self._search)
+        self.limit_edit.returnPressed.connect(self._search)
+        self.arrival_edit.returnPressed.connect(self._search)
+        return card
+
+    def _build_totals(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Итог")
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(14)
+        self.found_tile = StatTile("Найдено", "—")
+        self.scanned_tile = StatTile("Просмотрено", "—")
+        self.radius_tile = StatTile("Радиус", "—")
+        grid.addWidget(self.found_tile, 0, 0)
+        grid.addWidget(self.scanned_tile, 0, 1)
+        grid.addWidget(self.radius_tile, 1, 0)
+        card.body.addLayout(grid)
+        self.totals_note = body_text("Поиск не выполнялся")
+        card.body.addWidget(self.totals_note)
+        card.body.addWidget(
+            note(
+                "«Просмотрено» — сколько демо-тел прошло локальный фильтр. "
+                "Ограничение лимита и потолок просмотра показываются честно."
+            )
+        )
+        return card
+
+    def _build_detail(self) -> GlassCard:
+        card = GlassCard()
+        card.add_header("Тело")
+        self.detail = body_text(
+            "Выберите тело в таблице, чтобы увидеть его параметры."
+        )
+        card.body.addWidget(self.detail)
+        return card
+
+    def _build_results(self) -> GlassCard:
+        card = GlassCard()
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("Muted")
+        card.add_header("Результаты", right=self.count_label)
+        self.table = DataTable()
+        self.table.setMinimumHeight(340)
+        card.body.addWidget(self.table)
+        self.empty = note("Ничего не найдено. Измените радиус или фильтры.")
+        card.body.addWidget(self.empty)
+        self.table.clicked.connect(self._select_row)
+        return card
+
+    # ---------------------------------------------------------------- actions
+
+    def _search(self) -> None:
+        if self._timer.isActive():
+            return
+        start = self.start_edit.text().strip()
+        if not start:
+            self.notified.emit("Укажите стартовую систему")
+            return
+        try:
+            radius = float(self.radius_edit.text().replace(",", "."))
+        except ValueError:
+            self.notified.emit("Радиус поиска должен быть числом больше нуля")
+            return
+        if radius <= 0:
+            self.notified.emit("Радиус поиска должен быть числом больше нуля")
+            return
+        if radius > MAX_RADIUS_LY:
+            self.notified.emit(
+                f"Радиус поиска не должен превышать {MAX_RADIUS_LY:g} св. лет"
+            )
+            return
+        try:
+            limit = int(self.limit_edit.text().strip())
+        except ValueError:
+            self.notified.emit(
+                f"Лимит результатов должен быть целым числом от 1 до {MAX_LIMIT}"
+            )
+            return
+        if not 1 <= limit <= MAX_LIMIT:
+            self.notified.emit(
+                f"Лимит результатов должен быть целым числом от 1 до {MAX_LIMIT}"
+            )
+            return
+        arrival_text = self.arrival_edit.text().strip().replace(",", ".")
+        arrival: float | None = None
+        if arrival_text:
+            try:
+                arrival = float(arrival_text)
+            except ValueError:
+                self.notified.emit(
+                    "Дальность прибытия должна быть числом больше нуля или пустой"
+                )
+                return
+            if arrival <= 0:
+                self.notified.emit(
+                    "Дальность прибытия должна быть числом больше нуля или пустой"
+                )
+                return
+
+        subtype = self.subtype_select.currentText()
+        if subtype == _ANY_SUBTYPE:
+            subtype = ""
+        landable = _LANDABLE_BY_LABEL.get(
+            self.landable_select.currentText(), LANDABLE_ANY
+        )
+        try:
+            query = terraform_query(
+                start,
+                radius_ly=radius,
+                limit=limit,
+                subtype=subtype,
+                landable=landable,
+                max_arrival_ls=arrival,
+            )
+        except ValueError as exc:
+            self.notified.emit(str(exc))
+            return
+
+        self._pending = terraform_result(query)
+        self._calc_value = 0
+        self._set_busy(True)
+        self.progress.set_progress(0, "Поиск терраформируемых тел… демо")
+        self._timer.start()
+
+    def _tick(self) -> None:
+        self._calc_value = min(100, self._calc_value + 10)
+        self.progress.set_progress(
+            self._calc_value, "Поиск терраформируемых тел… демо"
+        )
+        if self._calc_value < 100:
+            return
+        self._timer.stop()
+        pending = self._pending
+        self._pending = None
+        self._set_busy(False)
+        if pending is None:
+            return
+        self._apply(pending)
+        if pending.empty:
+            self.notified.emit("Ничего не найдено")
+        else:
+            self.notified.emit(f"Найдено тел: {len(pending.hits)}")
+
+    def _cancel(self) -> None:
+        if not self._timer.isActive():
+            return
+        self._timer.stop()
+        self._pending = None
+        self._set_busy(False)
+        self.status.setText("Поиск отменён")
+        self.notified.emit("Поиск отменён")
+
+    def _run_demo(self, *, announce: bool) -> None:
+        """Populate the page once so the accepted composition is visible."""
+        query = terraform_query("Sol")
+        result = terraform_result(query)
+        self._apply(result)
+        if announce:
+            self.notified.emit(f"Найдено тел: {len(result.hits)}")
+
+    def _set_busy(self, busy: bool) -> None:
+        for widget in (
+            self.start_edit,
+            self.radius_edit,
+            self.limit_edit,
+            self.subtype_select,
+            self.landable_select,
+            self.arrival_edit,
+        ):
+            widget.setEnabled(not busy)
+        self.search_button.setEnabled(not busy)
+        self.cancel_button.setEnabled(busy)
+        if not busy:
+            self.progress.stop()
+
+    # ------------------------------------------------------------------ state
+
+    @property
+    def result(self):
+        return self._result
+
+    def _apply(self, result) -> None:
+        self._result = result
+        self._hits = list(result.hits)
+        rows = [
+            [
+                hit.system.name,
+                hit.body.name,
+                hit.body.subtype or "—",
+                hit.body.atmosphere or "—",
+                "да" if hit.body.is_landable else "нет",
+                _number(hit.body.gravity, 2),
+                _number(hit.body.temperature, 0),
+                _number(hit.body.pressure, 3),
+                _number(hit.body.distance_to_arrival, 0),
+                f"{hit.distance:.1f}",
+            ]
+            for hit in self._hits
+        ]
+        self.table.set_spec(BODY_COLUMNS, rows, accent_columns={4})
+        self.count_label.setText(f"{len(rows)} тел")
+        self.empty.setVisible(not rows)
+        self.found_tile.set_value(str(len(rows)))
+        self.scanned_tile.set_value(str(result.scanned))
+        self.radius_tile.set_value(f"{result.query.radius_ly:g}")
+
+        parts = [
+            f"{result.query.reference.name} · радиус "
+            f"{result.query.radius_ly:g} св. лет",
+            f"подтип: {result.query.subtype or 'любой'}",
+            f"посадка: {result.query.landable}",
+        ]
+        if result.query.max_arrival_ls is not None:
+            parts.append(f"прибытие ≤ {result.query.max_arrival_ls:g} св. с")
+        if result.limit_reached:
+            parts.append(f"достигнут лимит {result.query.limit}")
+        if result.scan_limited:
+            parts.append("достигнут потолок просмотра")
+        self.totals_note.setText(" · ".join(parts))
+        if rows:
+            self.detail.setText(
+                "Выберите тело в таблице, чтобы увидеть его параметры."
+            )
+            self.status.setText(
+                f"Демо-поиск: {len(rows)} тел из {result.scanned} просмотренных"
+            )
+        else:
+            self.detail.setText("Подходящих тел нет.")
+            self.status.setText("Демо-поиск: ничего не найдено")
+
+    def _select_row(self, index) -> None:
+        row = index.row()
+        if 0 <= row < len(self._hits):
+            self.detail.setText(_body_detail(self._hits[row]))
+
+
+def _combo(items: list[str]):
+    from .widgets import SelectField
+
+    field_widget = SelectField()
+    field_widget.addItems(items)
+    return field_widget
+
+
+__all__ = ["BODY_COLUMNS", "TerraformPage"]

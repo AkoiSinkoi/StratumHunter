@@ -447,7 +447,11 @@ def test_the_menu_hosts_every_page_and_route_stays_home(
         "Настройки",
         "Выход",
     )
-    assert int(app._menu_button.cget("width")) == 46
+    assert not hasattr(app, "_menu_button")
+    assert app._brand_label.winfo_manager() != ""
+    # The visible hamburger is gone, but the keyboard path to the same menu
+    # has to stay usable.
+    assert "<Key-F10>" in app.root.bind()
 
     # The ship card lives on the route page: one screen, no separate window.
     assert app.route_tab.ship_panel.ship_var.get() == "Неизвестный корабль"
@@ -887,6 +891,63 @@ def test_the_status_window_reports_the_local_database(
     assert row.key == "local_database"
     assert row.ok
     assert row.state_text == "Найдена"
+
+
+def checked_services(*, frontier_ok: bool) -> tuple[ServiceStatus, ...]:
+    return tuple(
+        ServiceStatus(
+            item.key,
+            item.title,
+            item.url,
+            True,
+            item.key != "frontier_api" or frontier_ok,
+            "HTTP 200" if item.key != "frontier_api" or frontier_ok else "HTTP 503",
+            item.ok_text,
+            item.bad_text,
+        )
+        for item in default_statuses()
+    )
+
+
+def test_a_sustained_frontier_outage_raises_one_notice(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path))
+    app = StratumApp(
+        root,
+        service_checker=fake_service_checker,
+        journal_reader=FakeJournalReader(),
+    )
+    notices: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        app_module.messagebox,
+        "showwarning",
+        lambda title, text, **_kwargs: notices.append((title, text)),
+    )
+    now = [100.0]
+    monkeypatch.setattr(app_module.time, "monotonic", lambda: now[0])
+
+    app._apply_service_statuses(checked_services(frontier_ok=False))
+    assert notices == []
+
+    now[0] = 160.0
+    app._apply_service_statuses(checked_services(frontier_ok=False))
+    assert notices == []
+
+    now[0] = 220.0
+    app._apply_service_statuses(checked_services(frontier_ok=False))
+    assert len(notices) == 1
+    assert notices[0][0] == "Серверы Frontier"
+    assert "временно недоступны" in notices[0][1]
+
+    # The notice is one-shot until the signal recovers.
+    now[0] = 400.0
+    app._apply_service_statuses(checked_services(frontier_ok=False))
+    assert len(notices) == 1
+
+    app._apply_service_statuses(checked_services(frontier_ok=True))
+    assert not app._frontier_monitor.notified
+    app._cancel_service_monitor()
 
 
 def test_app_applies_journal_confirmations_without_double_counting(

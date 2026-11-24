@@ -52,7 +52,7 @@ def test_the_bar_is_a_ten_pixel_track_with_an_eight_pixel_fill(
     colours = {bar.itemcget(item, "fill") for item in fills}
     assert theme.progress_start_fg in colours
     assert theme.progress_end_fg in colours
-    assert len(colours) > 3  # a gradient, not one flat orange capsule
+    assert len(colours) > 3  # a gradient, not one flat colour capsule
 
 
 def test_an_empty_bar_paints_only_the_track(root: tk.Tk) -> None:
@@ -66,3 +66,53 @@ def test_an_empty_bar_paints_only_the_track(root: tk.Tk) -> None:
 
     assert card._bar.find_withtag("track")
     assert not card._bar.find_withtag("fill")
+
+
+def test_the_ring_gauge_tracks_the_same_fraction_as_the_bar(
+    root: tk.Tk,
+) -> None:
+    theme = get_theme("dark")
+    card = ProgressCard(root, theme=theme)
+    card.pack(fill="x", padx=20)
+    root.geometry("640x480")
+    root.deiconify()
+    root.update()
+    card.show(
+        fraction=0.5,
+        value_text="50%",
+        detail="осталось 3 прыжка",
+        stats="готово: 19",
+    )
+    root.update()
+
+    gauge = card._gauge
+    assert gauge.fraction == pytest.approx(0.5)
+    assert len(gauge.find_withtag("gauge-track")) == 1
+    fills = gauge.find_withtag("gauge-fill")
+    assert fills
+    colours = {gauge.itemcget(item, "outline") for item in fills}
+    assert theme.progress_start_fg in colours
+    assert theme.progress_end_fg in colours
+    assert len(gauge.find_withtag("gauge-cap")) == 2
+    assert gauge.itemcget(
+        gauge.find_withtag("gauge-value")[0], "text"
+    ) == "50%"
+
+
+def test_an_empty_ring_gauge_has_no_fill_or_caps(root: tk.Tk) -> None:
+    card = ProgressCard(root, theme=get_theme("dark"))
+    card.pack(fill="x", padx=20)
+    root.geometry("640x480")
+    root.deiconify()
+    root.update()
+    card.clear()
+    root.update()
+
+    gauge = card._gauge
+    assert gauge.fraction == 0.0
+    assert gauge.find_withtag("gauge-track")
+    assert not gauge.find_withtag("gauge-fill")
+    assert not gauge.find_withtag("gauge-cap")
+    assert gauge.itemcget(
+        gauge.find_withtag("gauge-value")[0], "text"
+    ) == "—"

@@ -18,7 +18,9 @@ from urllib.parse import urlparse
 
 from . import __version__
 from .connectivity import (
+    FRONTIER_KEY,
     SPANSH_DOWNLOADS,
+    FrontierMonitor,
     ServiceStatus,
     all_online,
     check_database,
@@ -135,16 +137,18 @@ from .terraform import (
     TerraformResult,
     collect_terraform_hits,
 )
-from .theme import get_theme
+from .theme import DISPLAY_FONT_FAMILY, get_theme
 from .widgets import (
     GradientCanvas,
+    NavEntry,
+    NavigationRail,
     PageScroller,
-    RoundedButton,
     StatusPill,
     SystemMenu,
     add_backdrop,
     apply_styles,
 )
+from .window_chrome import WINDOW_ALPHA, apply_window_alpha, apply_window_chrome
 
 #: The bubble's edge, in light years from Sol.  Inside it almost every planet
 #: has already been visited by somebody, so a Stratum found there is a find
@@ -303,6 +307,8 @@ class StratumApp:
         )
         self._service_checking = False
         self._service_worker: threading.Thread | None = None
+        self._service_monitor_id: str | None = None
+        self._frontier_monitor = FrontierMonitor()
         self.manual_ship: str | None = None
         self.current_page = mode_spec(self.settings.mode).page
         self.neutron_route: NeutronRoute | None = None
@@ -375,6 +381,7 @@ class StratumApp:
         self.root.geometry("1280x880")
         self.root.minsize(980, 640)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        apply_window_alpha(self.root, WINDOW_ALPHA)
 
         # One gradient under the whole window: the page backdrops paint the
         # gaps inside a page, and this layer keeps the margins around the
@@ -390,18 +397,6 @@ class StratumApp:
             self.root, theme=self.theme, height=44, window_aligned=True
         )
         top.pack(fill="x", padx=18, pady=(14, 0))
-
-        self._menu_button = RoundedButton(
-            top,
-            text="☰",
-            command=self._open_system_menu,
-            theme=self.theme,
-            width=46,
-            height=40,
-            font=("Segoe UI Symbol", 17),
-            glow=True,
-        )
-        self._menu_button.pack(side="left")
 
         # The pill is packed before the brand: if the window is narrower than
         # the title, the title is the one that gets clipped, not the live
@@ -433,27 +428,48 @@ class StratumApp:
         )
         self.stream_pill.pack(side="right", pady=(5, 0), padx=(0, 8))
 
-        tk.Label(
+        # The brand is also the anchor of the keyboard-only system menu: the
+        # visible hamburger is gone, but F10 still opens the same dropdown
+        # under the title.
+        self._brand_label = tk.Label(
             top,
             text=f"STRATUM HUNTER  {__version__}",
             background=self.theme.window_bg,
             foreground=self.theme.accent_fg,
-            font=("Segoe UI", 19, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 15, "bold"),
             anchor="w",
-        ).pack(side="left", padx=(12, 0), pady=(2, 0))
+        )
+        self._brand_label.pack(side="left", padx=(4, 0), pady=(2, 0))
 
         self._build_system_menu()
+        self.root.bind("<F10>", lambda _event: self._open_system_menu())
 
-        tk.Frame(
-            self.root, height=2, background=self.theme.accent_fg
-        ).pack(fill="x", padx=18, pady=(10, 0))
-
+        # The rail and the page scroller share one board.  The frame around
+        # them paints the same window-aligned glow, so the gutter between the
+        # rail and the page never turns into a flat strip.
+        shell = tk.Frame(self.root, background=self.theme.window_bg)
+        shell.pack(fill="both", expand=True, padx=(18, 12), pady=(10, 12))
+        self._shell_backdrop = add_backdrop(shell, self.theme)
+        self._rail = NavigationRail(
+            shell,
+            theme=self.theme,
+            items=(
+                NavEntry("route", "◈", "Маршрут"),
+                NavEntry("neutron", "✦", "Нейтрон"),
+                NavEntry("terraform", "◉", "Терраформ"),
+                NavEntry("colonization", "⬡", "Колонии"),
+                NavEntry("stats", "▤", "Статистика"),
+                NavEntry("training", "◫", "Обучение"),
+                NavEntry("settings", "⚙", "Настройки"),
+            ),
+            on_select=self.show_page,
+            active=self.current_page,
+        )
+        self._rail.pack(side="left", fill="y", padx=(0, 12))
         self.page_scroller = PageScroller(
-            self.root, theme=self.theme, background=self.theme.window_bg
+            shell, theme=self.theme, background=self.theme.window_bg
         )
-        self.page_scroller.pack(
-            fill="both", expand=True, padx=12, pady=(10, 12)
-        )
+        self.page_scroller.pack(side="left", fill="both", expand=True)
         self.page_host = self.page_scroller.body
 
         self.route_tab = RouteTab(
@@ -549,6 +565,19 @@ class StratumApp:
             page.grid(row=0, column=0, sticky="nsew")
             page.grid_remove()
         self.show_page(self.current_page)
+        # DWM needs the top-level frame to exist before it can be tinted.  A
+        # short delay lets Tk map the window first; the call is idempotent and
+        # is repeated after every theme rebuild.
+        self.root.after(50, self._refresh_window_chrome)
+
+    def _refresh_window_chrome(self) -> None:
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        apply_window_alpha(self.root, WINDOW_ALPHA)
+        apply_window_chrome(self.root, self.theme)
 
     def _build_system_menu(self) -> None:
         """Build the themed dropdown opened by the command-panel button.
@@ -576,7 +605,7 @@ class StratumApp:
         )
 
     def _open_system_menu(self) -> None:
-        self._sections_menu.toggle(self._menu_button)
+        self._sections_menu.toggle(self._brand_label)
 
     def _restore_form(self) -> None:
         self.settings_tab.apply(self.settings)
@@ -652,6 +681,9 @@ class StratumApp:
         page.grid(row=0, column=0, sticky="nsew")
         page.tkraise()
         self.current_page = name
+        rail = getattr(self, "_rail", None)
+        if rail is not None:
+            rail.set_active(name)
         self.page_scroller.scroll_to_top()
         if name == "stats":
             self._refresh_stats()
@@ -756,6 +788,8 @@ class StratumApp:
         self._update_service_views()
         if self.settings.source == "api":
             self._start_service_check()
+        else:
+            self._cancel_service_monitor()
 
     def _on_open_services_window(self) -> None:
         self._refresh_database_status()
@@ -790,6 +824,7 @@ class StratumApp:
         self.services_window = None
 
     def _start_service_check(self) -> None:
+        self._cancel_service_monitor()
         if self._service_checking:
             return
         self._service_checking = True
@@ -831,6 +866,64 @@ class StratumApp:
         self._service_statuses = tuple(statuses)
         self._service_checking = False
         self._update_service_views()
+        self._observe_frontier(statuses)
+
+    def _observe_frontier(
+        self, statuses: tuple[ServiceStatus, ...]
+    ) -> None:
+        """Update the outage clock and schedule the next Frontier check."""
+        if self._service_source() != "api":
+            self._cancel_service_monitor()
+            return
+        frontier = next(
+            (item for item in statuses if item.key == FRONTIER_KEY), None
+        )
+        if frontier is None or not frontier.checked:
+            return
+        should_notify = self._frontier_monitor.observe(
+            frontier.ok, now=time.monotonic()
+        )
+        self._schedule_service_check()
+        if should_notify:
+            self._notify_frontier_unavailable()
+
+    def _schedule_service_check(self) -> None:
+        """Schedule the next automatic check, stable or unstable."""
+        self._cancel_service_monitor()
+        if self._service_source() != "api":
+            return
+        delay = self._frontier_monitor.next_check_seconds(
+            now=time.monotonic()
+        )
+        try:
+            self._service_monitor_id = self.root.after(
+                max(1, int(delay * 1000)), self._periodic_service_check
+            )
+        except tk.TclError:
+            self._service_monitor_id = None
+
+    def _periodic_service_check(self) -> None:
+        self._service_monitor_id = None
+        if self._service_source() != "api":
+            return
+        self._start_service_check()
+
+    def _cancel_service_monitor(self) -> None:
+        if self._service_monitor_id is None:
+            return
+        try:
+            self.root.after_cancel(self._service_monitor_id)
+        except tk.TclError:
+            pass
+        self._service_monitor_id = None
+
+    def _notify_frontier_unavailable(self) -> None:
+        messagebox.showwarning(
+            "Серверы Frontier",
+            "Серверы Frontier временно недоступны.\n\n"
+            "Сигнал не восстанавливается более 2 минут. "
+            "Это может быть плановое обслуживание или сбой сети.",
+        )
 
     def _update_service_views(self) -> None:
         online = self._service_online()
@@ -910,6 +1003,8 @@ class StratumApp:
         self._update_service_views()
         if self.settings.source == "api" and not self._service_checking:
             self._start_service_check()
+        elif self.settings.source != "api":
+            self._cancel_service_monitor()
         self._refresh_report()
         # A newly chosen journal folder has to take effect now, not on the
         # next three-second tick.
@@ -3546,6 +3641,7 @@ class StratumApp:
             except tk.TclError:
                 pass
             self._journal_poll_id = None
+        self._cancel_service_monitor()
         self._cancel_stream_hold()
         self._cancel.set()
         self.root.destroy()

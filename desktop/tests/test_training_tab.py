@@ -12,6 +12,7 @@ from stratum_desktop.labeling import (
 )
 from stratum_desktop.reviews import RESOLUTION_MODEL_ERROR, RESOLUTION_STALE_DATA
 from stratum_desktop.tabs_training import TrainingTab
+from stratum_desktop.widgets import GradientCanvas
 
 
 @pytest.fixture()
@@ -108,6 +109,26 @@ def test_an_empty_review_disables_the_buttons(root: tk.Tk) -> None:
             for button in page._resolution_buttons
         )
         assert "Противоречий нет" in page.review_hint_var.get()
+    finally:
+        page.destroy()
+
+
+def test_the_training_page_paints_the_shared_backdrop(root: tk.Tk) -> None:
+    # The page used to paint the glow only behind its header, so the gradient
+    # drifted away as soon as the page scrolled.  The whole page now owns the
+    # same window-aligned backdrop as the other tabs.
+    page = tab(root, [], [])
+    try:
+        backdrops = [
+            child
+            for child in page.winfo_children()
+            if isinstance(child, GradientCanvas)
+        ]
+        assert backdrops, "TrainingTab must place a GradientCanvas on the page"
+        info = backdrops[0].place_info()
+        assert info["relwidth"] == "1"
+        assert info["relheight"] == "1"
+        assert backdrops[0]._window_aligned is True
     finally:
         page.destroy()
 

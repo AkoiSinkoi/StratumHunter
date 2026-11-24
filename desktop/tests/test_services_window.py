@@ -75,6 +75,7 @@ def test_rows_name_every_service_and_show_their_endpoint(root: tk.Tk) -> None:
         "spansh_downloads",
         "inara_api",
         "edsm_api",
+        "frontier_api",
         "local_database",
     }
     state, detail = window._rows["spansh_api"]
@@ -83,6 +84,9 @@ def test_rows_name_every_service_and_show_their_endpoint(root: tk.Tk) -> None:
     state, detail = window._rows["inara_api"]
     assert str(state.cget("text")) == "Не проверялся"
     assert "https://inara.cz/api/v1" in str(detail.cget("text"))
+    state, detail = window._rows["frontier_api"]
+    assert str(state.cget("text")) == "Не проверялся"
+    assert "https://api.orerve.net" in str(detail.cget("text"))
     window.destroy()
 
 
@@ -105,6 +109,7 @@ def test_each_service_gets_its_own_framed_panel(root: tk.Tk) -> None:
         "spansh_downloads",
         "inara_api",
         "edsm_api",
+        "frontier_api",
         "local_database",
     }
     panels = list(window._panels.values())
@@ -136,6 +141,14 @@ def test_check_button_asks_the_owner_to_run_a_check(root: tk.Tk) -> None:
     window.destroy()
 
 
+def test_the_service_window_is_partly_see_through(root: tk.Tk) -> None:
+    window = make_window(root)
+    try:
+        assert float(window.attributes("-alpha")) == pytest.approx(0.95)
+    finally:
+        window.destroy()
+
+
 def test_set_state_colours_each_row_and_updates_the_pill(root: tk.Tk) -> None:
     window = make_window(root)
     window.set_state(
@@ -145,7 +158,12 @@ def test_set_state_colours_each_row_and_updates_the_pill(root: tk.Tk) -> None:
         source="api",
     )
     for key, (state, _detail) in window._rows.items():
-        expected = "Найдена" if key == "local_database" else "Доступен"
+        if key == "local_database":
+            expected = "Найдена"
+        elif key == "frontier_api":
+            expected = "Доступны"
+        else:
+            expected = "Доступен"
         assert str(state.cget("text")) == expected
         assert str(state.cget("foreground")) == get_theme("dark").status_ok_fg
 
@@ -156,7 +174,12 @@ def test_set_state_colours_each_row_and_updates_the_pill(root: tk.Tk) -> None:
         source="api",
     )
     for key, (state, _detail) in window._rows.items():
-        expected = "Не найдена" if key == "local_database" else "Недоступен"
+        if key == "local_database":
+            expected = "Не найдена"
+        elif key == "frontier_api":
+            expected = "Недоступны"
+        else:
+            expected = "Недоступен"
         assert str(state.cget("text")) == expected
         assert str(state.cget("foreground")) == get_theme("dark").status_off_fg
     window.destroy()

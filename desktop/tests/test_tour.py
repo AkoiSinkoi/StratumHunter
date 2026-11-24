@@ -16,6 +16,7 @@ from stratum_desktop.galaxy import Body, BodyHit, GalaxyError, SystemRef
 from stratum_desktop.model import PriorScorer
 from stratum_desktop.planner import (
     PlannerError,
+    RouteCost,
     plan_system_tour,
     rank_systems,
     tour_order,
@@ -36,6 +37,7 @@ def body(
     atmosphere: str = "Thin Carbon dioxide",
     gravity: float = 0.2,
     pressure: float = 0.03,
+    arrival: float | None = 500.0,
 ) -> Body:
     return Body(
         id64=body_id,
@@ -47,7 +49,7 @@ def body(
         temperature=temperature,
         pressure=pressure,
         is_landable=True,
-        distance_to_arrival=500.0,
+        distance_to_arrival=arrival,
     )
 
 
@@ -201,6 +203,74 @@ def test_a_system_with_more_planets_outranks_a_better_single_planet() -> None:
     assert ranked[0].expected_finds > ranked[1].expected_finds
 
 
+def test_cost_aware_ranking_prefers_the_cheaper_system() -> None:
+    start = system(0, 0.0)
+    near = system(1, 10.0)
+    far = system(2, 100.0)
+    bodies = {
+        near.id64: [body(11, near.id64)],
+        far.id64: [body(21, far.id64), body(22, far.id64)],
+    }
+
+    # The old sum-of-probabilities order prefers the two-body system; the travel
+    # cost makes the one-body system next door worth more per jump.
+    old = rank_systems(
+        {near.id64: near, far.id64: far}, bodies, start, PriorScorer()
+    )
+    assert old[0].system.id64 == far.id64
+
+    ranked = rank_systems(
+        {near.id64: near, far.id64: far},
+        bodies,
+        start,
+        PriorScorer(),
+        cost=RouteCost(),
+        jump_range=20.0,
+    )
+    assert ranked[0].system.id64 == near.id64
+
+
+def test_arrival_distance_is_summed_and_used_for_ranking() -> None:
+    start = system(0, 0.0)
+    close = system(1, 10.0)
+    distant = system(2, 11.0)
+    bodies = {
+        close.id64: [body(11, close.id64, arrival=500.0)],
+        distant.id64: [body(21, distant.id64, arrival=1500.0)],
+    }
+
+    ranked = rank_systems(
+        {close.id64: close, distant.id64: distant},
+        bodies,
+        start,
+        PriorScorer(),
+        cost=RouteCost(arrival_weight=1.0),
+        jump_range=20.0,
+    )
+
+    assert ranked[0].system.id64 == close.id64
+    assert ranked[0].arrival_ls == pytest.approx(500.0)
+    by_id = {item.system.id64: item for item in ranked}
+    assert by_id[distant.id64].arrival_ls == pytest.approx(1500.0)
+
+
+def test_arrival_ls_of_several_bodies_adds_up() -> None:
+    item = system(1, 10.0)
+    ranked = rank_systems(
+        {item.id64: item},
+        {
+            item.id64: [
+                body(11, item.id64, arrival=500.0),
+                body(12, item.id64, arrival=1500.0),
+            ]
+        },
+        system(0, 0.0),
+        PriorScorer(),
+    )
+
+    assert ranked[0].arrival_ls == pytest.approx(2000.0)
+
+
 def test_systems_without_candidates_are_dropped() -> None:
     first = system(1, 10.0)
     second = system(2, 20.0)
@@ -297,6 +367,26 @@ def test_the_order_preserves_the_start() -> None:
     order = tour_order(start, [system(1, 10.0), near])
 
     assert order[0].id64 == near.id64
+
+
+def test_edge_cost_can_order_by_jumps_instead_of_distance() -> None:
+    start = system(0, 0.0)
+    near = system(1, 10.0)
+    farther = system(2, 15.0)
+    costs = {
+        frozenset((start.id64, near.id64)): 5.0,
+        frozenset((start.id64, farther.id64)): 1.0,
+        frozenset((near.id64, farther.id64)): 2.0,
+    }
+
+    def cost(first: SystemRef, second: SystemRef) -> float:
+        return costs[frozenset((first.id64, second.id64))]
+
+    order = tour_order(start, [near, farther], edge_cost=cost)
+
+    # Euclid would start with ``near``; the jump cost makes the farther system
+    # the first stop because it is one jump away instead of five.
+    assert [item.id64 for item in order] == [farther.id64, near.id64]
 
 
 def test_the_start_is_never_a_stop() -> None:

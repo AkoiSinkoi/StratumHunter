@@ -10,6 +10,7 @@ a hex value, which is what lets the window be rebuilt in another theme.
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import dataclass, field
@@ -17,7 +18,14 @@ from functools import partial
 from tkinter import ttk
 from typing import Any, Callable, Iterator, Literal, Sequence
 
-from .theme import Theme, get_theme
+from .theme import (
+    DISPLAY_FONT_FAMILY,
+    FONT_FAMILY,
+    MONO_FONT_FAMILY,
+    Theme,
+    get_theme,
+)
+from .window_chrome import POPUP_ALPHA, apply_window_alpha
 
 Anchor = Literal["nw", "n", "ne", "w", "center", "e", "sw", "s", "se"]
 
@@ -75,6 +83,7 @@ def paint_glow(
     *,
     center: str,
     corner: str,
+    warm: str | None = None,
     window_aligned: bool = False,
     tag: str = "glow",
 ) -> None:
@@ -84,6 +93,11 @@ def paint_glow(
     on top.  With ``window_aligned`` the ramp is measured against the toplevel
     and shifted by the canvas' position, so a rounded panel or a pill blends
     into the board instead of sitting on a flat rectangle of its own colour.
+
+    ``corner`` glows on the upper-left side of the dark diagonal and ``warm``,
+    when given, lights the lower-right side: the two tones are what make the
+    dashboard read as a cool command deck with a neutral gray counterlight
+    rather than a single flat gradient.
     """
     canvas.delete(tag)
     base = 0
@@ -109,7 +123,8 @@ def paint_glow(
         # The reference keeps the middle flat black and concentrates the
         # glow in the corners; the exponent does the same on a linear ramp.
         glow = distance ** 1.5
-        colour = _blend_colour(center, corner, glow)
+        edge = warm if warm is not None and offset + base > 0 else corner
+        colour = _blend_colour(center, edge, glow)
         # Draw past the canvas on both ends: a thick diagonal line has a
         # slanted cap, and if it stops exactly on the border the pack of
         # caps leaves a sawtooth silhouette around the whole page.  The
@@ -145,6 +160,7 @@ class GradientCanvas(tk.Canvas):
         theme: Theme,
         center: str | None = None,
         corner: str | None = None,
+        warm: str | None = None,
         window_aligned: bool = False,
         **options: Any,
     ) -> None:
@@ -158,6 +174,7 @@ class GradientCanvas(tk.Canvas):
         self.theme = theme
         self._center = center or theme.gradient_center_bg
         self._corner = corner or theme.gradient_corner_bg
+        self._warm = warm or theme.gradient_warm_bg
         #: Anchoring the ramp to the window instead of to the widget keeps the
         #: glow continuous when several canvases share one board: the page
         #: backdrop, the scroller viewport and the root all paint the same
@@ -209,6 +226,7 @@ class GradientCanvas(tk.Canvas):
             height,
             center=self._center,
             corner=self._corner,
+            warm=self._warm,
             window_aligned=self._window_aligned,
             tag="gradient",
         )
@@ -359,6 +377,7 @@ class RoundedFrame(tk.Canvas):
                 height,
                 center=self.theme.gradient_center_bg,
                 corner=self.theme.gradient_corner_bg,
+                warm=self.theme.gradient_warm_bg,
                 window_aligned=True,
                 tag="glow",
             )
@@ -402,8 +421,8 @@ class RoundedFrame(tk.Canvas):
 class Card(RoundedFrame):
     """A dashboard-style rounded panel: heading, muted note and padded body.
 
-    The visual grammar is copied from the live status board: a warm charcoal
-    surface, a thin border, an uppercase orange heading and muted supporting
+    The visual grammar is copied from the live status board: a dark navy
+    surface, a thin border, an uppercase blue heading and muted supporting
     text.  ``body`` is where the caller places widgets; it uses the
     ``Card.TFrame`` style, so ttk children must use the matching ``Card.*``
     styles rather than the window-level defaults.
@@ -430,7 +449,7 @@ class Card(RoundedFrame):
                 text=title.upper(),
                 background=palette.panel_bg,
                 foreground=palette.accent_fg,
-                font=("Segoe UI", 10, "bold"),
+                font=(DISPLAY_FONT_FAMILY, 10, "bold"),
                 anchor="w",
             ).grid(row=row, column=0, sticky="ew", padx=18, pady=(14, 0))
             row += 1
@@ -440,7 +459,7 @@ class Card(RoundedFrame):
                 text=note,
                 background=palette.panel_bg,
                 foreground=palette.muted_fg,
-                font=("Segoe UI", 9),
+                font=(FONT_FAMILY, 9),
                 anchor="w",
                 justify="left",
             ).grid(row=row, column=0, sticky="ew", padx=18, pady=(2, 0))
@@ -479,10 +498,12 @@ class ScrollTable(ttk.Frame):
         self._on_activate = on_activate
         self._on_select = on_select
 
-        # ttk widgets cannot draw a border, so the warm 1 px outline of the
+        # ttk widgets cannot draw a border, so the one-pixel outline of the
         # dashboard cards is a tk.Frame with a 1 px inset around the canvas
-        # and its scrollbar.  The line is the same colour as the input fields.
-        self._border = tk.Frame(self, background=self.theme.field_border_fg)
+        # and its scrollbar.  The table uses the quiet panel edge rather than
+        # the brighter field colour: the frame is already one pixel, and a
+        # luminous line around the whole grid read as a heavy box.
+        self._border = tk.Frame(self, background=self.theme.border_fg)
         self._border.grid(row=0, column=0, sticky="nsew")
         self._border.rowconfigure(0, weight=1)
         self._border.columnconfigure(0, weight=1)
@@ -593,7 +614,7 @@ class ScrollTable(ttk.Frame):
                 anchor=column.anchor,
                 background=self.theme.header_bg,
                 foreground=self.theme.accent_fg,
-                font=("Segoe UI", 9, "bold"),
+                font=(DISPLAY_FONT_FAMILY, 9, "bold"),
             )
             # ``nsew`` lets each label take the full row height, so a one-line
             # title sits in the middle of the strip instead of hugging its
@@ -666,7 +687,7 @@ class ScrollTable(ttk.Frame):
                         self.theme.accent_fg if row.highlight else self.theme.text_fg
                     ),
                     justify="left",
-                    font=("Segoe UI", 9),
+                    font=(FONT_FAMILY, 9),
                 )
             widget.grid(
                 row=0, column=column_index, padx=6, pady=4, sticky="ew"
@@ -1000,8 +1021,146 @@ class PageScroller(tk.Frame):
         self._scroll_to(self._offset)
 
 
+class RingGauge(tk.Canvas):
+    """A circular percentage gauge with a gradient arc and a soft halo.
+
+    The reference dashboard shows completion as a ring rather than only as a
+    bar.  Tk has no arc gradient, so the ring is drawn as short arc segments
+    whose colour is sampled from :attr:`Theme.progress_start_fg` to
+    :attr:`Theme.progress_end_fg`; a wider, dimmed arc underneath is the glow.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        theme: Theme,
+        size: int = 108,
+        thickness: int = 9,
+        caption: str = "ГОТОВО",
+    ) -> None:
+        super().__init__(
+            master,
+            width=size,
+            height=size,
+            background=theme.panel_bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.theme = theme
+        self._size = size
+        self._thickness = thickness
+        self._caption = caption
+        self._fraction = 0.0
+        self._value = "—"
+        self.bind("<Configure>", lambda _event: self._redraw())
+        self._redraw()
+
+    @property
+    def fraction(self) -> float:
+        return self._fraction
+
+    def show(self, fraction: float, value_text: str) -> None:
+        self._fraction = min(1.0, max(0.0, fraction))
+        self._value = value_text
+        self._redraw()
+
+    def clear(self) -> None:
+        self._fraction = 0.0
+        self._value = "—"
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        size = max(40, self.winfo_width() if self.winfo_width() > 1 else self._size)
+        thickness = self._thickness
+        pad = thickness / 2 + 7
+        box = (pad, pad, size - pad, size - pad)
+        fraction = self._fraction
+
+        if fraction > 0:
+            halo = _blend_colour(
+                self.theme.panel_bg, self.theme.progress_end_fg, 0.17
+            )
+            self.create_arc(
+                *box,
+                start=90,
+                extent=-360 * fraction,
+                style="arc",
+                outline=halo,
+                width=thickness + 9,
+                tags="gauge-halo",
+            )
+        self.create_arc(
+            *box,
+            start=90,
+            extent=-359.9,
+            style="arc",
+            outline=self.theme.progress_track_bg,
+            width=thickness,
+            tags="gauge-track",
+        )
+        if fraction > 0:
+            extent = -360 * fraction
+            segments = max(1, int(abs(extent) / 2.5))
+            for index in range(segments):
+                start = 90 + extent * index / segments
+                end = 90 + extent * (index + 1) / segments
+                self.create_arc(
+                    *box,
+                    start=start,
+                    extent=(end - start) - 0.4,
+                    style="arc",
+                    outline=_blend_colour(
+                        self.theme.progress_start_fg,
+                        self.theme.progress_end_fg,
+                        index / max(1, segments - 1),
+                    ),
+                    width=thickness,
+                    tags="gauge-fill",
+                )
+            # Round caps: an arc ends flat, while the reference ring ends in
+            # small circles.  They sit on the arc's centre line at both ends.
+            radius = (size - 2 * pad) / 2
+            centre = size / 2
+            cap = thickness / 2
+            for angle, colour in (
+                (90, self.theme.progress_start_fg),
+                (90 + extent, self.theme.progress_end_fg),
+            ):
+                radians = math.radians(angle)
+                x = centre + radius * math.cos(radians)
+                y = centre - radius * math.sin(radians)
+                self.create_oval(
+                    x - cap,
+                    y - cap,
+                    x + cap,
+                    y + cap,
+                    fill=colour,
+                    outline="",
+                    tags="gauge-cap",
+                )
+
+        self.create_text(
+            size / 2,
+            size / 2 - 4,
+            text=self._value,
+            fill=self.theme.accent_fg,
+            font=(DISPLAY_FONT_FAMILY, max(13, size // 5), "bold"),
+            tags="gauge-value",
+        )
+        self.create_text(
+            size / 2,
+            size / 2 + 16,
+            text=self._caption,
+            fill=self.theme.muted_fg,
+            font=(DISPLAY_FONT_FAMILY, 7, "bold"),
+            tags="gauge-caption",
+        )
+
+
 class ProgressCard(RoundedFrame):
-    """A dashboard-style card: title, big number, orange bar, two text lines.
+    """A dashboard-style card: title, big number, blue-purple bar, two text lines.
 
     It is the same shape as the "Готовность этапа" card of the live status
     board, so the window and the board read alike: a dimmed caption, a large
@@ -1028,22 +1187,25 @@ class ProgressCard(RoundedFrame):
         self._bar_height = 10
 
         self.content.columnconfigure(0, weight=1)
+        self.content.columnconfigure(1, weight=0)
 
         tk.Label(
             self.content,
             text=title.upper(),
             background=palette.panel_bg,
             foreground=palette.muted_fg,
-            font=("Segoe UI", 9, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 9, "bold"),
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(8, 0), pady=(4, 0))
+        ).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=(8, 0), pady=(4, 0)
+        )
 
         #: Where the tab puts its own controls (a hop selector, for instance).
         #: The block hangs off the left edge of the card, under the title, with
         #: the same inset as the bar below it.
         self.controls = tk.Frame(self.content, background=palette.panel_bg)
         self.controls.grid(
-            row=1, column=0, sticky="w", padx=(8, 8), pady=(6, 0)
+            row=1, column=0, columnspan=2, sticky="w", padx=(8, 8), pady=(6, 0)
         )
 
         self._value_label = tk.Label(
@@ -1051,11 +1213,27 @@ class ProgressCard(RoundedFrame):
             text=self._value,
             background=palette.panel_bg,
             foreground=palette.accent_fg,
-            font=("Segoe UI", 30, "bold"),
-            anchor="w",
+            font=(DISPLAY_FONT_FAMILY, 34, "bold"),
+            anchor="sw",
         )
         self._value_label.grid(
-            row=2, column=0, columnspan=2, sticky="w", padx=(8, 0)
+            row=2, column=0, sticky="sw", padx=(8, 0)
+        )
+
+        self._gauge = RingGauge(
+            self.content,
+            theme=palette,
+            size=108,
+            thickness=9,
+            caption="ГОТОВО",
+        )
+        self._gauge.grid(
+            row=2,
+            column=1,
+            rowspan=2,
+            sticky="e",
+            padx=(4, 8),
+            pady=(2, 0),
         )
 
         self._bar = tk.Canvas(
@@ -1068,7 +1246,6 @@ class ProgressCard(RoundedFrame):
         self._bar.grid(
             row=3,
             column=0,
-            columnspan=2,
             sticky="ew",
             padx=(8, 8),
             pady=(6, 0),
@@ -1080,7 +1257,7 @@ class ProgressCard(RoundedFrame):
             text="Маршрут не рассчитан",
             background=palette.panel_bg,
             foreground=palette.text_fg,
-            font=("Segoe UI", 10),
+            font=(FONT_FAMILY, 10),
             anchor="w",
         )
         self._detail_label.grid(
@@ -1097,7 +1274,7 @@ class ProgressCard(RoundedFrame):
             text="",
             background=palette.panel_bg,
             foreground=palette.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
         )
         self._stats_label.grid(
@@ -1122,6 +1299,7 @@ class ProgressCard(RoundedFrame):
         self._fraction = min(1.0, max(0.0, fraction))
         self._value = value_text
         self._value_label.configure(text=value_text)
+        self._gauge.show(self._fraction, value_text)
         self._detail_label.configure(text=detail)
         self._stats_label.configure(text=stats)
         self._redraw_bar()
@@ -1130,6 +1308,7 @@ class ProgressCard(RoundedFrame):
         self._fraction = 0.0
         self._value = "—"
         self._value_label.configure(text=self._value)
+        self._gauge.clear()
         self._detail_label.configure(text=detail)
         self._stats_label.configure(text=stats)
         self._redraw_bar()
@@ -1230,7 +1409,7 @@ class ProgressCard(RoundedFrame):
 
 
 class ProgressLine(tk.Frame):
-    """A one-line progress readout: a caption and a thin orange capsule.
+    """A one-line progress readout: a caption and a thin blue capsule.
 
     The big card at the bottom of the page shows the *route* progress -- where
     the ship is between two waypoints.  This one shows the *calculation*
@@ -1268,7 +1447,7 @@ class ProgressLine(tk.Frame):
             text="",
             background=palette.panel_bg,
             foreground=palette.text_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
         )
         self._caption.grid(row=0, column=0, sticky="ew")
@@ -1363,7 +1542,7 @@ class ProgressLine(tk.Frame):
         )
 
         if self._fraction is None:
-            # A capsule sliding along the track: the same orange, no promise
+            # A capsule sliding along the track: the same gradient, no promise
             # about how much is left.
             band = max(height * 2.0, width * self._PULSE_WIDTH)
             left = self._pulse * (width - band)
@@ -1492,6 +1671,7 @@ class RoundedButton(tk.Canvas):
                 height,
                 center=self.theme.gradient_center_bg,
                 corner=self.theme.gradient_corner_bg,
+                warm=self.theme.gradient_warm_bg,
                 window_aligned=True,
                 tag="glow",
             )
@@ -1526,6 +1706,170 @@ class RoundedButton(tk.Canvas):
             self.tag_lower("glow")
 
 
+class _NavButton(tk.Canvas):
+    """One icon-and-label entry of the persistent left navigation rail."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        theme: Theme,
+        glyph: str,
+        label: str,
+        command: Callable[[], None],
+    ) -> None:
+        super().__init__(
+            master,
+            width=66,
+            height=58,
+            background=theme.window_bg,
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="hand2",
+        )
+        self.theme = theme
+        self.glyph = glyph
+        self.label = label
+        self._command = command
+        self._active = False
+        self._hover = False
+        self.bind("<Configure>", lambda _event: self._redraw())
+        self.bind("<Enter>", lambda _event: self._set_hover(True))
+        self.bind("<Leave>", lambda _event: self._set_hover(False))
+        self.bind("<Button-1>", lambda _event: self._command())
+        self._redraw()
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        self._redraw()
+
+    def _set_hover(self, hover: bool) -> None:
+        self._hover = hover
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        width = max(2, self.winfo_width() if self.winfo_width() > 1 else 66)
+        height = max(2, self.winfo_height() if self.winfo_height() > 1 else 58)
+        paint_glow(
+            self,
+            width,
+            height,
+            center=self.theme.gradient_center_bg,
+            corner=self.theme.gradient_corner_bg,
+            warm=self.theme.gradient_warm_bg,
+            window_aligned=True,
+            tag="glow",
+        )
+        if self._active or self._hover:
+            fill = (
+                self.theme.row_highlight_bg
+                if self._active
+                else self.theme.button_active_bg
+            )
+            outline = (
+                self.theme.accent_fg
+                if self._active
+                else self.theme.border_fg
+            )
+            self.create_polygon(
+                _rounded_points(1, 1, width - 1, height - 1, 12),
+                smooth=True,
+                splinesteps=28,
+                fill=fill,
+                outline=outline,
+                width=1,
+            )
+        colour = (
+            self.theme.accent_fg
+            if self._active or self._hover
+            else self.theme.muted_fg
+        )
+        self.create_text(
+            width / 2,
+            19,
+            text=self.glyph,
+            fill=colour,
+            font=("Segoe UI Symbol", 16),
+        )
+        self.create_text(
+            width / 2,
+            43,
+            text=self.label,
+            fill=colour,
+            font=(DISPLAY_FONT_FAMILY, 7, "bold"),
+        )
+        self.tag_lower("glow")
+
+
+class NavigationRail(tk.Frame):
+    """Persistent left icon rail: the dashboard's primary navigation.
+
+    The rail is intentionally narrow and lives directly on the shared board:
+    its buttons paint the same window-aligned glow as the page, so the active
+    item reads as a raised blue tile instead of a rectangle cut out of the
+    background.  The top-level dropdown menu still exists for keyboard users
+    (F10) and for windows too narrow to show the rail comfortably.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        theme: Theme,
+        items: Sequence[NavEntry],
+        on_select: Callable[[str], None],
+        active: str = "",
+    ) -> None:
+        super().__init__(
+            master,
+            width=86,
+            background=theme.window_bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.theme = theme
+        self.items = tuple(items)
+        self._on_select = on_select
+        self._active = ""
+        self.pack_propagate(False)
+        self._backdrop = add_backdrop(self, theme)
+        self.buttons: dict[str, _NavButton] = {}
+        for index, item in enumerate(self.items):
+            button = _NavButton(
+                self,
+                theme=theme,
+                glyph=item.glyph,
+                label=item.label,
+                command=partial(self._select, item.key),
+            )
+            button.pack(pady=(12 if index == 0 else 2, 2))
+            self.buttons[item.key] = button
+        self.set_active(active or (self.items[0].key if self.items else ""))
+
+    @property
+    def active(self) -> str:
+        return self._active
+
+    def _select(self, key: str) -> None:
+        self.set_active(key)
+        self._on_select(key)
+
+    def set_active(self, key: str) -> None:
+        self._active = key
+        for item_key, button in self.buttons.items():
+            button.set_active(item_key == key)
+
+
+@dataclass(frozen=True)
+class NavEntry:
+    """One destination of :class:`NavigationRail`."""
+
+    key: str
+    glyph: str
+    label: str
+
+
 class _CardTab(tk.Canvas):
     """One rounded tab of :class:`CardTabs`.
 
@@ -1542,7 +1886,7 @@ class _CardTab(tk.Canvas):
         theme: Theme,
         text: str,
         command: Callable[[], None],
-        font: tuple[str, int] | tuple[str, int, str] = ("Segoe UI", 9),
+        font: tuple[str, int] | tuple[str, int, str] = (FONT_FAMILY, 9),
     ) -> None:
         measured = tkfont.Font(root=master, font=font).measure(text)
         width = measured + 30
@@ -1712,7 +2056,7 @@ class _MenuRow(tk.Canvas):
                 text=self._text,
                 anchor="w",
                 fill=self.theme.accent_fg,
-                font=("Segoe UI", 8, "bold"),
+                font=(DISPLAY_FONT_FAMILY, 8, "bold"),
             )
             return
         fill = (
@@ -1732,12 +2076,12 @@ class _MenuRow(tk.Canvas):
             text=self._text,
             anchor="w",
             fill=self.theme.accent_fg if self._hover else self.theme.text_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
         )
 
 
 class SystemMenu:
-    """The themed dropdown behind the hamburger button.
+    """The themed dropdown behind the keyboard system menu.
 
     A ``tk.Menu`` cannot draw a border around a single item, and its edge is
     the OS default.  This popup is a borderless Toplevel with a one-pixel
@@ -1789,6 +2133,7 @@ class SystemMenu:
         # drop shadow, no thick grey frame.
         window = tk.Toplevel(self._master, background=theme.field_border_fg)
         window.overrideredirect(True)
+        apply_window_alpha(window, POPUP_ALPHA)
         self._window = window
         shell = tk.Frame(window, background=theme.panel_bg)
         shell.pack(fill="both", expand=True, padx=1, pady=1)
@@ -2127,6 +2472,7 @@ class SuggestEntry(ttk.Entry):
         window.withdraw()
         window.overrideredirect(True)
         window.configure(background=theme.field_border_fg)
+        apply_window_alpha(window, POPUP_ALPHA)
         self._window = window
         shell = tk.Frame(window, background=theme.entry_bg)
         shell.pack(fill="both", expand=True, padx=1, pady=1)
@@ -2141,7 +2487,7 @@ class SuggestEntry(ttk.Entry):
             selectforeground=theme.accent_fg,
             highlightthickness=0,
             borderwidth=0,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             takefocus=0,
             exportselection=False,
         )
@@ -2357,6 +2703,7 @@ class StatusPill(tk.Canvas):
                 height,
                 center=self.theme.gradient_center_bg,
                 corner=self.theme.gradient_corner_bg,
+                warm=self.theme.gradient_warm_bg,
                 window_aligned=True,
                 tag="glow",
             )
@@ -2379,6 +2726,22 @@ class StatusPill(tk.Canvas):
             )
         dot = fg if self._blink_on else dim
         middle = height / 2
+        base = (
+            self.theme.window_bg
+            if self._transparent and not self._hover
+            else self.theme.panel_bg
+        )
+        halo = _blend_colour(
+            base, fg, 0.24 if self._blink_on else 0.09
+        )
+        self.create_oval(
+            9,
+            middle - 8,
+            25,
+            middle + 8,
+            fill=halo,
+            outline="",
+        )
         self.create_oval(
             13,
             middle - 4,
@@ -2388,12 +2751,12 @@ class StatusPill(tk.Canvas):
             outline="",
         )
         self.create_text(
-            29,
+            31,
             middle,
             text=self._text,
             anchor="w",
             fill=fg,
-            font=("Segoe UI", 9, "bold"),
+            font=(FONT_FAMILY, 9, "bold"),
         )
         if self._glow:
             self.tag_lower("glow")
@@ -2414,6 +2777,26 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
     except tk.TclError:
         pass
 
+    # Tk widgets that do not pass an explicit font inherit these named fonts.
+    # Explicit tuples elsewhere use the same families, so every heading is
+    # Bahnschrift and every body line is Segoe UI.
+    named_fonts: tuple[
+        tuple[str, str, int, Literal["normal", "bold"]], ...
+    ] = (
+        ("TkDefaultFont", FONT_FAMILY, 9, "normal"),
+        ("TkTextFont", FONT_FAMILY, 9, "normal"),
+        ("TkMenuFont", FONT_FAMILY, 9, "normal"),
+        ("TkHeadingFont", DISPLAY_FONT_FAMILY, 9, "bold"),
+        ("TkFixedFont", MONO_FONT_FAMILY, 9, "normal"),
+    )
+    for name, family, size, weight in named_fonts:
+        try:
+            tkfont.nametofont(name, root=root).configure(
+                family=family, size=size, weight=weight
+            )
+        except tk.TclError:
+            pass
+
     style.configure(".", background=palette.window_bg, foreground=palette.text_fg)
     style.configure("TFrame", background=palette.window_bg)
     style.configure("TLabel", background=palette.window_bg, foreground=palette.text_fg)
@@ -2425,31 +2808,31 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         "AppTitle.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 20, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 15, "bold"),
     )
     style.configure(
         "AppSub.TLabel",
         background=palette.window_bg,
         foreground=palette.muted_fg,
-        font=("Segoe UI", 10),
+        font=(FONT_FAMILY, 10),
     )
     style.configure(
         "Header.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 9, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 9, "bold"),
     )
     style.configure(
         "Section.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 10, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 10, "bold"),
     )
     style.configure(
         "Title.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 12, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 12, "bold"),
     )
     style.configure(
         "Hint.TLabel", background=palette.window_bg, foreground=palette.muted_fg
@@ -2470,7 +2853,7 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         "CardTitle.TLabel",
         background=palette.panel_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 10, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 10, "bold"),
     )
     style.configure(
         "Card.TRadiobutton",
@@ -2494,14 +2877,19 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=palette.entry_fg,
         insertcolor=palette.insert_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        # ``clam`` paints the border twice: the field element draws the
+        # ``bordercolor`` edge and adds a one-pixel highlight from
+        # ``lightcolor``/``darkcolor`` on top of it.  Leaving those two blue
+        # made the outline two pixels wide; matching the field background keeps
+        # a single, thin line.
+        lightcolor=palette.entry_bg,
+        darkcolor=palette.entry_bg,
     )
     style.map(
         "Card.TEntry",
         bordercolor=[("focus", palette.field_focus_fg)],
-        lightcolor=[("focus", palette.field_focus_fg)],
-        darkcolor=[("focus", palette.field_focus_fg)],
+        lightcolor=[("focus", palette.entry_bg)],
+        darkcolor=[("focus", palette.entry_bg)],
     )
     style.configure(
         "Card.TCombobox",
@@ -2510,8 +2898,8 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=palette.entry_fg,
         arrowcolor=palette.accent_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.entry_bg,
+        darkcolor=palette.entry_bg,
     )
     style.map(
         "Card.TCombobox",
@@ -2519,19 +2907,21 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=[("readonly", palette.entry_fg)],
         background=[("active", palette.button_active_bg)],
         bordercolor=[("focus", palette.field_focus_fg)],
-        lightcolor=[("focus", palette.field_focus_fg)],
-        darkcolor=[("focus", palette.field_focus_fg)],
+        lightcolor=[("focus", palette.entry_bg)],
+        darkcolor=[("focus", palette.entry_bg)],
     )
     style.configure("Card.TSeparator", background=palette.border_fg)
     style.configure(
         "TButton",
         background=palette.button_bg,
         foreground=palette.text_fg,
-        # The same thin warm edge as the input fields: the buttons belong to
-        # the same family, so a grey OS bevel would stand out.
+        # The same thin edge as the input fields: the buttons belong to the
+        # same family, so a grey OS bevel would stand out.  ``lightcolor`` and
+        # ``darkcolor`` match the button surface: the field element would
+        # otherwise draw a second blue pixel over the ``bordercolor`` edge.
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.button_bg,
+        darkcolor=palette.button_bg,
         focuscolor=palette.accent_fg,
         padding=(10, 4),
     )
@@ -2543,17 +2933,31 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
             ("disabled", palette.window_bg),
         ],
         foreground=[("disabled", palette.muted_fg)],
+        lightcolor=[
+            ("active", palette.button_active_bg),
+            ("pressed", palette.button_active_bg),
+            ("disabled", palette.window_bg),
+        ],
+        darkcolor=[
+            ("active", palette.button_active_bg),
+            ("pressed", palette.button_active_bg),
+            ("disabled", palette.window_bg),
+        ],
     )
     style.configure(
         "Accent.TButton",
         background=palette.row_highlight_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 10, "bold"),
+        lightcolor=palette.row_highlight_bg,
+        darkcolor=palette.row_highlight_bg,
+        font=(DISPLAY_FONT_FAMILY, 10, "bold"),
     )
     style.map(
         "Accent.TButton",
         background=[("active", palette.button_active_bg)],
         foreground=[("disabled", palette.muted_fg)],
+        lightcolor=[("active", palette.button_active_bg)],
+        darkcolor=[("active", palette.button_active_bg)],
     )
     style.configure(
         "TRadiobutton",
@@ -2575,14 +2979,14 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=palette.entry_fg,
         insertcolor=palette.insert_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.entry_bg,
+        darkcolor=palette.entry_bg,
     )
     style.map(
         "TEntry",
         bordercolor=[("focus", palette.field_focus_fg)],
-        lightcolor=[("focus", palette.field_focus_fg)],
-        darkcolor=[("focus", palette.field_focus_fg)],
+        lightcolor=[("focus", palette.entry_bg)],
+        darkcolor=[("focus", palette.entry_bg)],
     )
     style.configure(
         "Cell.TEntry",
@@ -2590,8 +2994,8 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=palette.entry_fg,
         insertcolor=palette.insert_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.entry_bg,
+        darkcolor=palette.entry_bg,
         padding=(2, 2),
     )
     style.map(
@@ -2599,8 +3003,8 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         fieldbackground=[("focus", palette.selection_bg)],
         foreground=[("focus", palette.entry_fg)],
         bordercolor=[("focus", palette.field_focus_fg)],
-        lightcolor=[("focus", palette.field_focus_fg)],
-        darkcolor=[("focus", palette.field_focus_fg)],
+        lightcolor=[("focus", palette.entry_bg)],
+        darkcolor=[("focus", palette.entry_bg)],
     )
     style.configure(
         "TCombobox",
@@ -2609,8 +3013,8 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=palette.entry_fg,
         arrowcolor=palette.accent_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.entry_bg,
+        darkcolor=palette.entry_bg,
     )
     style.map(
         "TCombobox",
@@ -2618,8 +3022,8 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=[("readonly", palette.entry_fg)],
         background=[("active", palette.button_active_bg)],
         bordercolor=[("focus", palette.field_focus_fg)],
-        lightcolor=[("focus", palette.field_focus_fg)],
-        darkcolor=[("focus", palette.field_focus_fg)],
+        lightcolor=[("focus", palette.entry_bg)],
+        darkcolor=[("focus", palette.entry_bg)],
     )
     style.configure(
         "TNotebook", background=palette.window_bg, bordercolor=palette.border_fg
@@ -2636,7 +3040,7 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         foreground=[("selected", palette.accent_fg)],
     )
     style.configure("TSeparator", background=palette.border_fg)
-    # A warm scrollbar instead of clam's grey-and-white bevel: the trough stays
+    # A blue scrollbar instead of clam's grey-and-white bevel: the trough stays
     # on the window colour and the thumb uses the panel/button range.
     style.configure(
         "Vertical.TScrollbar",
@@ -2660,7 +3064,7 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         "CopyHint.TLabel",
         background=palette.panel_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 9),
+        font=(FONT_FAMILY, 9),
     )
     # Top "Разделы" menu.  A Menubutton rather than a Notebook: the route stays
     # the home page and every other page lives behind one dropdown.
@@ -2669,11 +3073,11 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
         background=palette.button_bg,
         foreground=palette.accent_fg,
         bordercolor=palette.field_border_fg,
-        lightcolor=palette.field_border_fg,
-        darkcolor=palette.field_border_fg,
+        lightcolor=palette.button_bg,
+        darkcolor=palette.button_bg,
         arrowcolor=palette.accent_fg,
         padding=(12, 5),
-        font=("Segoe UI", 10, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 10, "bold"),
     )
     style.map(
         "Menu.TMenubutton",
@@ -2682,12 +3086,20 @@ def apply_styles(root: tk.Misc, theme: Theme | None = None) -> None:
             ("pressed", palette.button_active_bg),
         ],
         foreground=[("active", palette.accent_fg)],
+        lightcolor=[
+            ("active", palette.button_active_bg),
+            ("pressed", palette.button_active_bg),
+        ],
+        darkcolor=[
+            ("active", palette.button_active_bg),
+            ("pressed", palette.button_active_bg),
+        ],
     )
     style.configure(
         "PageName.TLabel",
         background=palette.window_bg,
         foreground=palette.accent_fg,
-        font=("Segoe UI", 10, "bold"),
+        font=(DISPLAY_FONT_FAMILY, 10, "bold"),
     )
 
     # The combobox dropdown is a Tk listbox, not a ttk widget: it needs the
@@ -2706,8 +3118,11 @@ __all__ = [
     "CardTabs",
     "Column",
     "GradientCanvas",
+    "NavEntry",
+    "NavigationRail",
     "PageScroller",
     "ProgressCard",
+    "RingGauge",
     "RoundedButton",
     "RoundedFrame",
     "RowSpec",

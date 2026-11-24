@@ -22,8 +22,9 @@ from .labeling import (
 )
 from .planner import PlanetPick
 from .rules import RulePack, VariantRule
-from .theme import Theme
+from .theme import DISPLAY_FONT_FAMILY, FONT_FAMILY, Theme
 from .widgets import Card, Column, RowSpec, ScrollTable, apply_styles
+from .window_chrome import DIALOG_ALPHA, apply_window_alpha
 
 FACTOR_COLUMNS: tuple[Column, ...] = (
     Column("branch", "Ветка", 150, "w"),
@@ -73,6 +74,7 @@ class BodyCardWindow(tk.Toplevel):
         self.minsize(760, 540)
         self.transient(cast(tk.Wm, master))
         apply_styles(self, theme)
+        apply_window_alpha(self, DIALOG_ALPHA)
         self.protocol("WM_DELETE_WINDOW", self._close)
 
         self.pick_var = tk.StringVar()
@@ -124,7 +126,7 @@ class BodyCardWindow(tk.Toplevel):
             text="КАРТОЧКА ТЕЛА",
             background=self._theme.window_bg,
             foreground=self._theme.accent_fg,
-            font=("Segoe UI", 13, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 13, "bold"),
             anchor="w",
         ).pack(side="left")
         tk.Label(
@@ -132,7 +134,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.provenance_var,
             background=self._theme.window_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="e",
             justify="right",
         ).pack(side="right")
@@ -142,7 +144,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.name_var,
             background=self._theme.window_bg,
             foreground=self._theme.text_fg,
-            font=("Segoe UI", 18, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 18, "bold"),
             anchor="w",
         ).grid(row=1, column=0, sticky="ew", pady=(8, 0))
 
@@ -151,7 +153,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.subtitle_var,
             background=self._theme.window_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 10),
+            font=(FONT_FAMILY, 10),
             anchor="w",
             justify="left",
         )
@@ -164,7 +166,7 @@ class BodyCardWindow(tk.Toplevel):
             text="Планета:",
             background=self._theme.window_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
         ).pack(side="left")
         self.pick_box = ttk.Combobox(
             picker,
@@ -182,7 +184,7 @@ class BodyCardWindow(tk.Toplevel):
             text="Двойной щелчок по планете в таблице тоже открывает карточку.",
             background=self._theme.window_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
         ).pack(side="left", padx=(12, 0))
 
         self.card = Card(
@@ -203,7 +205,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.label_var,
             background=self._theme.panel_bg,
             foreground=self._theme.text_fg,
-            font=("Segoe UI", 9, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 9, "bold"),
             anchor="w",
             justify="left",
         )
@@ -213,7 +215,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.evidence_var,
             background=self._theme.panel_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         )
@@ -232,7 +234,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.matched_var,
             background=self._theme.panel_bg,
             foreground=self._theme.text_fg,
-            font=("Segoe UI", 9, "bold"),
+            font=(DISPLAY_FONT_FAMILY, 9, "bold"),
             anchor="w",
             justify="left",
         )
@@ -242,7 +244,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.rejected_var,
             background=self._theme.panel_bg,
             foreground=self._theme.status_off_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         )
@@ -252,7 +254,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.unverified_var,
             background=self._theme.panel_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         )
@@ -266,7 +268,7 @@ class BodyCardWindow(tk.Toplevel):
             textvariable=self.provenance_var,
             background=self._theme.window_bg,
             foreground=self._theme.muted_fg,
-            font=("Segoe UI", 9),
+            font=(FONT_FAMILY, 9),
             anchor="w",
             justify="left",
         ).pack(side="left")
