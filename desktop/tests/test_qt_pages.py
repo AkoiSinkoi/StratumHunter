@@ -20,6 +20,7 @@ pytest.importorskip(
 )
 
 from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel
 
 from stratum_desktop.active import ActiveBody, VerificationStop
@@ -538,6 +539,71 @@ def test_route_csv_exports_every_body_like_tk(
             for row in rows[1:]
         )
         assert messages[-1].startswith("Сохранено планет: 14 ")
+    finally:
+        _close(page)
+
+
+def test_route_top_ten_matches_tk_and_keeps_the_buffer_hint(qt_app) -> None:
+    page = RoutePage()
+    messages = _messages(page)
+    clipboard = QGuiApplication.clipboard()
+    clipboard.setText("прежнее")
+    try:
+        snapshot = page.snapshot
+        assert snapshot is not None
+        assert snapshot.picks
+        buffer_before = page.route_card.buffer.text()
+        page._copy_top()
+
+        first = snapshot.picks[0]
+        lines = clipboard.text().splitlines()
+        assert len(lines) == len(snapshot.picks)
+        assert lines[0] == (
+            f"{first.rank}. {first.system.name} — {first.body.name} — "
+            f"{first.probability:.0%}"
+        )
+        assert page.route_card.buffer.text() == buffer_before
+        assert messages[-1] == (
+            f"Топ-{len(snapshot.picks)} скопирован в буфер обмена"
+        )
+    finally:
+        _close(page)
+
+
+def test_settings_find_journal_fills_the_first_usable_candidate(
+    qt_app, tmp_path, monkeypatch
+) -> None:
+    from stratum_qt import settings_page as module
+
+    store = SettingsStore(tmp_path / "data")
+    page = SettingsPage(store=store)
+    found = tmp_path / "Saved Games" / "Elite Dangerous"
+    found.mkdir(parents=True)
+    (found / "Journal.2026-11-25T120000.01.log").write_text(
+        "{}", encoding="utf-8"
+    )
+    missing = tmp_path / "no-saved-games"
+    monkeypatch.setattr(
+        module, "journal_candidates", lambda: [missing, found]
+    )
+    try:
+        page._find_journal()
+        assert page.journal_edit.text() == str(found)
+        assert "последний: Journal." in page.journal_status.text()
+
+        monkeypatch.setattr(module, "journal_candidates", lambda: [missing])
+        page._find_journal()
+        assert "не найдены" in page.journal_status.text()
+    finally:
+        _close(page)
+
+
+def test_training_apply_stays_above_the_report(qt_app) -> None:
+    page = TrainingPage()
+    try:
+        actions = page.apply_button.parentWidget()
+        column = actions.parentWidget().layout()
+        assert column.indexOf(actions) < column.indexOf(page._report_text)
     finally:
         _close(page)
 

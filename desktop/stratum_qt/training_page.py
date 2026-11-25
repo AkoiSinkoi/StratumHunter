@@ -286,10 +286,6 @@ class TrainingPage(QWidget):
         column.addWidget(self._learning_summary)
         self._learning_detail = note(str(data["detail"]))
         column.addWidget(self._learning_detail)
-        self._report_text = readonly_text(
-            str(data["report"]), minimum_height=250
-        )
-        column.addWidget(self._report_text, stretch=1)
         self.apply_button = primary_button("Применить", width=130)
         self.apply_button.setEnabled(False)
         self.apply_button.setToolTip(
@@ -301,6 +297,10 @@ class TrainingPage(QWidget):
             "разрешения на обучение."
         )
         column.addWidget(self._apply_note)
+        self._report_text = readonly_text(
+            str(data["report"]), minimum_height=250
+        )
+        column.addWidget(self._report_text, stretch=1)
         return page
 
     def _build_bias(self, data: dict) -> QWidget:

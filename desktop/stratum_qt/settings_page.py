@@ -31,7 +31,12 @@ from PySide6.QtWidgets import (
 )
 
 from stratum_desktop.colonization import MAX_LIMIT as COLONY_MAX_LIMIT
-from stratum_desktop.journal import default_journal_directory, latest_journal_file
+from stratum_desktop.journal import (
+    default_journal_directory,
+    journal_candidates,
+    latest_journal_file,
+    probe_directory,
+)
 from stratum_desktop.modes import MODE_SPECS
 from stratum_desktop.settings import Settings, SettingsStore
 from stratum_desktop.terraform import (
@@ -311,12 +316,15 @@ class SettingsPage(QWidget):
         )
         browse_button = ghost_button("Обзор…")
         browse_button.clicked.connect(self._browse_journal)
+        find_button = ghost_button("Найти автоматически")
+        find_button.clicked.connect(self._find_journal)
         journal_row = QWidget()
         row = QHBoxLayout(journal_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         row.addWidget(self.journal_edit, stretch=1)
         row.addWidget(browse_button)
+        row.addWidget(find_button)
         check_button = ghost_button("Проверить")
         check_button.clicked.connect(self._check_journal)
         card.body.addWidget(field("Папка журнала", journal_row))
@@ -536,6 +544,18 @@ class SettingsPage(QWidget):
         )
         if path:
             self.journal_edit.setText(path)
+
+    def _find_journal(self) -> None:
+        """Probe the usual places and keep the first folder with a journal."""
+        for candidate in journal_candidates():
+            probe = probe_directory(candidate)
+            if probe.usable:
+                self.journal_edit.setText(probe.directory)
+                self._check_journal()
+                return
+        self.journal_status.setText(
+            "Журналы не найдены в стандартных папках — укажите путь вручную"
+        )
 
     def _open_data_directory(self) -> None:
         try:

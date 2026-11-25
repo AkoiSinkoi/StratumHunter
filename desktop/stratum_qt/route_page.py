@@ -846,13 +846,12 @@ class RoutePage(QWidget):
             self.notified.emit("Нет планет для копирования")
             return
         lines = [
-            f"{pick.rank}. {pick.body.name} — {pick.system.name} · "
+            f"{pick.rank}. {pick.system.name} — {pick.body.name} — "
             f"{pick.probability:.0%}"
             for pick in picks
         ]
         QGuiApplication.clipboard().setText("\n".join(lines))
-        self.notified.emit(f"Топ-{len(picks)} скопирован в буфер")
-        self.route_card.buffer.setText(f"В буфере: топ-{len(picks)} планет")
+        self.notified.emit(f"Топ-{len(picks)} скопирован в буфер обмена")
 
     def _export(self) -> None:
         if self._snapshot is None or not self._snapshot.results:
