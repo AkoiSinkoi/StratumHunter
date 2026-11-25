@@ -38,7 +38,7 @@ from .forms import (
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import ColonizationOutcome, StratumRuntime
-from .widgets import GlassCard, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
 
 SYSTEM_COLUMNS: list[Column] = [
     Column("Система", 200),
@@ -246,9 +246,9 @@ class ColonizationPage(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(14)
-        self.found_tile = StatTile("Найдено", "—")
-        self.scanned_tile = StatTile("Просмотрено", "—")
-        self.branch_tile = StatTile("В ветке", "—")
+        self.found_tile = StatTile("Найдено", NO_DATA)
+        self.scanned_tile = StatTile("Просмотрено", NO_DATA)
+        self.branch_tile = StatTile("В ветке", NO_DATA)
         grid.addWidget(self.found_tile, 0, 0)
         grid.addWidget(self.scanned_tile, 0, 1)
         grid.addWidget(self.branch_tile, 1, 0)

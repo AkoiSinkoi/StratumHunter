@@ -33,7 +33,7 @@ from .forms import action_row, body_text, field, ghost_button, note, primary_but
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import StratumRuntime
-from .widgets import Badge, GlassCard, StatTile
+from .widgets import Badge, GlassCard, NO_DATA, StatTile
 
 DAY_COLUMNS: list[Column] = [
     Column("Дата", 130),
@@ -145,10 +145,10 @@ class StatsPage(QWidget):
         grid.setContentsMargins(0, 4, 0, 0)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(14)
-        self.session_credits = StatTile("За сессию", "—")
-        self.first_credits = StatTile("Первая находка ×5", "—")
-        self.total_credits = StatTile("За 30 дней", "—")
-        self.best_day = StatTile("Лучший день", "—")
+        self.session_credits = StatTile("За сессию", NO_DATA)
+        self.first_credits = StatTile("Первая находка ×5", NO_DATA)
+        self.total_credits = StatTile("За 30 дней", NO_DATA)
+        self.best_day = StatTile("Лучший день", NO_DATA)
         grid.addWidget(self.session_credits, 0, 0)
         grid.addWidget(self.first_credits, 0, 1)
         grid.addWidget(self.total_credits, 1, 0)
@@ -265,7 +265,7 @@ class StatsPage(QWidget):
         self.total_credits.set_value(format_credits(snapshot.total_credits))
         best = snapshot.best_day
         self.best_day.set_value(
-            "—" if best is None else f"{best.finds} · {_pretty_day(best.day)}"
+            NO_DATA if best is None else f"{best.finds} · {_pretty_day(best.day)}"
         )
 
         rows = [

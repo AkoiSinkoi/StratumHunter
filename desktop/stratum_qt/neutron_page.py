@@ -24,7 +24,7 @@ from .forms import action_row, body_text, checkbox, field, ghost_button, note, p
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import NeutronOutcome, StratumRuntime
-from .widgets import GlassCard, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
 
 JUMP_COLUMNS: list[Column] = [
     Column("№", 44, Qt.AlignCenter),
@@ -140,10 +140,10 @@ class NeutronPage(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(14)
-        self.jumps_tile = StatTile("Прыжков", "—")
-        self.ly_tile = StatTile("Св. лет", "—")
-        self.neutron_tile = StatTile("Нейтронов", "—")
-        self.refuel_tile = StatTile("Заправок", "—")
+        self.jumps_tile = StatTile("Прыжков", NO_DATA)
+        self.ly_tile = StatTile("Св. лет", NO_DATA)
+        self.neutron_tile = StatTile("Нейтронов", NO_DATA)
+        self.refuel_tile = StatTile("Заправок", NO_DATA)
         grid.addWidget(self.jumps_tile, 0, 0)
         grid.addWidget(self.neutron_tile, 0, 1)
         grid.addWidget(self.ly_tile, 1, 0)

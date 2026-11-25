@@ -46,6 +46,9 @@ from stratum_desktop.ships import ShipProfile
 
 from .theme import BODY, DISPLAY, PALETTE, qcolor, rgba
 
+#: Honest empty state for a tile that has no calculated value yet.
+NO_DATA = "нет данных"
+
 
 class Backdrop(QWidget):
     """Opaque window backdrop with the indigo and warm corner glows."""
@@ -578,6 +581,7 @@ __all__ = [
     "CardHeader",
     "Divider",
     "GlassCard",
+    "NO_DATA",
     "RingGauge",
     "SelectField",
     "ShipEmblem",

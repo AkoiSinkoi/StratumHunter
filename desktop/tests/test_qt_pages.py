@@ -44,6 +44,7 @@ from stratum_qt.settings_page import SettingsPage
 from stratum_qt.stats_page import StatsPage
 from stratum_qt.terraform_page import BODY_COLUMNS, TerraformPage
 from stratum_qt.training_page import TrainingPage
+from stratum_qt.widgets import NO_DATA
 from stratum_qt.window import MainWindow
 
 
@@ -107,6 +108,7 @@ class _StubRuntime(QObject):
     colonization_failed = Signal(str)
     colonization_cancelled = Signal()
     colonization_progress = Signal(object, str)
+    stats_ready = Signal(object)
     busy_changed = Signal(bool)
 
     def __init__(self) -> None:
@@ -126,6 +128,9 @@ class _StubRuntime(QObject):
     def start_colonization(self, *args, **kwargs) -> bool:
         self.started.append(("colonization",) + args + (kwargs,))
         return False
+
+    def refresh_stats(self) -> None:
+        self.started.append(("stats",))
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -441,6 +446,37 @@ def test_tables_show_headers_before_the_first_result(qt_app) -> None:
             assert model.headerData(0, Qt.Horizontal) == columns[0].title
         finally:
             _close(page)
+
+
+def test_empty_totals_use_an_honest_placeholder(qt_app) -> None:
+    runtime = _StubRuntime()
+    pages = (
+        (
+            NeutronPage,
+            ("jumps_tile", "ly_tile", "neutron_tile", "refuel_tile"),
+        ),
+        (TerraformPage, ("found_tile", "scanned_tile", "radius_tile")),
+        (ColonizationPage, ("found_tile", "scanned_tile", "branch_tile")),
+    )
+    for page_class, tile_names in pages:
+        page = page_class(runtime=runtime)
+        try:
+            for tile_name in tile_names:
+                assert getattr(page, tile_name).value.text() == NO_DATA
+        finally:
+            _close(page)
+
+    stats = StatsPage(runtime=_StubRuntime())
+    try:
+        for tile in (
+            stats.session_credits,
+            stats.first_credits,
+            stats.total_credits,
+            stats.best_day,
+        ):
+            assert tile.value.text() == NO_DATA
+    finally:
+        _close(stats)
 
 
 def test_route_csv_refuses_an_empty_snapshot(qt_app, monkeypatch) -> None:

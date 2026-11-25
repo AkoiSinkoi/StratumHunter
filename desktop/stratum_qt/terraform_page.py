@@ -28,7 +28,7 @@ from .forms import action_row, body_text, field, ghost_button, note, pair, prima
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import StratumRuntime, TerraformOutcome
-from .widgets import GlassCard, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
 
 _ANY_SUBTYPE = "Любой"
 _LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
@@ -184,9 +184,9 @@ class TerraformPage(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(14)
-        self.found_tile = StatTile("Найдено", "—")
-        self.scanned_tile = StatTile("Просмотрено", "—")
-        self.radius_tile = StatTile("Радиус", "—")
+        self.found_tile = StatTile("Найдено", NO_DATA)
+        self.scanned_tile = StatTile("Просмотрено", NO_DATA)
+        self.radius_tile = StatTile("Радиус", NO_DATA)
         grid.addWidget(self.found_tile, 0, 0)
         grid.addWidget(self.scanned_tile, 0, 1)
         grid.addWidget(self.radius_tile, 1, 0)
