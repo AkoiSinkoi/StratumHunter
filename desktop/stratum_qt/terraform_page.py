@@ -316,6 +316,34 @@ class TerraformPage(QWidget):
     def result(self):
         return self._result
 
+    def theme_state(self) -> dict[str, object]:
+        return {
+            "start": self.start_edit.text(),
+            "radius": self.radius_edit.text(),
+            "limit": self.limit_edit.text(),
+            "subtype": self.subtype_select.currentText(),
+            "landable": self.landable_select.currentText(),
+            "arrival": self.arrival_edit.text(),
+            "result": self._result,
+            "status": self.status.text(),
+            "detail": self.detail.text(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        self.start_edit.setText(str(state["start"]))
+        self.radius_edit.setText(str(state["radius"]))
+        self.limit_edit.setText(str(state["limit"]))
+        subtype = self.subtype_select.findText(str(state["subtype"]))
+        self.subtype_select.setCurrentIndex(subtype if subtype >= 0 else 0)
+        landable = self.landable_select.findText(str(state["landable"]))
+        self.landable_select.setCurrentIndex(landable if landable >= 0 else 0)
+        self.arrival_edit.setText(str(state["arrival"]))
+        result = state["result"]
+        if result is not None:
+            self._apply(result)
+        self.status.setText(str(state["status"]))
+        self.detail.setText(str(state["detail"]))
+
     def _on_progress(self, fraction, text: str) -> None:
         self.progress.start(text)
         percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)

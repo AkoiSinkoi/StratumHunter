@@ -96,13 +96,6 @@ class Divider(QFrame):
 class Badge(QLabel):
     """Small pill label; ``tone`` is ``accent``, ``ok`` or ``muted``."""
 
-    TONES = {
-        "accent": (PALETTE.accent_fg, 34),
-        "ok": (PALETTE.status_ok_fg, 34),
-        "warn": (PALETTE.status_off_fg, 34),
-        "muted": (PALETTE.muted_fg, 26),
-    }
-
     def __init__(
         self,
         text: str,
@@ -110,7 +103,13 @@ class Badge(QLabel):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(text, parent)
-        colour, alpha = self.TONES.get(tone, self.TONES["accent"])
+        tones = {
+            "accent": (PALETTE.accent_fg, 34),
+            "ok": (PALETTE.status_ok_fg, 34),
+            "warn": (PALETTE.status_off_fg, 34),
+            "muted": (PALETTE.muted_fg, 26),
+        }
+        colour, alpha = tones.get(tone, tones["accent"])
         self.setStyleSheet(
             f"""
             QLabel {{
@@ -230,15 +229,16 @@ class StatTile(QWidget):
         self.value.setText(text)
 
 
-_RING_STOPS = (
-    (0.00, "#22d3ee"),
-    (0.16, "#38bdf8"),
-    (0.38, PALETTE.progress_start_fg),
-    (0.60, "#6366f1"),
-    (0.78, PALETTE.progress_end_fg),
-    (0.92, "#a855f7"),
-    (1.00, "#22d3ee"),
-)
+def _ring_stops() -> tuple[tuple[float, str], ...]:
+    return (
+        (0.00, "#22d3ee"),
+        (0.16, "#38bdf8"),
+        (0.38, PALETTE.progress_start_fg),
+        (0.60, "#6366f1"),
+        (0.78, PALETTE.progress_end_fg),
+        (0.92, "#a855f7"),
+        (1.00, "#22d3ee"),
+    )
 
 
 class RingGauge(QWidget):
@@ -423,12 +423,13 @@ def _lerp_colour(first: str, second: str, t: float) -> QColor:
 
 def _ring_colour(position: float) -> QColor:
     position = max(0.0, min(1.0, position))
-    for (start, first), (end, second) in zip(_RING_STOPS, _RING_STOPS[1:]):
+    stops = _ring_stops()
+    for (start, first), (end, second) in zip(stops, stops[1:]):
         if position <= end:
             span = end - start
             t = (position - start) / span if span else 0.0
             return _lerp_colour(first, second, t)
-    return QColor(_RING_STOPS[-1][1])
+    return QColor(stops[-1][1])
 
 
 def _blur_image(image: QImage, radius: float) -> QImage:

@@ -236,6 +236,26 @@ class NeutronPage(QWidget):
     def route(self):
         return self._route
 
+    def theme_state(self) -> dict[str, object]:
+        return {
+            "start": self.start_edit.text(),
+            "end": self.end_edit.text(),
+            "jump": self.jump_edit.text(),
+            "neutron": self.neutron_check.isChecked(),
+            "route": self._route,
+            "status": self.status.text(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        self.start_edit.setText(str(state["start"]))
+        self.end_edit.setText(str(state["end"]))
+        self.jump_edit.setText(str(state["jump"]))
+        self.neutron_check.setChecked(bool(state["neutron"]))
+        route = state["route"]
+        if route is not None:
+            self._apply(route)
+        self.status.setText(str(state["status"]))
+
     def _on_progress(self, fraction, text: str) -> None:
         self.progress.start(text)
         percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)

@@ -7,6 +7,7 @@ import math
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import theme
 from .chrome import IconRail, Toast, TopBar
 from .colonization_page import ColonizationPage
 from .neutron_page import NeutronPage
@@ -74,14 +76,38 @@ class MainWindow(QMainWindow):
         #: Tests inject a runtime with a temporary data directory and an empty
         #: journal reader; the normal entry point still owns its runtime.
         self.runtime = runtime if runtime is not None else StratumRuntime(self)
+        self._current_page = "route"
+        self._shell: QWidget | None = None
+        self._pages: dict[str, QWidget] = {}
+
         self._backdrop = Backdrop(self)
         self.setCentralWidget(self._backdrop)
-        root = QHBoxLayout(self._backdrop)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        self._root = QHBoxLayout(self._backdrop)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(0)
+        self._toast = Toast(self._backdrop)
+
+        self._build_shell("route")
+
+        #: Stable runtime wiring belongs to the window, not to a shell that a
+        #: theme switch may replace.  Rebuilds keep sending through these
+        #: indirections so a fresh top bar or toast still receives the events.
+        self.runtime.notified.connect(self._notify)
+        self.runtime.question_requested.connect(self._ask_more_time)
+        self.runtime.stream_state.connect(self._stream_state)
+        self.runtime.start()
+
+    # ------------------------------------------------------------------ shell
+
+    def _build_shell(self, current_page: str) -> None:
+        """Create the rail, top bar, pages and per-shell connections."""
+        shell = QWidget(self._backdrop)
+        layout = QHBoxLayout(shell)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self._rail = IconRail()
-        root.addWidget(self._rail)
+        layout.addWidget(self._rail)
 
         main = QWidget()
         main_column = QVBoxLayout(main)
@@ -91,7 +117,7 @@ class MainWindow(QMainWindow):
         main_column.addWidget(self.top_bar)
         self._stack = QStackedWidget()
         main_column.addWidget(self._stack, stretch=1)
-        root.addWidget(main, stretch=1)
+        layout.addWidget(main, stretch=1)
 
         self.route_page = RoutePage(runtime=self.runtime)
         self.neutron_page = NeutronPage(runtime=self.runtime)
@@ -100,35 +126,96 @@ class MainWindow(QMainWindow):
         self.stats_page = StatsPage(runtime=self.runtime)
         self.training_page = TrainingPage(runtime=self.runtime)
         self.settings_page = SettingsPage(runtime=self.runtime)
-        for page in (
-            self.route_page,
-            self.neutron_page,
-            self.terraform_page,
-            self.colonization_page,
-            self.stats_page,
-            self.training_page,
-            self.settings_page,
-        ):
+        self._pages = {
+            "route": self.route_page,
+            "neutron": self.neutron_page,
+            "terraform": self.terraform_page,
+            "colonization": self.colonization_page,
+            "stats": self.stats_page,
+            "training": self.training_page,
+            "settings": self.settings_page,
+        }
+        for page in self._pages.values():
             self._stack.addWidget(page)
 
         self._rail.selected.connect(self._show_page)
-        self._rail.set_active("route")
-        self._toast = Toast(self._backdrop)
-        self.runtime.notified.connect(self._toast.show_message)
-        self.runtime.question_requested.connect(self._ask_more_time)
-        self.runtime.stream_state.connect(self.top_bar.set_journal_state)
         self.route_page.review_requested.connect(self._open_training_review)
-        for page in (
-            self.route_page,
-            self.neutron_page,
-            self.terraform_page,
-            self.colonization_page,
-            self.stats_page,
-            self.training_page,
-            self.settings_page,
-        ):
-            page.notified.connect(self._toast.show_message)
-        self.runtime.start()
+        self.settings_page.saved.connect(self._settings_saved)
+        for page in self._pages.values():
+            page.notified.connect(self._notify)
+
+        #: Reflect the state the runtime already has; a rebuild must not look
+        #: like the journal went away.
+        self.top_bar.set_journal_state(
+            self.runtime.journal_snapshot is not None, False
+        )
+        self._rail.set_active(current_page)
+        self._show_page(current_page)
+        self._toast.raise_()
+
+        old = self._shell
+        self._root.addWidget(shell)
+        self._shell = shell
+        if old is not None:
+            self._root.removeWidget(old)
+            old.hide()
+            #: Deferred, because the settings page emits ``saved`` from inside
+            #: its own slot; deleting it synchronously would crash.
+            old.deleteLater()
+
+    def _notify(self, text: str) -> None:
+        self._toast.show_message(text)
+
+    def _stream_state(self, online: bool, reading: bool = False) -> None:
+        self.top_bar.set_journal_state(online, reading)
+
+    # ------------------------------------------------------------------ theme
+
+    def _settings_saved(self, settings) -> None:  # noqa: ANN001 - Settings
+        """Apply a theme the settings page just persisted."""
+        if settings.theme != theme.PALETTE.name:
+            self._apply_theme(settings.theme)
+
+    def _capture_theme_state(self) -> dict[str, object]:
+        pages: dict[str, object] = {}
+        for key, page in self._pages.items():
+            capture = getattr(page, "theme_state", None)
+            if callable(capture):
+                pages[key] = capture()
+        return {
+            "page": self._current_page,
+            "pages": pages,
+            "toast": self._toast.text(),
+        }
+
+    def _restore_theme_state(self, state: dict[str, object]) -> None:
+        saved_pages = state.get("pages", {})
+        for key, page_state in saved_pages.items():  # type: ignore[union-attr]
+            page = self._pages.get(key)
+            restore = getattr(page, "restore_theme_state", None)
+            if callable(restore):
+                restore(page_state)
+        page_key = str(state.get("page", "route"))
+        self._show_page(page_key)
+        toast = str(state.get("toast", ""))
+        if toast:
+            self._notify(toast)
+
+    def _apply_theme(self, name: str) -> None:
+        """Swap the palette and rebuild the shell without losing user state."""
+        state = self._capture_theme_state()
+        theme.use_theme(name)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(theme.stylesheet())
+        self.setWindowIcon(app_icon())
+        self._toast.restyle()
+        self._backdrop.update()
+        self._build_shell(str(state["page"]))
+        self._restore_theme_state(state)
+        self._notify(f"Тема интерфейса: {theme.PALETTE.title}")
+
+    # --------------------------------------------------------------- handlers
 
     def _ask_more_time(self, text: str) -> None:
         answer = QMessageBox.question(
@@ -149,6 +236,7 @@ class MainWindow(QMainWindow):
             if page_key == key:
                 self._stack.setCurrentIndex(index)
                 self._rail.set_active(key)
+                self._current_page = key
                 return
 
     def _open_training_review(self) -> None:

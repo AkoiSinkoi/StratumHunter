@@ -134,6 +134,9 @@ class ColonizationPage(QWidget):
         self._result = None
         self._hits: list[SystemHit] = []
         self._selected: SystemHit | None = None
+        self._stations: tuple[Station, ...] = ()
+        self._station_total: int | None = None
+        self._station_note = ""
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -372,6 +375,38 @@ class ColonizationPage(QWidget):
     def result(self):
         return self._result
 
+    def theme_state(self) -> dict[str, object]:
+        return {
+            "start": self.start_edit.text(),
+            "limit": self.limit_edit.text(),
+            "hide": self.hide_check.isChecked(),
+            "result": self._result,
+            "branch": self._branch,
+            "stations": self._stations_payload(),
+            "status": self.status.text(),
+            "detail": self.detail.text(),
+        }
+
+    def _stations_payload(
+        self,
+    ) -> tuple[tuple[Station, ...], int | None, str]:
+        # The station tuple is already on the page's last application; keep it
+        # alongside the total and note so the rebuild does not fetch again.
+        return (self._stations, self._station_total, self._station_note)
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        self.start_edit.setText(str(state["start"]))
+        self.limit_edit.setText(str(state["limit"]))
+        self.hide_check.setChecked(bool(state["hide"]))
+        payload = state["stations"]
+        stations, total, note = payload  # type: ignore[misc]
+        result = state["result"]
+        branch = state["branch"]
+        if result is not None and branch is not None:
+            self._apply(result, branch, tuple(stations), total, str(note))
+        self.status.setText(str(state["status"]))
+        self.detail.setText(str(state["detail"]))
+
     def _on_progress(self, fraction, text: str) -> None:
         self.progress.start(text)
         percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
@@ -417,6 +452,9 @@ class ColonizationPage(QWidget):
         self._anchor = branch.last
         self._hits = list(result.hits)
         self._selected = None
+        self._stations = tuple(stations)
+        self._station_total = station_total
+        self._station_note = station_note
         self.branch_label.setText(
             f"{branch.label()}\nДлина ветки: {branch.length} · "
             f"якорь: {branch.last.name}"

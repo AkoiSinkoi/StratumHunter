@@ -355,6 +355,26 @@ class ResultsCard(GlassCard):
         self._training_mode = bool(enabled)
         self._render_verification()
 
+    def theme_state(self) -> dict[str, object]:
+        """Viewer state that belongs to the user, not to the route data."""
+        return {
+            "found_counts": dict(self._found_counts),
+            "sort": self._sort.currentText(),
+            "tab": self._tabs._group.checkedId(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        self._found_counts = dict(state["found_counts"])  # type: ignore[arg-type]
+        self._sort.blockSignals(True)
+        index = self._sort.findText(str(state["sort"]))
+        self._sort.setCurrentIndex(index if index >= 0 else 0)
+        self._sort.blockSignals(False)
+        tab = int(state["tab"])  # type: ignore[arg-type]
+        tab = max(0, min(tab, self._stack.count() - 1))
+        self._tabs.set_current(tab)
+        self._stack.setCurrentIndex(tab)
+        self._render_systems()
+
     def _mode(self) -> str:
         return SORT_OPTIONS.get(self._sort.currentText(), "tour")
 

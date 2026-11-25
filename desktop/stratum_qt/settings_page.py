@@ -6,8 +6,9 @@ reads.  The page collects into a full :class:`Settings` value, validating the
 numbers before a single byte is written, and it never silently clamps: the Tk
 tab's bounds are repeated as messages.
 
-The theme is persisted and applied at startup.  The Qt palette is built once,
-so a new theme takes effect after a restart; the save notice says so.
+The theme is persisted and applied immediately.  The host window listens to
+:attr:`SettingsPage.saved`, swaps the palette and rebuilds its chrome while
+keeping the current page, form values and calculated results.
 """
 
 from __future__ import annotations
@@ -93,7 +94,6 @@ class SettingsPage(QWidget):
             else (store or SettingsStore())
         )
         self._settings = Settings()
-        self._loaded_theme = self._settings.theme
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -296,8 +296,8 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.theme_light)
         card.body.addWidget(
             note(
-                "Тема сохраняется в settings.json и применится после "
-                "перезапуска: палитра строится при запуске."
+                "Тема сохраняется в settings.json и применяется сразу: "
+                "окно перерисовывается без перезапуска."
             )
         )
         return card
@@ -380,7 +380,6 @@ class SettingsPage(QWidget):
 
     def _apply(self, settings: Settings) -> None:
         self._settings = settings
-        self._loaded_theme = settings.theme
         self.source_api.setChecked(settings.source != _SOURCE_DATABASE)
         self.source_database.setChecked(settings.source == _SOURCE_DATABASE)
         self.database_edit.setText(settings.database_path)
@@ -424,6 +423,79 @@ class SettingsPage(QWidget):
         self._source_changed()
         self._show_warnings()
         self.save_status.setText(f"Загружено: {self.store.path}")
+
+    def theme_state(self) -> dict[str, object]:
+        """The editable form, including unsaved text, for a theme rebuild."""
+        return {
+            "source_database": self.source_database.isChecked(),
+            "database": self.database_edit.text(),
+            "base_url": self.base_url_edit.text(),
+            "jump": self.jump_edit.text(),
+            "corridor": self.corridor_edit.text(),
+            "probability": self.probability_edit.text(),
+            "max_systems": self.max_systems_edit.text(),
+            "extended": self.extended_check.isChecked(),
+            "mode": self.mode_select.currentData(),
+            "neutron_start": self.neutron_start_edit.text(),
+            "neutron_end": self.neutron_end_edit.text(),
+            "neutron_jump": self.neutron_jump_edit.text(),
+            "neutron_use": self.neutron_check.isChecked(),
+            "colony_start": self.colony_start_edit.text(),
+            "colony_limit": self.colony_limit_edit.text(),
+            "colony_hide": self.colony_hide_check.isChecked(),
+            "terraform_start": self.terraform_start_edit.text(),
+            "terraform_radius": self.terraform_radius_edit.text(),
+            "terraform_limit": self.terraform_limit_edit.text(),
+            "terraform_subtype": self.terraform_subtype_select.currentData(),
+            "terraform_landable": self.terraform_landable_select.currentData(),
+            "terraform_arrival": self.terraform_arrival_edit.text(),
+            "journal": self.journal_edit.text(),
+            "journal_status": self.journal_status.text(),
+            "save_status": self.save_status.text(),
+            "theme_light": self.theme_light.isChecked(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        self.source_database.setChecked(bool(state["source_database"]))
+        self.source_api.setChecked(not bool(state["source_database"]))
+        self.database_edit.setText(str(state["database"]))
+        self.base_url_edit.setText(str(state["base_url"]))
+        self.jump_edit.setText(str(state["jump"]))
+        self.corridor_edit.setText(str(state["corridor"]))
+        self.probability_edit.setText(str(state["probability"]))
+        self.max_systems_edit.setText(str(state["max_systems"]))
+        self.extended_check.setChecked(bool(state["extended"]))
+        mode_index = self.mode_select.findData(state["mode"])
+        self.mode_select.setCurrentIndex(mode_index if mode_index >= 0 else 0)
+        self.neutron_start_edit.setText(str(state["neutron_start"]))
+        self.neutron_end_edit.setText(str(state["neutron_end"]))
+        self.neutron_jump_edit.setText(str(state["neutron_jump"]))
+        self.neutron_check.setChecked(bool(state["neutron_use"]))
+        self.colony_start_edit.setText(str(state["colony_start"]))
+        self.colony_limit_edit.setText(str(state["colony_limit"]))
+        self.colony_hide_check.setChecked(bool(state["colony_hide"]))
+        self.terraform_start_edit.setText(str(state["terraform_start"]))
+        self.terraform_radius_edit.setText(str(state["terraform_radius"]))
+        self.terraform_limit_edit.setText(str(state["terraform_limit"]))
+        subtype_index = self.terraform_subtype_select.findData(
+            state["terraform_subtype"]
+        )
+        self.terraform_subtype_select.setCurrentIndex(
+            subtype_index if subtype_index >= 0 else 0
+        )
+        landable_index = self.terraform_landable_select.findData(
+            state["terraform_landable"]
+        )
+        self.terraform_landable_select.setCurrentIndex(
+            landable_index if landable_index >= 0 else 0
+        )
+        self.terraform_arrival_edit.setText(str(state["terraform_arrival"]))
+        self.journal_edit.setText(str(state["journal"]))
+        self.theme_light.setChecked(bool(state["theme_light"]))
+        self.theme_dark.setChecked(not bool(state["theme_light"]))
+        self.journal_status.setText(str(state["journal_status"]))
+        self.save_status.setText(str(state["save_status"]))
+        self._source_changed()
 
     def _show_warnings(self) -> None:
         warnings = list(self.store.warnings)
@@ -622,13 +694,8 @@ class SettingsPage(QWidget):
         self._settings = settings
         self._show_warnings()
         self.save_status.setText(f"Сохранено: {self.store.path}")
+        self.notified.emit("Настройки сохранены")
         self.saved.emit(settings)
-        if settings.theme != self._loaded_theme:
-            self.notified.emit(
-                "Настройки сохранены. Новая тема применится после перезапуска."
-            )
-        else:
-            self.notified.emit("Настройки сохранены")
 
     def _save_store(self, settings: Settings) -> bool:
         try:

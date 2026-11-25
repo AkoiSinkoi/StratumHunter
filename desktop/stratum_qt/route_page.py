@@ -509,6 +509,47 @@ class RoutePage(QWidget):
     def leg(self) -> int:
         return self._leg
 
+    def theme_state(self) -> dict[str, object]:
+        """Everything the route page must keep across a palette rebuild."""
+        return {
+            "start": self.route_card.start_edit.text(),
+            "jump": self.route_card.jump_edit.text(),
+            "snapshot": self._snapshot,
+            "leg": self._leg,
+            "journal_system": self._journal_system,
+            "confirmations": dict(self._confirmations),
+            "summary": self.route_card.summary.text(),
+            "stats": self.route_card.stats.text(),
+            "buffer": self.route_card.buffer.text(),
+            "journal": self.route_card.journal.text(),
+            "results": self.results.theme_state(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        snapshot = state["snapshot"]
+        self._snapshot = snapshot if isinstance(snapshot, RouteSnapshot) else None
+        self._leg = int(state["leg"])  # type: ignore[arg-type]
+        self._journal_system = str(state["journal_system"])
+        self._confirmations = dict(state["confirmations"])  # type: ignore[arg-type]
+        if self._snapshot is not None:
+            self.route_card.set_system_names(self._snapshot.systems)
+            self.route_card.set_plan(self._snapshot, self._leg)
+            self.seed_card.set_summary(self._snapshot.seed)
+            self.ship_card.set_ship(self._snapshot.ship)
+            self.results.set_snapshot(self._snapshot)
+        else:
+            self.route_card.set_empty()
+        self.results.restore_theme_state(state["results"])  # type: ignore[arg-type]
+        self.route_card.start_edit.setText(str(state["start"]))
+        self.route_card.jump_edit.setText(str(state["jump"]))
+        self.route_card.summary.setText(str(state["summary"]))
+        self.route_card.stats.setText(str(state["stats"]))
+        self.route_card.buffer.setText(str(state["buffer"]))
+        self.route_card.journal.setText(str(state["journal"]))
+        if self._snapshot is None:
+            self.route_card.ring.set_value(0)
+            self._copy_next(announce=False)
+
     def _apply_snapshot(self, snapshot: RouteSnapshot) -> None:
         # The ship selector is outside the route form, so a recalculation must
         # not silently snap it back to the default profile.

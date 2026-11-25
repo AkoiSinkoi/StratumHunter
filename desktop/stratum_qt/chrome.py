@@ -348,6 +348,14 @@ class Toast(QLabel):
         super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.restyle()
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def restyle(self) -> None:
+        """Re-read the palette; the toast outlives a shell rebuild."""
         self.setStyleSheet(
             f"""
             QLabel {{
@@ -360,10 +368,6 @@ class Toast(QLabel):
             }}
             """
         )
-        self.hide()
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.hide)
 
     def show_message(self, text: str, msec: int = 2200) -> None:
         self.setText(text)

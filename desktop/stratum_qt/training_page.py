@@ -233,6 +233,31 @@ class TrainingPage(QWidget):
         self.segments.changed.connect(self.stack.setCurrentIndex)
         return card
 
+    def theme_state(self) -> dict[str, object]:
+        return {
+            "segment": self.segments._group.checkedId(),
+            "selected": self._selected_row,
+            "surprises": self._surprises,
+            "resolutions": list(self._resolutions),
+            "review_hint": self.review_hint.text(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        segment = int(state["segment"])  # type: ignore[arg-type]
+        tab = max(0, min(segment, self.stack.count() - 1))
+        self.segments.set_current(tab)
+        self.stack.setCurrentIndex(tab)
+        self._surprises = tuple(state["surprises"])  # type: ignore[arg-type]
+        self._resolutions = list(state["resolutions"])  # type: ignore[arg-type]
+        self._selected_row = int(state["selected"])  # type: ignore[arg-type]
+        selected = (
+            self._selected_row
+            if 0 <= self._selected_row < len(self._surprises)
+            else None
+        )
+        self._refresh_reviews(select=selected)
+        self.review_hint.setText(str(state["review_hint"]))
+
     def focus_review(self) -> None:
         """Open the contradictions tab and select the first unreviewed row."""
         self.segments.set_current(2)

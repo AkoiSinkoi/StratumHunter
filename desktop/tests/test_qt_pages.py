@@ -732,6 +732,75 @@ def test_settings_validation_and_persistence(qt_app, tmp_path) -> None:
         assert saved.theme == "light"
         assert saved.mode == "terraform"
         assert saved.terraform_max_arrival_ls == 0.0
-        assert any("после перезапуска" in message for message in messages)
+        assert messages[-1] == "Настройки сохранены"
     finally:
         _close(page)
+
+
+def test_theme_switch_works_before_a_route_is_calculated(
+    qt_app, isolated_runtime
+) -> None:
+    from stratum_qt import theme
+
+    window = MainWindow(runtime=isolated_runtime)
+    try:
+        window._apply_theme("light")
+        qt_app.processEvents()
+        assert theme.PALETTE.name == "light"
+        assert window.route_page.snapshot is None
+        assert window.route_page.results._systems.model().rowCount() == 0
+        assert window._stack.count() == 7
+    finally:
+        theme.use_theme("dark")
+        qt_app.setStyleSheet(theme.stylesheet())
+        window.close()
+        window.deleteLater()
+
+
+def test_theme_switch_applies_live_and_keeps_state(
+    qt_app, isolated_runtime
+) -> None:
+    from stratum_qt import theme
+
+    window = MainWindow(runtime=isolated_runtime)
+    window.show()
+    try:
+        snapshot = build_snapshot()
+        window.route_page._apply_snapshot(snapshot)
+        window.route_page.route_card.start_edit.setText("Sol")
+        window.route_page.route_card.jump_edit.setText("22")
+        window.neutron_page.start_edit.setText("Sol")
+        window.neutron_page.end_edit.setText("VY Canis Majoris")
+        window.neutron_page.jump_edit.setText("50")
+
+        old_route = window.route_page
+        old_settings = window.settings_page
+        stylesheet = qt_app.styleSheet()
+
+        window._show_page("settings")
+        window.settings_page.jump_edit.setText("22")
+        window.settings_page.theme_light.setChecked(True)
+        window.settings_page._save()
+        qt_app.processEvents()
+
+        assert theme.PALETTE.name == "light"
+        assert qt_app.styleSheet() != stylesheet
+        assert window._current_page == "settings"
+        assert window.route_page is not old_route
+        assert window.settings_page is not old_settings
+        assert window._stack.count() == 7
+
+        assert window.route_page.route_card.start_edit.text() == "Sol"
+        assert float(window.route_page.route_card.jump_edit.text()) == 22.0
+        assert window.route_page.snapshot is not None
+        assert window.route_page.snapshot.plan is not None
+        assert window.route_page.results._systems.model().rowCount() > 0
+        assert window.neutron_page.end_edit.text() == "VY Canis Majoris"
+        assert window.settings_page.jump_edit.text() == "22"
+        assert window.settings_page.theme_light.isChecked()
+    finally:
+        #: The palette is process-wide: always restore it for the next test.
+        theme.use_theme("dark")
+        qt_app.setStyleSheet(theme.stylesheet())
+        window.close()
+        window.deleteLater()

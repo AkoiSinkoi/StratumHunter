@@ -235,6 +235,18 @@ class StatsPage(QWidget):
     def snapshot(self) -> StatsSnapshot:
         return self._snapshot
 
+    def theme_state(self) -> dict[str, object]:
+        return {
+            "snapshot": self._snapshot,
+            "credits": self.credits_edit.text(),
+        }
+
+    def restore_theme_state(self, state: dict[str, object]) -> None:
+        snapshot = state["snapshot"]
+        if isinstance(snapshot, StatsSnapshot):
+            self._apply(snapshot)
+        self.credits_edit.setText(str(state["credits"]))
+
     def _apply(self, snapshot: StatsSnapshot) -> None:
         self.session_value.setText(str(snapshot.session_finds))
         if snapshot.session_started_at:

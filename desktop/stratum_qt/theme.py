@@ -6,6 +6,8 @@ app cannot drift apart while both exist.
 
 from __future__ import annotations
 
+from dataclasses import fields, replace
+
 from PySide6.QtGui import QColor
 
 from stratum_desktop.theme import (
@@ -17,22 +19,26 @@ from stratum_desktop.theme import (
     get_theme,
 )
 
-PALETTE: Theme = DARK
+#: A stable object that modules keep from import time.  Theme switches mutate
+#: its fields in place instead of rebinding the global, so every widget that did
+#: ``from .theme import PALETTE`` sees the new colours without a module reload.
+PALETTE: Theme = replace(DARK)
 DISPLAY = DISPLAY_FONT_FAMILY
 BODY = FONT_FAMILY
 MONO = MONO_FONT_FAMILY
 
 
 def use_theme(name: str | None) -> Theme:
-    """Select the palette *before* the pages are imported.
+    """Apply a palette to the current process and return it.
 
-    Every Qt module does ``from .theme import PALETTE`` at import time and
-    keeps the object, so the palette has to be chosen before the window is
-    built.  The Settings page persists the name; this applies it on the next
-    start, which is what that page promises.
+    ``Theme`` is frozen, but :data:`PALETTE` is deliberately a separate copy:
+    copying the requested fields into it keeps every existing reference valid.
+    The window still rebuilds palette-bound widgets and inline style sheets, but
+    imported palette names no longer pin the old colours.
     """
-    global PALETTE
-    PALETTE = get_theme(name)
+    target = get_theme(name)
+    for field in fields(Theme):
+        object.__setattr__(PALETTE, field.name, getattr(target, field.name))
     return PALETTE
 
 
