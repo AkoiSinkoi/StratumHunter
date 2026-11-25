@@ -83,14 +83,20 @@ class PulseDot(QWidget):
 class StatusPill(QFrame):
     """A small rounded status chip with a pulsing coloured dot."""
 
+    clicked = Signal()
+
     def __init__(
         self,
         text: str,
         *,
         colour: str | None = None,
+        clickable: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._clickable = clickable
+        if clickable:
+            self.setCursor(Qt.PointingHandCursor)
         tone = colour or PALETTE.accent_fg
         self.setStyleSheet(
             f"""
@@ -106,6 +112,7 @@ class StatusPill(QFrame):
         row.setSpacing(6)
         self.dot = PulseDot(tone)
         label = QLabel(text)
+        label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         label.setStyleSheet(
             f"color: {tone}; font-family: '{DISPLAY}'; font-size: 8pt;"
             " font-weight: 700; letter-spacing: 0.6px; background: transparent;"
@@ -138,9 +145,16 @@ class StatusPill(QFrame):
             )
             self.dot.set_colour(colour)
 
+    def mouseReleaseEvent(self, event) -> None:  # noqa: ANN001 - Qt override
+        if self._clickable and event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
 
 class TopBar(QWidget):
     """Brand on the left, stream and journal state on the right."""
+
+    services_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,8 +174,13 @@ class TopBar(QWidget):
         stream = StatusPill("OnStream", colour=PALETTE.muted_fg)
         stream.setToolTip("Поток: журнал не найден")
         row.addWidget(stream)
-        offline = StatusPill("Offline", colour=PALETTE.muted_fg)
-        offline.setToolTip("API: офлайн-режим работы")
+        offline = StatusPill(
+            "Offline", colour=PALETTE.muted_fg, clickable=True
+        )
+        offline.setToolTip(
+            "Сервисы: проверка не выполнялась — нажмите, чтобы открыть"
+        )
+        offline.clicked.connect(self.services_requested)
         row.addWidget(offline)
         self.stream = stream
         self.offline = offline
@@ -181,10 +200,14 @@ class TopBar(QWidget):
     def set_api_state(self, online: bool) -> None:
         if online:
             self.offline.set_state("Live", PALETTE.status_ok_fg)
-            self.offline.setToolTip("API: Spansh доступен")
+            self.offline.setToolTip(
+                "Сервисы: Spansh доступен — нажмите для подробностей"
+            )
         else:
             self.offline.set_state("Offline", PALETTE.muted_fg)
-            self.offline.setToolTip("API: офлайн-режим работы")
+            self.offline.setToolTip(
+                "Сервисы: офлайн — нажмите, чтобы проверить доступность"
+            )
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt override
         super().paintEvent(event)

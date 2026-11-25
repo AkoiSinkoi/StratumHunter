@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLabel
 
 from stratum_desktop.active import ActiveBody, VerificationStop
 from stratum_desktop.arrival import ArrivalSummary
+from stratum_desktop.connectivity import ServiceStatus
 from stratum_desktop.journal import JournalReadResult
 from stratum_desktop.reviews import RESOLUTION_MODEL_ERROR
 from stratum_desktop.rules import load_rule_pack
@@ -41,6 +42,7 @@ from stratum_qt.models import CSV_COLUMNS, PLANET_COLUMNS, SYSTEM_COLUMNS
 from stratum_qt.neutron_page import JUMP_COLUMNS, NeutronPage
 from stratum_qt.route_page import ArrivalCard, RoutePage
 from stratum_qt.runtime import RouteOutcome, ShipChoice, StratumRuntime
+from stratum_qt.services_dialog import ServicesDialog
 from stratum_qt.settings_page import SettingsPage
 from stratum_qt.stats_page import StatsPage
 from stratum_qt.terraform_page import BODY_COLUMNS, TerraformPage
@@ -870,3 +872,275 @@ def test_theme_switch_applies_live_and_keeps_state(
         qt_app.setStyleSheet(theme.stylesheet())
         window.close()
         window.deleteLater()
+
+
+# ----------------------------------------------------------------- services
+
+
+def _wait_for(predicate, qt_app, timeout: float = 3.0) -> bool:
+    """Pump the event loop until a worker result has been delivered."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qt_app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def _service_fixtures() -> tuple[ServiceStatus, ...]:
+    return (
+        ServiceStatus(
+            "spansh_api",
+            "Spansh API",
+            "https://spansh.co.uk/api",
+            True,
+            True,
+            "HTTP 200",
+        ),
+        ServiceStatus(
+            "spansh_downloads",
+            "Spansh downloads",
+            "https://downloads.spansh.co.uk/galaxy.json.gz",
+            True,
+            False,
+            "HTTP 503",
+        ),
+        ServiceStatus(
+            "local_database",
+            "Локальная база",
+            "—",
+            False,
+            False,
+            "Файл не выбран",
+        ),
+    )
+
+
+def test_the_service_check_runs_off_the_ui_thread(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    import stratum_qt.runtime as qt_runtime
+
+    checked = _service_fixtures()
+    calls: list[dict] = []
+
+    def fake_check_services(**kwargs):
+        calls.append(kwargs)
+        return checked
+
+    monkeypatch.setattr(
+        qt_runtime, "check_services", fake_check_services
+    )
+    seen: list[tuple] = []
+    isolated_runtime.services_ready.connect(seen.append)
+
+    isolated_runtime.refresh_services()
+    assert isolated_runtime.service_checking is True
+    assert _wait_for(
+        lambda: not isolated_runtime.service_checking, qt_app
+    )
+    assert calls and calls[0]["timeout"] == 6.0
+    assert isolated_runtime.service_statuses == checked
+    assert seen and seen[-1] == checked
+    #: spansh_downloads failed, so the route source is not "Live".
+    assert isolated_runtime.service_online() is False
+
+
+def test_the_service_check_requires_the_route_endpoints(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    import stratum_qt.runtime as qt_runtime
+
+    checked = (
+        ServiceStatus(
+            "spansh_api",
+            "Spansh API",
+            "https://spansh.co.uk/api",
+            True,
+            True,
+            "HTTP 200",
+        ),
+        ServiceStatus(
+            "spansh_downloads",
+            "Spansh downloads",
+            "https://downloads.spansh.co.uk/galaxy.json.gz",
+            True,
+            True,
+            "HTTP 200",
+        ),
+    )
+    monkeypatch.setattr(
+        qt_runtime, "check_services", lambda **_kwargs: checked
+    )
+
+    isolated_runtime.refresh_services()
+    assert _wait_for(
+        lambda: not isolated_runtime.service_checking, qt_app
+    )
+    assert isolated_runtime.service_online() is True
+
+
+def test_the_services_dialog_mirrors_the_tk_rows(qt_app) -> None:
+    statuses = _service_fixtures()
+    dialog = ServicesDialog(
+        statuses=statuses,
+        online=False,
+        checking=False,
+        source="api",
+    )
+    try:
+        assert dialog.windowTitle() == (
+            "Stratum Hunter — доступность сервисов"
+        )
+        assert dialog._rows["spansh_api"].state.text() == "Доступен"
+        assert "HTTP 200" in dialog._rows["spansh_api"].detail.text()
+        assert dialog._rows["spansh_downloads"].state.text() == "Недоступен"
+        assert (
+            dialog._rows["local_database"].state.text()
+            == "Не проверялся"
+        )
+        assert dialog.pill._label.text() == "Offline"
+        assert dialog.check_button.text() == "Проверить доступ"
+        assert dialog.check_button.isEnabled()
+        assert "Spansh API" in dialog.mode.text()
+
+        dialog.set_state(
+            statuses, online=True, checking=True, source="api"
+        )
+        assert dialog.pill._label.text() == "Live"
+        assert dialog.check_button.text() == "Проверяю..."
+        assert dialog.check_button.isEnabled() is False
+        assert dialog.hint_label.text() == "Проверяю сервисы..."
+
+        dialog.set_state(
+            statuses, online=False, checking=False, source="database"
+        )
+        assert "локальная база" in dialog.mode.text()
+        assert dialog.check_button.text() == "Проверить доступ"
+        assert dialog.check_button.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_the_offline_pill_opens_one_reusable_services_window(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    from PySide6.QtTest import QTest
+
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        isolated_runtime,
+        "refresh_services",
+        lambda: calls.append(True),
+    )
+    window = MainWindow(runtime=isolated_runtime)
+    window.show()
+    try:
+        qt_app.processEvents()
+        assert window._services_dialog is None
+
+        QTest.mouseClick(window.top_bar.offline, Qt.LeftButton)
+        qt_app.processEvents()
+
+        dialog = window._services_dialog
+        assert dialog is not None
+        assert dialog.isVisible()
+        #: Nothing has been checked yet, so opening the window starts a check.
+        assert calls == [True]
+        assert len(dialog._rows) == len(
+            isolated_runtime.service_statuses
+        )
+
+        QTest.mouseClick(window.top_bar.offline, Qt.LeftButton)
+        qt_app.processEvents()
+        assert window._services_dialog is dialog
+        assert calls == [True]
+    finally:
+        window.close()
+        window.deleteLater()
+        qt_app.processEvents()
+
+
+def test_the_settings_button_opens_the_services_window(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        isolated_runtime,
+        "refresh_services",
+        lambda: calls.append(True),
+    )
+    window = MainWindow(runtime=isolated_runtime)
+    window.show()
+    try:
+        qt_app.processEvents()
+        window._show_page("settings")
+        qt_app.processEvents()
+
+        window.settings_page.services_requested.emit()
+        qt_app.processEvents()
+
+        assert window._services_dialog is not None
+        assert window._services_dialog.isVisible()
+        assert calls == [True]
+    finally:
+        window.close()
+        window.deleteLater()
+        qt_app.processEvents()
+
+
+def test_saving_api_settings_starts_a_service_check(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        isolated_runtime,
+        "refresh_services",
+        lambda: calls.append(True),
+    )
+    page = SettingsPage(runtime=isolated_runtime)
+    messages: list[str] = []
+    page.notified.connect(messages.append)
+    try:
+        page.source_api.setChecked(True)
+        page.database_edit.setText("")
+        page._save()
+
+        assert calls == [True]
+        assert messages == ["Настройки сохранены"]
+    finally:
+        _close(page)
+
+
+def test_a_theme_switch_drops_the_services_window(
+    qt_app, isolated_runtime, monkeypatch
+) -> None:
+    from stratum_qt import theme
+
+    monkeypatch.setattr(
+        isolated_runtime, "refresh_services", lambda: None
+    )
+    window = MainWindow(runtime=isolated_runtime)
+    window.show()
+    try:
+        qt_app.processEvents()
+        window._open_services()
+        qt_app.processEvents()
+        assert window._services_dialog is not None
+
+        window._apply_theme("light")
+        qt_app.processEvents()
+
+        assert window._services_dialog is None
+        assert theme.PALETTE.name == "light"
+        assert window.top_bar.offline._label.text() == "Offline"
+    finally:
+        theme.use_theme("dark")
+        qt_app.setStyleSheet(theme.stylesheet())
+        window.close()
+        window.deleteLater()
+        qt_app.processEvents()

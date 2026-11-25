@@ -12,6 +12,7 @@ values; the slots run on the window thread, where the stores are mutated.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,16 @@ from stratum_desktop.colonization import (
     ColonizationQuery,
     ColonizationResult,
     collect_colony_systems,
+)
+from stratum_desktop.connectivity import (
+    FRONTIER_KEY,
+    SPANSH_DOWNLOADS,
+    FrontierMonitor,
+    ServiceStatus,
+    all_online,
+    check_database,
+    check_services,
+    default_statuses,
 )
 from stratum_desktop.feedback import (
     FeedbackError,
@@ -275,6 +286,8 @@ class StratumRuntime(QObject):
     results_rescored = Signal(object)       # RouteOutcome after a refit
     question_requested = Signal(str)
     settings_changed = Signal(object)
+    services_ready = Signal(object)         # tuple[ServiceStatus, ...]
+    services_checking = Signal(bool)
 
     def __init__(
         self,
@@ -366,6 +379,15 @@ class StratumRuntime(QObject):
         #: drop the value silently.
         self._tasks: set[_Task] = set()
 
+        self.service_statuses: tuple[ServiceStatus, ...] = default_statuses(
+            database_path=self._database_for_check()
+        )
+        self.service_checking = False
+        self._frontier_monitor = FrontierMonitor()
+        self._service_timer = QTimer(self)
+        self._service_timer.setSingleShot(True)
+        self._service_timer.timeout.connect(self._periodic_service_check)
+
         self._timer = QTimer(self)
         self._timer.setInterval(max(250, journal_interval_ms))
         self._timer.timeout.connect(self.refresh_journal)
@@ -378,6 +400,7 @@ class StratumRuntime(QObject):
 
     def stop(self) -> None:
         self._timer.stop()
+        self._service_timer.stop()
         self.cancel()
         self._answer_question(False)
 
@@ -425,7 +448,148 @@ class StratumRuntime(QObject):
         self.settings = settings
         self.settings_changed.emit(settings)
         self.refresh_journal(force=True)
+        self._refresh_database_status()
+        self.services_ready.emit(self.service_statuses)
+        if self._service_source() == "api":
+            if not self.service_checking:
+                self.refresh_services()
+        else:
+            self._service_timer.stop()
         return True
+
+    # -------------------------------------------------------------- services
+
+    def _service_source(self) -> str:
+        return (
+            self.settings.source
+            if self.settings.source in {"api", "database"}
+            else "api"
+        )
+
+    def _database_for_check(self) -> Path | None:
+        """The SQLite file the status window should report on.
+
+        A database-mode profile uses the configured file; an API-mode profile
+        may still have a downloaded base lying in the data directory.
+        """
+        if self.settings.source == "database" and self.settings.database:
+            return self.settings.database
+        typed = self.settings.database_path.strip()
+        if typed:
+            return Path(typed)
+        for name in ("spansh.db", "spansh-offline.db"):
+            candidate = self.paths.directory / name
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def service_online(self) -> bool:
+        return all_online(
+            self.service_statuses, source=self._service_source()
+        )
+
+    def service_source(self) -> str:
+        """``api`` or ``database``: the mode the status window should show."""
+        return self._service_source()
+
+    def _refresh_database_status(self) -> None:
+        """Replace only the local-base row, keeping the network results."""
+        others = tuple(
+            item
+            for item in self.service_statuses
+            if item.key != "local_database"
+        )
+        self.service_statuses = others + (
+            check_database(self._database_for_check()),
+        )
+
+    def refresh_services(self) -> None:
+        """Check every endpoint off the UI thread, like the Tk worker."""
+        if self.service_checking:
+            return
+        self.service_checking = True
+        self.services_checking.emit(True)
+        api_url = self.settings.base_url or "https://spansh.co.uk/api"
+        database_path = self._database_for_check()
+        before = self.service_statuses
+
+        def work() -> tuple[ServiceStatus, ...]:
+            return check_services(
+                api_url=api_url,
+                downloads_url=SPANSH_DOWNLOADS,
+                database_path=database_path,
+                timeout=6.0,
+            )
+
+        task = _Task(work)
+        task.signals.finished.connect(self._apply_service_statuses)
+        task.signals.failed.connect(
+            lambda message: self._apply_service_failure(before, message)
+        )
+        self._launch(task)
+
+    def _apply_service_failure(
+        self,
+        before: tuple[ServiceStatus, ...],
+        message: str,
+    ) -> None:
+        statuses = tuple(
+            ServiceStatus(
+                item.key,
+                item.title,
+                item.url,
+                True,
+                False,
+                message,
+                item.ok_text,
+                item.bad_text,
+            )
+            for item in before
+        )
+        self._apply_service_statuses(statuses)
+
+    def _apply_service_statuses(self, statuses: object) -> None:
+        self.service_statuses = tuple(statuses)  # type: ignore[arg-type]
+        self.service_checking = False
+        self.services_ready.emit(self.service_statuses)
+        self.services_checking.emit(False)
+        self._observe_frontier(self.service_statuses)
+
+    def _observe_frontier(
+        self, statuses: tuple[ServiceStatus, ...]
+    ) -> None:
+        """Update the outage clock and schedule the next Frontier check."""
+        if self._service_source() != "api":
+            self._service_timer.stop()
+            return
+        frontier = next(
+            (item for item in statuses if item.key == FRONTIER_KEY), None
+        )
+        if frontier is None or not frontier.checked:
+            return
+        should_notify = self._frontier_monitor.observe(
+            frontier.ok, now=time.monotonic()
+        )
+        self._schedule_service_check()
+        if should_notify:
+            self.notified.emit(
+                "Серверы Frontier недоступны дольше двух минут: возможно, "
+                "плановое обслуживание."
+            )
+
+    def _schedule_service_check(self) -> None:
+        self._service_timer.stop()
+        if self._service_source() != "api":
+            return
+        delay = self._frontier_monitor.next_check_seconds(
+            now=time.monotonic()
+        )
+        self._service_timer.start(max(1, int(delay * 1000)))
+
+    def _periodic_service_check(self) -> None:
+        if self._service_source() != "api":
+            return
+        self.refresh_services()
 
     # --------------------------------------------------------------- journal
 

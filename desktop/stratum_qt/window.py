@@ -22,6 +22,7 @@ from .colonization_page import ColonizationPage
 from .neutron_page import NeutronPage
 from .route_page import RoutePage
 from .runtime import StratumRuntime
+from .services_dialog import ServicesDialog
 from .settings_page import SettingsPage
 from .stats_page import StatsPage
 from .terraform_page import TerraformPage
@@ -79,6 +80,7 @@ class MainWindow(QMainWindow):
         self._current_page = "route"
         self._shell: QWidget | None = None
         self._pages: dict[str, QWidget] = {}
+        self._services_dialog: ServicesDialog | None = None
 
         self._backdrop = Backdrop(self)
         self.setCentralWidget(self._backdrop)
@@ -95,6 +97,8 @@ class MainWindow(QMainWindow):
         self.runtime.notified.connect(self._notify)
         self.runtime.question_requested.connect(self._ask_more_time)
         self.runtime.stream_state.connect(self._stream_state)
+        self.runtime.services_ready.connect(self._services_ready)
+        self.runtime.services_checking.connect(self._services_checking)
         self.runtime.start()
 
     # ------------------------------------------------------------------ shell
@@ -141,6 +145,8 @@ class MainWindow(QMainWindow):
         self._rail.selected.connect(self._show_page)
         self.route_page.review_requested.connect(self._open_training_review)
         self.settings_page.saved.connect(self._settings_saved)
+        self.settings_page.services_requested.connect(self._open_services)
+        self.top_bar.services_requested.connect(self._open_services)
         for page in self._pages.values():
             page.notified.connect(self._notify)
 
@@ -149,6 +155,7 @@ class MainWindow(QMainWindow):
         self.top_bar.set_journal_state(
             self.runtime.journal_snapshot is not None, False
         )
+        self.top_bar.set_api_state(self.runtime.service_online())
         self._rail.set_active(current_page)
         self._show_page(current_page)
         self._toast.raise_()
@@ -168,6 +175,64 @@ class MainWindow(QMainWindow):
 
     def _stream_state(self, online: bool, reading: bool = False) -> None:
         self.top_bar.set_journal_state(online, reading)
+
+    def _services_ready(self, statuses) -> None:  # noqa: ANN001 - tuple
+        """Paint the Live/Offline pill and refresh an open status window."""
+        self.top_bar.set_api_state(self.runtime.service_online())
+        dialog = self._services_dialog
+        if dialog is not None:
+            dialog.set_state(
+                statuses,
+                online=self.runtime.service_online(),
+                checking=self.runtime.service_checking,
+                source=self.runtime.service_source(),
+            )
+
+    def _services_checking(self, checking: bool) -> None:
+        dialog = self._services_dialog
+        if dialog is not None:
+            dialog.set_state(
+                self.runtime.service_statuses,
+                online=self.runtime.service_online(),
+                checking=checking,
+                source=self.runtime.service_source(),
+            )
+
+    def _open_services(self) -> None:
+        """Open the non-modal window Tk shows from its Offline pill."""
+        dialog = self._services_dialog
+        if dialog is not None:
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            self._services_ready(self.runtime.service_statuses)
+            return
+        dialog = ServicesDialog(
+            self,
+            statuses=self.runtime.service_statuses,
+            online=self.runtime.service_online(),
+            checking=self.runtime.service_checking,
+            source=self.runtime.service_source(),
+        )
+        dialog.check_requested.connect(self.runtime.refresh_services)
+        dialog.finished.connect(self._services_closed)
+        self._services_dialog = dialog
+        dialog.show()
+        if (
+            not any(
+                item.checked for item in self.runtime.service_statuses
+            )
+            and not self.runtime.service_checking
+        ):
+            self.runtime.refresh_services()
+
+    def _services_closed(self, _result: int = 0) -> None:
+        dialog = self._services_dialog
+        self._services_dialog = None
+        if dialog is not None:
+            #: The window is non-modal and may be reopened many times; drop
+            #: the closed copy instead of leaving a hidden child behind.
+            dialog.deleteLater()
 
     # ------------------------------------------------------------------ theme
 
@@ -204,6 +269,11 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, name: str) -> None:
         """Swap the palette and rebuild the shell without losing user state."""
         state = self._capture_theme_state()
+        if self._services_dialog is not None:
+            #: Tk drops the status window on a rebuild; the dialog is bound to
+            #: the old palette, so it is reopened fresh from the new pill.
+            self._services_dialog.close()
+            self._services_dialog = None
         theme.use_theme(name)
         app = QApplication.instance()
         if app is not None:

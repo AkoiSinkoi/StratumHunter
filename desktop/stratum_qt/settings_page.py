@@ -83,6 +83,7 @@ class SettingsPage(QWidget):
 
     notified = Signal(str)
     saved = Signal(object)
+    services_requested = Signal()
 
     def __init__(
         self,
@@ -159,6 +160,14 @@ class SettingsPage(QWidget):
                 "Пустой путь допустим, но тогда источник не выбран: маршрут "
                 "не построится."
             )
+        )
+        services_button = ghost_button("Статусы сервисов…")
+        services_button.clicked.connect(self.services_requested.emit)
+        card.body.addWidget(
+            action_row(services_button, stretch_before=False)
+        )
+        card.body.addWidget(
+            note("Индикатор Live/Offline — в шапке окна.")
         )
 
         self.source_api.toggled.connect(self._source_changed)
