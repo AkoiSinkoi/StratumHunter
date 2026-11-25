@@ -304,6 +304,11 @@ class TrainingPage(QWidget):
 
         self.review_table = DataTable()
         self.review_table.setMinimumHeight(270)
+        self.review_table.set_spec(
+            REVIEW_COLUMNS,
+            [],
+            accent_columns={3, 6},
+        )
         column.addWidget(self.review_table, stretch=1)
         self.review_table.clicked.connect(self._select_review)
 

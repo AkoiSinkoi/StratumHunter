@@ -180,6 +180,7 @@ class BodyCardDialog(QDialog):
         self.factors = DataTable()
         self.factors.setMinimumHeight(230)
         self.factors.setMaximumHeight(360)
+        self.factors.set_spec(FACTOR_COLUMNS, [])
         self.card.body.addWidget(self.factors, stretch=1)
 
         self.matched_label = QLabel("")

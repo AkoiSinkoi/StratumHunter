@@ -19,7 +19,7 @@ pytest.importorskip(
     "PySide6", reason="the Qt spike uses the optional PySide6 environment"
 )
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel
 
 from stratum_desktop.active import ActiveBody, VerificationStop
@@ -30,16 +30,19 @@ from stratum_desktop.rules import load_rule_pack
 from stratum_desktop.settings import Settings, SettingsStore
 from stratum_qt.body_card import BodyCardDialog
 from stratum_qt.cards import ResultsCard
-from stratum_qt.colonization_page import ColonizationPage
+from stratum_qt.colonization_page import (
+    SYSTEM_COLUMNS as COLONY_COLUMNS,
+    ColonizationPage,
+)
 from stratum_qt.data import DEFAULT_SHIP, build_snapshot
-from stratum_qt.models import CSV_COLUMNS
 from stratum_qt.demo import neutron_route
-from stratum_qt.neutron_page import NeutronPage
+from stratum_qt.models import CSV_COLUMNS, PLANET_COLUMNS, SYSTEM_COLUMNS
+from stratum_qt.neutron_page import JUMP_COLUMNS, NeutronPage
 from stratum_qt.route_page import ArrivalCard, RoutePage
 from stratum_qt.runtime import RouteOutcome, ShipChoice, StratumRuntime
 from stratum_qt.settings_page import SettingsPage
 from stratum_qt.stats_page import StatsPage
-from stratum_qt.terraform_page import TerraformPage
+from stratum_qt.terraform_page import BODY_COLUMNS, TerraformPage
 from stratum_qt.training_page import TrainingPage
 from stratum_qt.window import MainWindow
 
@@ -406,6 +409,38 @@ def test_route_page_cancels_a_live_calculation(qt_app) -> None:
         assert page.route_card.calculate_button.isEnabled() is True
     finally:
         _close(page)
+
+
+def test_tables_show_headers_before_the_first_result(qt_app) -> None:
+    route = RoutePage(runtime=_RouteRuntime())
+    try:
+        systems = route.results._systems.model()
+        assert systems.rowCount() == 0
+        assert systems.columnCount() == len(SYSTEM_COLUMNS)
+        assert systems.headerData(0, Qt.Horizontal) == SYSTEM_COLUMNS[0].title
+
+        planets = route.results._planets.model()
+        assert planets.rowCount() == 0
+        assert planets.columnCount() == len(PLANET_COLUMNS)
+        assert planets.headerData(0, Qt.Horizontal) == PLANET_COLUMNS[0].title
+    finally:
+        _close(route)
+
+    runtime = _StubRuntime()
+    pages = (
+        (NeutronPage, JUMP_COLUMNS),
+        (TerraformPage, BODY_COLUMNS),
+        (ColonizationPage, COLONY_COLUMNS),
+    )
+    for page_class, columns in pages:
+        page = page_class(runtime=runtime)
+        try:
+            model = page.table.model()
+            assert model.rowCount() == 0
+            assert model.columnCount() == len(columns)
+            assert model.headerData(0, Qt.Horizontal) == columns[0].title
+        finally:
+            _close(page)
 
 
 def test_route_csv_refuses_an_empty_snapshot(qt_app, monkeypatch) -> None:

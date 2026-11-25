@@ -173,6 +173,7 @@ class NeutronPage(QWidget):
         card.add_header("Прыжки", right=self.count_label)
         self.table = DataTable()
         self.table.setMinimumHeight(330)
+        self.table.set_spec(JUMP_COLUMNS, [])
         card.body.addWidget(self.table)
         self.empty = note("Маршрут не рассчитан. Нажмите «Рассчитать».")
         card.body.addWidget(self.empty)

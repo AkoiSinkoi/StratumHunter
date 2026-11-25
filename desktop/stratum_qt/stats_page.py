@@ -173,6 +173,7 @@ class StatsPage(QWidget):
         card.add_header("Последние 30 дней", right=self.count_label)
         self.table = DataTable()
         self.table.setMinimumHeight(300)
+        self.table.set_spec(DAY_COLUMNS, [])
         card.body.addWidget(self.table)
         return card
 

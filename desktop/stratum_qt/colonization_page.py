@@ -278,6 +278,7 @@ class ColonizationPage(QWidget):
         card.add_header("Кандидаты", right=self.count_label)
         self.table = DataTable()
         self.table.setMinimumHeight(320)
+        self.table.set_spec(SYSTEM_COLUMNS, [])
         card.body.addWidget(self.table)
         self.empty = note("Кандидатов нет. Снимите скрытие портов или смените якорь.")
         card.body.addWidget(self.empty)

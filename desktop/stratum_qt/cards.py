@@ -304,6 +304,14 @@ class ResultsCard(GlassCard):
         self._verification_hint.setWordWrap(True)
         verification_row.addWidget(self._verification_hint)
         self._verification = DataTable()
+        self._systems.set_spec(
+            SYSTEM_COLUMNS,
+            [],
+            editable_columns={13},
+            accent_columns={11, 12},
+        )
+        self._planets.set_spec(PLANET_COLUMNS, [], accent_columns={3})
+        self._verification.set_spec(VERIFICATION_COLUMNS, [])
         verification_row.addWidget(self._verification, stretch=1)
         self._stack.addWidget(verification)
         self.body.addWidget(self._stack)

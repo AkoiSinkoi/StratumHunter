@@ -218,6 +218,7 @@ class TerraformPage(QWidget):
         card.add_header("Результаты", right=self.count_label)
         self.table = DataTable()
         self.table.setMinimumHeight(340)
+        self.table.set_spec(BODY_COLUMNS, [])
         card.body.addWidget(self.table)
         self.empty = note("Ничего не найдено. Измените радиус или фильтры.")
         card.body.addWidget(self.empty)
