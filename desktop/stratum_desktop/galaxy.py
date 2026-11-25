@@ -517,6 +517,29 @@ class ApiGalaxy:
             systems.values(), key=lambda item: math.dist(point, item.position)
         )
 
+    #: Spatial search pages are cached by point, radius and page.  System
+    #: coordinates are static, so a repeated tour can reuse them instead of
+    #: asking Spansh for the same neighbourhood again.  The generation is
+    #: bumped if the request shape changes, so old pages become unreachable.
+    _SYSTEMS_CACHE = "systems1"
+
+    def _systems_search_key(
+        self, point: tuple[float, float, float], radius_ly: float, page: int
+    ) -> str:
+        # The radius is formatted exactly as the request filter: a page cached
+        # for 15.00 ly must not answer a query for 15.004 ly.
+        return "|".join(
+            (
+                self._base_url,
+                repr(float(point[0])),
+                repr(float(point[1])),
+                repr(float(point[2])),
+                f"{radius_ly:.2f}",
+                str(page),
+                str(PAGE_SIZE),
+            )
+        )
+
     def _systems_search(
         self, point: tuple[float, float, float], radius_ly: float
     ) -> list[dict[str, Any]] | None:
@@ -524,22 +547,33 @@ class ApiGalaxy:
         rows: list[dict[str, Any]] = []
         truncated = False
         for page in range(MAX_PAGES):
-            try:
-                payload = self._post(
-                    "/systems/search",
-                    {
-                        "size": PAGE_SIZE,
-                        "page": page,
-                        "reference_coords": {"x": point[0], "y": point[1], "z": point[2]},
-                        "filters": {
-                            "distance": {"min": "0", "max": f"{radius_ly:.2f}"}
+            key = self._systems_search_key(point, radius_ly, page)
+            cached = self._cache_get(self._SYSTEMS_CACHE, key)
+            if isinstance(cached, list):
+                chunk = cached
+            else:
+                try:
+                    payload = self._post(
+                        "/systems/search",
+                        {
+                            "size": PAGE_SIZE,
+                            "page": page,
+                            "reference_coords": {
+                                "x": point[0],
+                                "y": point[1],
+                                "z": point[2],
+                            },
+                            "filters": {
+                                "distance": {"min": "0", "max": f"{radius_ly:.2f}"}
+                            },
+                            "sort": [{"distance": {"direction": "asc"}}],
                         },
-                        "sort": [{"distance": {"direction": "asc"}}],
-                    },
-                )
-            except GalaxyError:
-                return None
-            chunk = payload.get("results") if isinstance(payload, dict) else None
+                    )
+                except GalaxyError:
+                    return None
+                chunk = payload.get("results") if isinstance(payload, dict) else None
+                if isinstance(chunk, list):
+                    self._cache_put(self._SYSTEMS_CACHE, key, chunk)
             if not isinstance(chunk, list) or not chunk:
                 break
             rows.extend(item for item in chunk if isinstance(item, dict))
