@@ -23,16 +23,18 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from stratum_desktop.active import ActiveBody, VerificationStop
 from stratum_desktop.arrival import ArrivalSummary
+from stratum_desktop.journal import JournalReadResult
 from stratum_desktop.reviews import RESOLUTION_MODEL_ERROR
 from stratum_desktop.rules import load_rule_pack
 from stratum_desktop.settings import Settings, SettingsStore
 from stratum_qt.body_card import BodyCardDialog
 from stratum_qt.cards import ResultsCard
 from stratum_qt.colonization_page import ColonizationPage
-from stratum_qt.data import build_snapshot
+from stratum_qt.data import DEFAULT_SHIP, build_snapshot
 from stratum_qt.demo import neutron_route
 from stratum_qt.neutron_page import NeutronPage
-from stratum_qt.route_page import ArrivalCard
+from stratum_qt.route_page import ArrivalCard, RoutePage
+from stratum_qt.runtime import RouteOutcome, ShipChoice, StratumRuntime
 from stratum_qt.settings_page import SettingsPage
 from stratum_qt.stats_page import StatsPage
 from stratum_qt.terraform_page import TerraformPage
@@ -44,6 +46,32 @@ from stratum_qt.window import MainWindow
 def qt_app():
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+class _EmptyJournalReader:
+    """Journal reader for window tests: no game directory, no filesystem."""
+
+    snapshot = None
+
+    def read(self, directory=None, *, force: bool = False) -> JournalReadResult:
+        return JournalReadResult(snapshot=None)
+
+
+@pytest.fixture
+def isolated_runtime(qt_app, tmp_path, monkeypatch):
+    """A real runtime whose settings, cache and journal never leave ``tmp_path``."""
+    monkeypatch.setenv("STRATUM_DATA_DIR", str(tmp_path / "appdata"))
+    runtime = StratumRuntime(
+        settings_store=SettingsStore(tmp_path / "config"),
+        journal_reader=_EmptyJournalReader(),
+    )
+    assert runtime.paths.directory.is_relative_to(tmp_path)
+    try:
+        yield runtime
+    finally:
+        runtime.stop()
+        runtime.deleteLater()
+        qt_app.processEvents()
 
 
 def _messages(page) -> list[str]:
@@ -98,9 +126,60 @@ class _StubRuntime(QObject):
         self.cancelled = True
 
 
-def test_the_window_holds_all_seven_pages(qt_app) -> None:
-    window = MainWindow()
+class _RouteRuntime(QObject):
+    """Runtime surface the live route page needs, without network or threads."""
+
+    journal_ready = Signal(object)
+    route_ready = Signal(object)
+    route_failed = Signal(str)
+    route_cancelled = Signal()
+    route_progress = Signal(object, str)
+    busy_changed = Signal(bool)
+    ship_state = Signal(object)
+    settings_changed = Signal(object)
+    confirmations_ready = Signal(object)
+    results_rescored = Signal(object)
+    arrival_ready = Signal(object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        snapshot = build_snapshot()
+        self.settings = Settings()
+        self.seed_summary = snapshot.seed
+        self.journal_snapshot = None
+        self.arrival_summary = None
+        self.scorer = object()
+        self.started: list[tuple[str, float]] = []
+        self.cancelled = False
+        self._ship = ShipChoice(
+            key=DEFAULT_SHIP.key,
+            profile=DEFAULT_SHIP.profile,
+            jump_range=DEFAULT_SHIP.jump_range,
+            fuel=DEFAULT_SHIP.fuel,
+            fuel_capacity=DEFAULT_SHIP.fuel_capacity,
+        )
+
+    def ship_choices(self) -> list[ShipChoice]:
+        return [self._ship]
+
+    def current_ship(self) -> ShipChoice:
+        return self._ship
+
+    def journal_jump_range(self) -> float | None:
+        return None
+
+    def start_route(self, start: str, jump: float) -> bool:
+        self.started.append((start, jump))
+        return True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+def test_the_window_holds_all_seven_pages(qt_app, isolated_runtime) -> None:
+    window = MainWindow(runtime=isolated_runtime)
     try:
+        assert window.runtime is isolated_runtime
         keys = [key for key, _ in window.PAGES]
         assert keys == [
             "route",
@@ -117,8 +196,8 @@ def test_the_window_holds_all_seven_pages(qt_app) -> None:
         window.deleteLater()
 
 
-def test_the_rail_has_no_logo_tile(qt_app) -> None:
-    window = MainWindow()
+def test_the_rail_has_no_logo_tile(qt_app, isolated_runtime) -> None:
+    window = MainWindow(runtime=isolated_runtime)
     try:
         rail = window._rail
         assert rail.findChildren(QLabel) == []
@@ -129,8 +208,10 @@ def test_the_rail_has_no_logo_tile(qt_app) -> None:
         window.deleteLater()
 
 
-def test_the_shell_switches_to_one_column_below_the_breakpoint(qt_app) -> None:
-    window = MainWindow()
+def test_the_shell_switches_to_one_column_below_the_breakpoint(
+    qt_app, isolated_runtime
+) -> None:
+    window = MainWindow(runtime=isolated_runtime)
     window.show()
     try:
         window.resize(1280, 900)
@@ -257,6 +338,70 @@ def test_colonization_validation_precedes_the_network(qt_app) -> None:
         assert runtime.started[0][0] == "colonization"
         assert runtime.started[0][1:3] == ("Sol", 50)
         assert runtime.started[0][3] is True
+    finally:
+        _close(page)
+
+
+def test_route_page_applies_a_live_outcome(qt_app) -> None:
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    messages = _messages(page)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        assert runtime.started == [("Sol", 50.0)]
+        assert page.route_card.cancel_button.isEnabled() is True
+
+        snapshot = build_snapshot()
+        runtime.busy_changed.emit(False)
+        runtime.route_ready.emit(
+            RouteOutcome(snapshot.plan, snapshot.results, snapshot.picks)
+        )
+
+        assert page.snapshot is not None
+        assert page.snapshot.plan is snapshot.plan
+        assert page.route_card.summary.text()
+        assert page.route_card.cancel_button.isEnabled() is False
+        assert messages
+    finally:
+        _close(page)
+
+
+def test_route_page_reports_a_live_failure(qt_app) -> None:
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    messages = _messages(page)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        runtime.route_failed.emit("Spansh недоступен: тест")
+
+        assert page.snapshot is None
+        assert "Spansh недоступен" in page.route_card.summary.text()
+        assert "Spansh недоступен" in messages[-1]
+        assert page.route_card.calculate_button.isEnabled() is True
+    finally:
+        _close(page)
+
+
+def test_route_page_cancels_a_live_calculation(qt_app) -> None:
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    messages = _messages(page)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        page._cancel()
+        assert runtime.cancelled is True
+
+        runtime.route_cancelled.emit()
+        assert page.snapshot is None
+        assert "Расчёт отменён" in messages
+        assert page.route_card.cancel_button.isEnabled() is False
+        assert page.route_card.calculate_button.isEnabled() is True
     finally:
         _close(page)
 

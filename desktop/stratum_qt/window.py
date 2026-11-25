@@ -64,14 +64,16 @@ class MainWindow(QMainWindow):
         ("settings", 6),
     )
 
-    def __init__(self) -> None:
+    def __init__(self, runtime: StratumRuntime | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"Stratum Hunter {__version__}")
         self.setWindowIcon(app_icon())
         self.resize(1320, 900)
         self.setMinimumSize(980, 640)
 
-        self.runtime = StratumRuntime(self)
+        #: Tests inject a runtime with a temporary data directory and an empty
+        #: journal reader; the normal entry point still owns its runtime.
+        self.runtime = runtime if runtime is not None else StratumRuntime(self)
         self._backdrop = Backdrop(self)
         self.setCentralWidget(self._backdrop)
         root = QHBoxLayout(self._backdrop)
