@@ -1,10 +1,9 @@
 """The Settings page: the real persisted settings, not a demo copy.
 
-Unlike the other Qt pages this one is backed by :class:`SettingsStore` from the
-Tk application, so saving here writes the same ``settings.json`` the desktop app
-reads.  The page collects into a full :class:`Settings` value, validating the
-numbers before a single byte is written, and it never silently clamps: the Tk
-tab's bounds are repeated as messages.
+This page is backed by :class:`SettingsStore`, so saving here writes the
+``settings.json`` the application reads on the next start.  The page collects
+into a full :class:`Settings` value, validating the numbers before a single byte
+is written, and it never silently clamps: the bounds are repeated as messages.
 
 The theme is persisted and applied immediately.  The host window listens to
 :attr:`SettingsPage.saved`, swaps the palette and rebuilds its chrome while

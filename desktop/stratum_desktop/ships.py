@@ -13,12 +13,9 @@ import hashlib
 import json
 import math
 import re
-import tkinter as tk
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
-
-from .theme import Theme
 
 Point = tuple[float, float]
 
@@ -952,49 +949,6 @@ def emblem_geometry(
     }
 
 
-def draw_emblem(
-    canvas: tk.Canvas,
-    profile: ShipProfile,
-    theme: Theme,
-    *,
-    size: int = 170,
-    tags: str = "emblem",
-) -> None:
-    """Paint the variant-C badge onto ``canvas``."""
-    canvas.delete(tags)
-    geometry = emblem_geometry(profile, size)
-    canvas.create_polygon(
-        geometry["badge"],
-        fill=theme.row_alt_bg,
-        outline=theme.accent_fg,
-        width=2,
-        tags=tags,
-    )
-    canvas.create_polygon(
-        geometry["ring"],
-        fill="",
-        outline=theme.border_fg,
-        width=1,
-        tags=tags,
-    )
-    canvas.create_polygon(
-        geometry["inner"],
-        fill=theme.canvas_bg,
-        outline=theme.muted_fg,
-        width=1,
-        tags=tags,
-    )
-    canvas.create_polygon(
-        geometry["hull"],
-        fill=theme.panel_bg,
-        outline=theme.accent_fg,
-        width=2,
-        tags=tags,
-    )
-    for line in geometry["details"]:
-        canvas.create_line(*line, fill=theme.muted_fg, width=1, tags=tags)
-
-
 def fuel_text(fuel: float | None, capacity: float | None) -> str:
     if fuel is None:
         return "—"
@@ -1019,7 +973,6 @@ __all__ = [
     "ShipProfile",
     "ShipStore",
     "distance_text",
-    "draw_emblem",
     "emblem_geometry",
     "fuel_text",
     "guess_ship_key",

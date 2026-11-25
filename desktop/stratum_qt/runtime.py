@@ -22,6 +22,10 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 from stratum_desktop.active import labelled_system_ids
 from stratum_desktop.arrival import ArrivalSummary, build_arrival_summary
 from stratum_desktop.bias import build_propensity_report
+from stratum_desktop.bubble import (
+    MIN_TARGET_DISTANCE_FROM_SOL,
+    bubble_warning,
+)
 from stratum_desktop.colonization import (
     Branch,
     ColonizationCancelled,
@@ -119,27 +123,6 @@ from stratum_desktop.terraform import (
     TerraformResult,
     collect_terraform_hits,
 )
-
-#: The bubble guard from the Tk app: inside this radius a first footfall is
-#: almost never available, so the planner refuses rather than disappoints.
-MIN_TARGET_DISTANCE_FROM_SOL = 3000.0
-
-
-def bubble_warning(system: SystemRef) -> str:
-    """The refusal text for a start inside the bubble, else ``""``."""
-    if system.distance_from_sol > MIN_TARGET_DISTANCE_FROM_SOL:
-        return ""
-    return (
-        f"«{system.name}» в {system.distance_from_sol:.0f} св. лет от Солнца.\n\n"
-        f"Маршрут не построен: внутри {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет "
-        "почти все планеты уже кем-то посещены, и первый шаг там не "
-        "подтверждён.  Сомнительные системы отбрасываются сразу, даже "
-        "прибыльные: лучше короткий маршрут со стопроцентной ставкой, чем "
-        "облёт, где часть планет окажется уже посещённой.\n\n"
-        f"Перебазируйтесь за {MIN_TARGET_DISTANCE_FROM_SOL:.0f} св. лет от "
-        "Солнца и повторите расчёт."
-    )
-
 
 @dataclass
 class ShipChoice:

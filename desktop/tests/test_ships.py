@@ -1,32 +1,26 @@
 """Variant-C emblems: one badge, one silhouette per ship, no game assets.
 
-The shapes are pure data, so these checks run without a display; one Tk test
-paints the badge and counts the items to make sure the drawing path agrees with
-the geometry.
+The shapes are pure data, so these checks run without a display; the Qt badge
+reuses ``emblem_geometry`` and is painted by :class:`stratum_qt.widgets.ShipEmblem`.
 """
 
 from __future__ import annotations
 
 import itertools
-import tkinter as tk
-from collections.abc import Iterator
 
 import pytest
 
-from stratum_desktop import ships
 from stratum_desktop.ships import (
     DEFAULT_SHIP,
     SHIPS,
     SHIP_PROFILES,
     distance_text,
-    draw_emblem,
     emblem_geometry,
     fuel_text,
     guess_ship_key,
     jump_text,
     ship_profile,
 )
-from stratum_desktop.theme import get_theme
 
 
 def test_every_known_ship_has_its_own_profile_and_silhouette() -> None:
@@ -151,46 +145,3 @@ def test_missing_jump_and_distance_are_an_explicit_dash() -> None:
     assert jump_text(31.5) == "31.5 св. лет"
     assert distance_text(None) == "—"
     assert distance_text(12.0) == "12.0 св. лет"
-
-
-# --------------------------------------------------------------------------- #
-# Drawing
-# --------------------------------------------------------------------------- #
-
-
-@pytest.fixture()
-def root() -> Iterator[tk.Tk]:
-    try:
-        window = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk недоступен: {exc}")
-    window.withdraw()
-    try:
-        yield window
-    finally:
-        window.destroy()
-
-
-def test_drawing_paints_the_badge_and_the_silhouette(root: tk.Tk) -> None:
-    theme = get_theme("dark")
-    canvas = tk.Canvas(
-        root, width=180, height=180, background=theme.canvas_bg
-    )
-    ship = SHIPS[2]
-
-    draw_emblem(canvas, ship, theme, size=180)
-
-    # badge + ring + inner + hull + one line per detail
-    assert len(canvas.find_all()) == 4 + len(ship.details)
-
-
-def test_drawing_twice_replaces_the_previous_badge(root: tk.Tk) -> None:
-    theme = get_theme("dark")
-    canvas = tk.Canvas(root, width=180, height=180)
-
-    draw_emblem(canvas, ships.SIDEWINDER, theme, size=180)
-    first = len(canvas.find_all())
-    draw_emblem(canvas, ships.ANACONDA, theme, size=180)
-
-    assert len(canvas.find_all()) == 4 + len(ships.ANACONDA.details)
-    assert first == 4 + len(ships.SIDEWINDER.details)

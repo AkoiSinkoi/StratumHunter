@@ -1,9 +1,9 @@
 """The Qt service-availability window.
 
-It mirrors :class:`stratum_desktop.services_window.ServicesWindow`: one card per
-external service, the endpoint and the outcome, a Live/Offline pill and a
-button that asks the runtime to run the checks off the UI thread.  The window is
-non-modal, so the dashboard stays usable while a check runs.
+One card per external service, the endpoint and the outcome, a Live/Offline
+pill and a button that asks the runtime to run the checks off the UI thread.
+The window is non-modal, so the dashboard stays usable while a check runs.  It
+replaces the retired Tk ``ServicesWindow``.
 """
 
 from __future__ import annotations

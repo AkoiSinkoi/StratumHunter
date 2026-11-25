@@ -1,4 +1,5 @@
-# Runtime dependency only: the app is otherwise standard library (tkinter,
-# sqlite3, gzip).  PyInstaller, pytest and mypy are development tools and are
-# installed separately; see README.md.
+# Runtime dependencies.  The Qt shell needs PySide6; the domain is otherwise
+# standard library (sqlite3, gzip, http via httpx).  PyInstaller, pytest and
+# mypy are development tools and are installed separately; see README.md.
 httpx>=0.28,<1
+PySide6>=6.7,<7

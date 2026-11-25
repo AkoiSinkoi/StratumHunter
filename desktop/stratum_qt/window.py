@@ -1,4 +1,4 @@
-"""Main window shell for the Qt spike."""
+"""Main window shell for the Qt application."""
 
 from __future__ import annotations
 

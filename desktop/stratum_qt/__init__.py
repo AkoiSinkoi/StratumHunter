@@ -1,5 +1,7 @@
-"""PySide6 spike: a Qt port of the Stratum Hunter dashboard."""
+"""Stratum Hunter desktop: the PySide6 shell and its application runtime."""
 
 from __future__ import annotations
 
-__version__ = "0.1.0-spike"
+from stratum_desktop import __version__
+
+__all__ = ["__version__"]

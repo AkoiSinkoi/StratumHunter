@@ -1144,3 +1144,75 @@ def test_a_theme_switch_drops_the_services_window(
         window.close()
         window.deleteLater()
         qt_app.processEvents()
+
+
+# ------------------------------------------------------------------ training
+
+
+def test_learning_stages_a_candidate_and_apply_publishes(
+    isolated_runtime, monkeypatch
+) -> None:
+    """``learn`` only stages; ``apply_model`` writes model.json."""
+    import stratum_qt.runtime as qt_runtime
+    from stratum_desktop.labeling import LabelReport
+    from stratum_desktop.model import FEATURE_NAMES, LogisticScorer
+    from stratum_desktop.publication import (
+        DatasetReport,
+        PublicationOutcome,
+    )
+
+    runtime = isolated_runtime
+    runtime.results = [object()]
+    scorer = LogisticScorer(weights=(0.0,) * len(FEATURE_NAMES))
+    outcome = PublicationOutcome(
+        scorer=scorer,
+        reason="holdout пройден",
+        dataset_hash="dataset-hash",
+    )
+    dataset = DatasetReport()
+    monkeypatch.setattr(
+        runtime, "learning_dataset", lambda: ([], dataset, LabelReport())
+    )
+    monkeypatch.setattr(
+        qt_runtime,
+        "evaluate_publication",
+        lambda *_args, **_kwargs: outcome,
+    )
+    monkeypatch.setattr(runtime, "refresh_training", lambda: None)
+    monkeypatch.setattr(runtime, "refresh_stats", lambda: None)
+
+    assert runtime.learn([]) is True
+    assert runtime._pending_publication is outcome
+    assert runtime._pending_dataset is dataset
+    assert not runtime.paths.model.exists()
+
+    runtime.results = []
+    assert runtime.apply_model() is True
+    assert runtime.paths.model.is_file()
+    saved = runtime.model_store.load()
+    assert isinstance(saved, LogisticScorer)
+    assert saved.version == 1
+    assert saved.dataset_hash == "dataset-hash"
+    assert runtime._pending_publication is None
+
+
+def test_training_mode_and_ips_are_saved_without_a_network_check(
+    isolated_runtime, monkeypatch
+) -> None:
+    runtime = isolated_runtime
+    monkeypatch.setattr(runtime, "refresh_journal", lambda **_kwargs: None)
+    monkeypatch.setattr(runtime, "refresh_services", lambda: None)
+
+    runtime.set_training_mode(True)
+    assert runtime.settings.training_mode is True
+    assert runtime.settings_store.load().training_mode is True
+
+    runtime.set_ips_weighting(True)
+    assert runtime.settings.ips_weighting is True
+    assert runtime.settings_store.load().ips_weighting is True
+
+    #: IPS stays off until there is a feedback history to weight; the saved
+    #: checkbox alone must not turn the guard into a silent no-op.
+    _rows, dataset, _labels = runtime.learning_dataset()
+    assert dataset.row_weights == ()
+    assert "IPS не включён" in dataset.weighting_note

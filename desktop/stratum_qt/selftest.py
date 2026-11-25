@@ -1,102 +1,79 @@
-"""Headless checks that an EXE build is healthy.
+"""Headless checks that a packaged Qt build is healthy.
 
 A GUI app cannot be tested by starting it and looking at it, and the packaged
 executable has no console to print to.  ``--selftest`` therefore builds the
 window without showing it, walks a synthetic route through a fake galaxy, fits
-the model on synthetic labels, and writes a report file plus an exit code.
+the model on synthetic labels, switches the theme, and writes a report file
+plus an exit code.
 """
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 import tempfile
-import tkinter as tk
 from pathlib import Path
 
-from .galaxy import Body, SystemRef
-from .learning import SystemObservation, build_training_rows, load_seed
-from .model import PriorScorer, TrainingRow, extract_features, fit
-from .planner import collect_candidates, plan_route, top_planets
-from .rules import RulePackError, load_rule_pack
-from .theme import contrast_ratio, get_theme
+from stratum_desktop.bubble import (
+    MIN_TARGET_DISTANCE_FROM_SOL,
+    bubble_warning,
+)
+from stratum_desktop.fake_galaxy import FakeGalaxy
+from stratum_desktop.galaxy import Body, SystemRef
+from stratum_desktop.journal import JournalReadResult
+from stratum_desktop.learning import (
+    SystemObservation,
+    build_training_rows,
+    load_seed,
+)
+from stratum_desktop.model import (
+    PriorScorer,
+    TrainingRow,
+    extract_features,
+    fit,
+)
+from stratum_desktop.planner import collect_candidates, plan_route, top_planets
+from stratum_desktop.rules import RulePackError, load_rule_pack
+from stratum_desktop.settings import SettingsStore
+from stratum_desktop.theme import contrast_ratio, get_theme
+
+from . import theme
 
 
-class FakeGalaxy:
-    """Seven systems on a straight line, one candidate body each."""
+class _EmptyJournalReader:
+    """The self-test must never read the commander's ``Saved Games``."""
 
-    def __init__(self) -> None:
-        self._systems = [
-            SystemRef(id64=100 + index, name=f"Test {index}", x=10.0 * index, y=0.0, z=0.0)
-            for index in range(7)
-        ]
+    snapshot = None
 
-    def describe(self) -> str:
-        return "fake"
+    def read(self, directory=None, *, force: bool = False) -> JournalReadResult:
+        return JournalReadResult(snapshot=None)
 
-    def close(self) -> None:
-        pass
 
-    def find_system(self, name: str) -> SystemRef | None:
-        for system in self._systems:
-            if system.name.casefold() == name.strip().casefold():
-                return system
-        return None
+def _configure_application():
+    """Create the QApplication the same way the normal entry point does."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication
 
-    def suggest_systems(self, prefix: str, limit: int = 8) -> list[str]:
-        folded = prefix.strip().casefold()
-        if len(folded) < 2:
-            return []
-        return [
-            system.name
-            for system in self._systems
-            if system.name.casefold().startswith(folded)
-        ][:limit]
-
-    def systems_within(
-        self, point: tuple[float, float, float], radius_ly: float
-    ) -> list[SystemRef]:
-        return [
-            system
-            for system in self._systems
-            if math.dist(point, system.position) <= radius_ly
-        ]
-
-    def bodies(self, system_id64: int) -> list[Body]:
-        return [
-            Body(
-                id64=system_id64 * 10,
-                system_id64=system_id64,
-                name=f"Test {system_id64} A 1",
-                atmosphere="Thin Carbon dioxide",
-                gravity=0.2,
-                temperature=181.0,
-                pressure=0.03,
-                distance_to_arrival=420.0,
-                radius=2100.0,
-                earth_masses=0.02,
-                volcanism="No volcanism",
-                tidally_locked=True,
-                terraformable=False,
-                semi_major_axis=0.19,
-            ),
-            Body(
-                id64=system_id64 * 10 + 1,
-                system_id64=system_id64,
-                name=f"Test {system_id64} A 2",
-                atmosphere="Thin Carbon dioxide",
-                gravity=0.2,
-                temperature=310.0,
-                pressure=0.03,
-            ),
-        ]
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+    app = QApplication.instance() or QApplication([])
+    app.setApplicationName("Stratum Hunter")
+    app.setOrganizationName("StratumHunter")
+    theme.use_theme(SettingsStore().load().theme)
+    app.setStyle("Fusion")
+    app.setFont(QFont(theme.BODY, 9))
+    app.setStyleSheet(theme.stylesheet())
+    return app
 
 
 def run_selftest(report_path: str | None = None) -> int:
     directory = Path(tempfile.mkdtemp(prefix="stratum-selftest-"))
     os.environ["STRATUM_DATA_DIR"] = str(directory)
     checks: list[tuple[str, bool, str]] = []
+    runtime = None
+    window = None
 
     def check(name: str, condition: bool, detail: str = "") -> None:
         checks.append((name, bool(condition), detail))
@@ -114,10 +91,17 @@ def run_selftest(report_path: str | None = None) -> int:
         results, _notes = collect_candidates(galaxy, plan, PriorScorer())
         check("candidates found", bool(results), f"systems={len(results)}")
         picks = top_planets(results, limit=10)
-        check("top-10 planets selected", 0 < len(picks) <= 10, f"picks={len(picks)}")
+        check(
+            "top-10 planets selected",
+            0 < len(picks) <= 10,
+            f"picks={len(picks)}",
+        )
         check(
             "picks are ordered by probability",
-            all(picks[i].probability >= picks[i + 1].probability for i in range(len(picks) - 1)),
+            all(
+                picks[index].probability >= picks[index + 1].probability
+                for index in range(len(picks) - 1)
+            ),
         )
 
         observations = [
@@ -137,7 +121,11 @@ def run_selftest(report_path: str | None = None) -> int:
             ),
         ]
         rows, used = build_training_rows([], observations)
-        check("counts become labels", used == 2 and len(rows) >= 2, f"rows={len(rows)}")
+        check(
+            "counts become labels",
+            used == 2 and len(rows) >= 2,
+            f"rows={len(rows)}",
+        )
 
         positives = [
             TrainingRow(
@@ -193,7 +181,11 @@ def run_selftest(report_path: str | None = None) -> int:
                     pressure=0.03,
                 )
             )
-            check("probability is in (0,1)", 0.0 < probability < 1.0, f"{probability:.3f}")
+            check(
+                "probability is in (0,1)",
+                0.0 < probability < 1.0,
+                f"{probability:.3f}",
+            )
 
         seed = load_seed()
         check("seed data bundled", len(seed) > 0, f"seed={len(seed)}")
@@ -209,23 +201,14 @@ def run_selftest(report_path: str | None = None) -> int:
                 f"rules={len(pack.rules)} default={len(pack.default_rules)}",
             )
 
-        root = tk.Tk()
-        root.withdraw()
-        from .app import (
-            MIN_TARGET_DISTANCE_FROM_SOL,
-            StratumApp,
-            bubble_warning,
-        )
-
-        app = StratumApp(root)
-        app._show_results(plan, results, picks, "")
-        root.update_idletasks()
-        check("window renders results", app.route_tab.summary_var.get() != "")
-
         # 3.1 -- a start inside the bubble is refused: the tour promises the
         # first step at every stop, and no catalogue can confirm it there.
         near = SystemRef(
-            id64=1, name="Bubble", x=MIN_TARGET_DISTANCE_FROM_SOL / 2, y=0.0, z=0.0
+            id64=1,
+            name="Bubble",
+            x=MIN_TARGET_DISTANCE_FROM_SOL / 2,
+            y=0.0,
+            z=0.0,
         )
         warning = bubble_warning(near)
         check(
@@ -239,49 +222,102 @@ def run_selftest(report_path: str | None = None) -> int:
         far = SystemRef(id64=2, name="Far", x=8000.0, y=0.0, z=0.0)
         check("far start accepted", bubble_warning(far) == "", "no warning")
 
+        app = _configure_application()
+        from .runtime import RouteOutcome, StratumRuntime
+
+        runtime = StratumRuntime(journal_reader=_EmptyJournalReader())
+        runtime.plan = plan
+        runtime.results = results
+        runtime.picks = picks
+
+        from .window import MainWindow
+
+        window = MainWindow(runtime=runtime)
+        check(
+            "window has all seven pages",
+            window._stack.count() == 7,
+            f"pages={window._stack.count()}",
+        )
+
+        runtime.route_ready.emit(RouteOutcome(plan, results, picks))
+        app.processEvents()
+        page = window.route_page
+        check(
+            "window renders results",
+            page.snapshot is not None
+            and page.results._planets.model().rowCount() > 0,
+        )
+        summary = page.route_card.summary.text()
+        check(
+            "route summary names both systems",
+            start.name in summary and end.name in summary,
+            summary,
+        )
+        exported = page.results.rows_for_export()
+        check(
+            "CSV export has every scored body",
+            bool(exported) and len(exported[0]) == 12,
+            f"rows={len(exported)}",
+        )
+
         # 1.4/1.5 -- a bad count is reported, never silently clamped.
-        first_count = app.route_tab._render_variables[0]["found"]
-        first_count.set("-3")
+        first_id = results[0].system.id64
+        page.results._found_counts[first_id] = "-3"
         try:
-            app.route_tab.entries()
+            page.results.entries(runtime.confirmations)
         except ValueError:
             check("negative count refused", True)
         else:
             check("negative count refused", False, "no error raised")
-        first_count.set("1")
+        page.results._found_counts[first_id] = "1"
 
         # Theme switching rebuilds the window; the results must come back.
-        app._on_theme_changed("light")
-        root.update_idletasks()
+        page.results._found_counts[first_id] = "1"
+        window._apply_theme("light")
+        app.processEvents()
         light = get_theme("light")
         check(
             "light theme applied",
-            app.theme.name == "light"
+            theme.PALETTE.name == "light"
             and contrast_ratio(light.text_fg, light.cell_bg) >= 4.5,
             f"text/cell contrast={contrast_ratio(light.text_fg, light.cell_bg):.2f}",
         )
+        page = window.route_page
         check(
             "results survive a theme switch",
-            app.route_tab.summary_var.get() != ""
-            and bool(app.route_tab.entries() or app.results),
+            page.snapshot is not None
+            and page.results._planets.model().rowCount() > 0,
         )
         check(
             "typed counts survive a theme switch",
-            bool(app.route_tab.found_texts()),
-            str(app.route_tab.found_texts()),
+            page.results._found_counts.get(first_id) == "1",
+            str(page.results._found_counts.get(first_id, "")),
         )
-        app._on_theme_changed("dark")
-        root.update_idletasks()
+        window._apply_theme("dark")
+        app.processEvents()
         dark = get_theme("dark")
         check(
             "dark theme applied",
-            app.theme.name == "dark"
+            theme.PALETTE.name == "dark"
             and contrast_ratio(dark.text_fg, dark.cell_bg) >= 4.5,
             f"text/cell contrast={contrast_ratio(dark.text_fg, dark.cell_bg):.2f}",
         )
-        root.destroy()
     except Exception as exc:  # noqa: BLE001 - the report is the point
         checks.append((f"exception: {type(exc).__name__}", False, str(exc)))
+    finally:
+        if window is not None:
+            window.close()
+        if runtime is not None:
+            runtime.stop()
+            runtime.deleteLater()
+        try:
+            from PySide6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is not None:
+                app.processEvents()
+        except Exception:  # noqa: BLE001 - report writing still matters
+            pass
 
     failed = [item for item in checks if not item[1]]
     lines = [
@@ -290,20 +326,33 @@ def run_selftest(report_path: str | None = None) -> int:
         "",
     ]
     for name, ok, detail in checks:
-        lines.append(f"[{'OK' if ok else 'FAIL'}] {name}" + (f" — {detail}" if detail else ""))
-    lines.extend(["", f"Result: {'FAIL' if failed else 'PASS'} ({len(checks) - len(failed)}/{len(checks)})"])
+        lines.append(
+            f"[{'OK' if ok else 'FAIL'}] {name}"
+            + (f" — {detail}" if detail else "")
+        )
+    lines.extend(
+        [
+            "",
+            f"Result: {'FAIL' if failed else 'PASS'} "
+            f"({len(checks) - len(failed)}/{len(checks)})",
+        ]
+    )
 
     text = "\n".join(lines)
-    target = Path(report_path) if report_path else Path(tempfile.gettempdir()) / "stratum_selftest.txt"
+    target = (
+        Path(report_path)
+        if report_path
+        else Path(tempfile.gettempdir()) / "stratum_selftest.txt"
+    )
     try:
         target.write_text(text, encoding="utf-8")
     except OSError:
         pass
     try:
         print(text)
-    except Exception:
+    except Exception:  # noqa: BLE001 - a windowed EXE has no console
         pass
     return 1 if failed else 0
 
 
-__all__ = ["FakeGalaxy", "run_selftest"]
+__all__ = ["run_selftest"]

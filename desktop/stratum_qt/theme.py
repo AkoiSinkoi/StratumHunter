@@ -1,7 +1,7 @@
 """Qt theme: palette, fonts and the application style sheet.
 
-The colours come from :mod:`stratum_desktop.theme` so the Qt spike and the Tk
-app cannot drift apart while both exist.
+The colours come from :mod:`stratum_desktop.theme`, the single palette shared by
+the Qt shell, the tests and the self-test, so they cannot drift apart.
 """
 
 from __future__ import annotations

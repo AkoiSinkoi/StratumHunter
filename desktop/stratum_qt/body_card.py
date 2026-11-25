@@ -1,9 +1,8 @@
 """The Qt body card: the branches a planet satisfies and why.
 
-The window mirrors :class:`stratum_desktop.body_card.BodyCardWindow`.  It reads
-one body against the rule pack and shows the factors behind the model's
-percentage; it never edits the route.  The card is non-modal so the tables stay
-usable while it is open.
+It reads one body against the rule pack and shows the factors behind the
+model's percentage; it never edits the route.  The card is non-modal so the
+tables stay usable while it is open.  It replaces the retired Tk body window.
 """
 
 from __future__ import annotations

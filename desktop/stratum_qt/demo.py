@@ -1,9 +1,9 @@
 """Labelled offline demo data for the Qt pages.
 
-The Qt spike is still a second window beside the Tk application, and the live
-Spansh/journal sources are not wired into it yet.  Every page that needs rows
-therefore builds them here, from the same domain classes the real backend
-returns, so the layout is exercised without inventing a parallel data model.
+The live Spansh/journal sources are wired into the window through
+``StratumRuntime``.  These builders remain for an explicit ``runtime=None``
+preview and for the isolated page tests, so the layout can be exercised without
+inventing a parallel data model.
 
 The data is deliberately obvious: the pages carry a ``демо`` badge and a note,
 and no page claims that these systems exist.  Do not use these builders for

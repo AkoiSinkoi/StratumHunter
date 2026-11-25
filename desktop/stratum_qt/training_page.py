@@ -351,8 +351,8 @@ class TrainingPage(QWidget):
             )
         )
         self._review_note = note(
-            "Кнопки разбора меняют только демо-таблицу. В Tk вердикт "
-            "пишется в surprise-reviews.jsonl; здесь файл не трогается."
+            "Кнопки разбора меняют только демо-таблицу. В полном приложении "
+            "вердикт пишется в surprise-reviews.jsonl; здесь файл не трогается."
         )
         column.addWidget(self._review_note)
         if self._runtime is not None:

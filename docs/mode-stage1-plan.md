@@ -1,9 +1,14 @@
 # Первый этап: `ModeSpec` и нейтронный режим
 
 **Дата**: 2026-11-18
-**Статус**: closed; M-1…M-5 выполнены
+**Статус**: closed; M-1…M-5 выполнены; Tk снят на этапе 7
 **Связанные документы**: `docs/adr/0002-multi-mode-workspaces.md`,
 `docs/roadmap.md`, `docs/learning-loop.md`, `HANDOFF.md`
+
+> **Историческая записка.** План писался под Tk. M-1…M-5 перенесены в Qt на
+> этапах паритета, Tk-модули удалены на этапе 7. Актуальные страницы —
+> `desktop/stratum_qt/neutron_page.py`, `terraform_page.py`,
+> `colonization_page.py`, `settings_page.py`.
 
 ## 1. Цель
 

@@ -1,13 +1,18 @@
 # Stratum Hunter: roadmap и зафиксированные решения
 
 **Дата**: 2026-11-18.
-**Статус**: active.
+**Статус**: historical; roadmap выполнен, Tk снят на этапе 7 (2026-11-26).
 **Связанные документы**:
 `docs/adr/0001-modular-monolith.md`,
 `docs/adr/0002-multi-mode-workspaces.md`,
 `docs/mode-stage1-plan.md`,
 `docs/srvsurvey-review.md`,
 `docs/neutrondancer-review.md`.
+
+> **Историческая записка.** Это журнал решений и оценок на 2026-11-18. Имена
+> Tk-модулей (`app.py`, `tabs_*.py`) и числа `--selftest 18/18` оставлены как
+> история; Tk удалён на этапе 7. Актуальное состояние и проверки —
+> `docs/architecture.md`, `HANDOFF.md`, `desktop/README.md`.
 
 ## 1. Цель
 

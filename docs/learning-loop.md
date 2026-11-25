@@ -1,7 +1,7 @@
 # Дообучение на подтверждённых данных
 
-**Дата**: 2026-11-18
-**Статус**: L-1…L-5 реализованы; активный отбор встроен в планировщик и отчёт.
+**Дата**: 2026-11-18; актуализировано 2026-11-26.
+**Статус**: L-1…L-5 реализованы; активный отбор встроен в планировщик и отчёт. Tk снят, Qt — единственная оболочка.
 **Связанные документы**: `docs/adr/0002-multi-mode-workspaces.md`,
 `docs/mode-stage1-plan.md`, `docs/roadmap.md`, `docs/todo.md`,
 `desktop/stratum_desktop/learning.py`, `desktop/stratum_desktop/model.py`,
@@ -9,10 +9,17 @@
 `desktop/stratum_desktop/labeling.py`, `desktop/stratum_desktop/publication.py`,
 `desktop/stratum_desktop/snapshots.py`, `desktop/stratum_desktop/state.py`,
 `desktop/stratum_desktop/active.py`, `desktop/stratum_desktop/bias.py`,
-`desktop/stratum_desktop/planner.py`, `desktop/stratum_desktop/tabs_training.py`,
-`desktop/stratum_desktop/tabs_route.py`, `desktop/stratum_desktop/app.py`,
+`desktop/stratum_desktop/planner.py`, `desktop/stratum_qt/training_page.py`,
+`desktop/stratum_qt/route_page.py`, `desktop/stratum_qt/body_card.py`,
+`desktop/stratum_qt/window.py`,
 `desktop/tests/test_active.py`, `desktop/tests/test_bias.py`,
-`desktop/tests/test_publication.py`.
+`desktop/tests/test_publication.py`, `desktop/tests/test_qt_pages.py`.
+
+> Разделы L-1…L-5 ниже — исторический журнал решений. Имена Tk-классов,
+> встречающиеся в них, заменены на актуальные Qt-страницы там, где это важно
+> для текущей работы; числа тестов и self-test в исторических записях
+> относятся к дате записи. Актуальный прогон: `pytest` — 827 тестов, Qt
+> self-test — `PASS (21/21)`, Tk удалён.
 
 ## 1. Что это и чего это не
 
@@ -294,11 +301,12 @@ L-4 закрыт 2026-11-18: интерфейс показывает доказ�
 `Card` на странице маршрута, не открывает модальное окно и имеет кнопки
 «Разобрать» и «Не сейчас». «Не сейчас» скрывает карточку до следующего визита.
 
-**Статус тела.** `BodyCardWindow` через `label_for` показывает метку тела
-(находка, пусто, неизвестно, не проверено) и собранные доказательства. Это
-чтение отчёта, а не новая запись.
+**Статус тела.** `BodyCardDialog` (`desktop/stratum_qt/body_card.py`) через
+`label_for` показывает метку тела (находка, пусто, неизвестно, не проверено) и
+собранные доказательства. Это чтение отчёта, а не новая запись.
 
-**Вкладка «Дообучение».** `TrainingTab` собран из `Card` и `CardTabs`:
+**Страница «Обучение».** `TrainingPage` (`desktop/stratum_qt/training_page.py`)
+собрана из `GlassCard` и вкладок «Дообучение», «Смещение», «Противоречия»:
 «Дообучение» показывает кандидата, метрики и причину; «Применить» активна
 только при готовом кандидате. «Проверить дообучение» на странице маршрута
 только заполняет `_pending_publication`/`_pending_dataset` и не пишет
@@ -558,13 +566,14 @@ IPS-взвешивания при оценке. Обучать на IPS без �
 
 **L-4 закрыт 2026-11-18:** карточка прибытия (`arrival.py`) не открывает
 модальное окно, выбирает только план, существовавший до прилёта, и даёт
-кнопки «Разобрать»/«Не сейчас». `body_card.py` показывает метку и
-доказательства тела. `TrainingTab` состоит из `Card`/`CardTabs` с вкладками
-«Дообучение» и «Противоречия»; «Применить» активна только при готовом
-кандидате. `reviews.py` пишет `surprise-reviews.jsonl` append-only, а
+кнопки «Разобрать»/«Не сейчас». `stratum_qt/body_card.py` показывает метку и
+доказательства тела. `TrainingPage` состоит из `GlassCard` и вкладок
+«Дообучение», «Смещение», «Противоречия»; «Применить» активна только при
+готовом кандидате. `reviews.py` пишет `surprise-reviews.jsonl` append-only, а
 `publication.py` исключает строки с разбором `stale_data`,
 `player_skipped` и `bad_evidence`. 17 новых тестов L-4; всего `pytest` —
-741, `mypy` чистый на 39 файлах, `--selftest` 18/18. EXE не пересобирался.
+741, `mypy` чистый на 39 файлах, `--selftest` 18/18 (историческая запись;
+Tk снят, Qt self-test — 21/21).
 
 **L-5 закрыт 2026-11-18:** `active.py` оценивает неуверенность, энтропию,
 расхождение prior/модели, непокрытые системы и расширенную атмосферу;

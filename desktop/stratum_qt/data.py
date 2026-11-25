@@ -1,6 +1,6 @@
 """Offline data adapter for the Qt route-page template.
 
-The route itself comes from the real planner through ``selftest.FakeGalaxy``:
+The route itself comes from the real planner through ``fake_galaxy.FakeGalaxy``:
 the systems are synthetic, but every structure below is the same one the live
 app builds.  Seed envelopes are the bundled real ``seed_positives.jsonl``.
 """
@@ -21,7 +21,7 @@ from stratum_desktop.planner import (
     route_progress,
     top_planets,
 )
-from stratum_desktop.selftest import FakeGalaxy
+from stratum_desktop.fake_galaxy import FakeGalaxy
 from stratum_desktop.ships import ShipProfile, ship_profile
 
 

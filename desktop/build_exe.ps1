@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Produces dist\StratumHunter.exe: one file, no console window, with the seed
-    data bundled.  Requires PyInstaller in the same Python that has httpx:
+    data bundled.  The shell is PySide6; Tk is excluded from the build.  Requires
+    PyInstaller in the same Python that has httpx and PySide6:
 
         python -m pip install pyinstaller
 
@@ -42,6 +43,8 @@ try {
         --windowed `
         --name StratumHunter `
         --add-data "$data;stratum_desktop/data" `
+        --exclude-module tkinter `
+        --exclude-module _tkinter `
         --distpath dist `
         --workpath build `
         --specpath build `

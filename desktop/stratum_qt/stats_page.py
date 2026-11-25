@@ -119,9 +119,9 @@ class StatsPage(QWidget):
             action_row(self.refresh_button, self.new_session_button)
         )
         self._demo_note = note(
-            "Демонстрационные данные. В Tk эта карточка читает "
-            "observations.jsonl и stats.json; в Qt-спайке источники ещё "
-            "не подключены."
+            "Демонстрационные данные. В полном приложении эта карточка читает "
+            "observations.jsonl и stats.json; изолированный предпросмотр "
+            "источники не подключает."
         )
         card.body.addWidget(self._demo_note)
 

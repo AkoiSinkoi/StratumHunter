@@ -8,7 +8,7 @@ a short route with a sure bonus beats a long one that lands on taken planets.
 
 from __future__ import annotations
 
-from stratum_desktop.app import (
+from stratum_desktop.bubble import (
     MIN_TARGET_DISTANCE_FROM_SOL,
     bubble_warning,
 )
