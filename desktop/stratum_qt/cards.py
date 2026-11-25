@@ -25,6 +25,7 @@ from .models import (
     SYSTEM_COLUMNS,
     Column,
     DataTable,
+    body_rows_for_export,
     ordered_results,
     planet_rows,
     system_rows,
@@ -424,15 +425,10 @@ class ResultsCard(GlassCard):
         self._render_systems()
 
     def rows_for_export(self) -> list[list[str]]:
-        """System rows in the current sort order, with the typed find counts."""
+        """Every scored body, in the Tk export order (probability first)."""
         if self._snapshot is None:
             return []
-        mode = self._mode()
-        rows, _accent = system_rows(self._snapshot, mode)
-        listed = ordered_results(self._snapshot, mode)
-        for row, item in zip(rows, listed):
-            row[13] = self._found_counts.get(item.system.id64, row[13])
-        return rows
+        return body_rows_for_export(self._snapshot)
 
     def _render_planets(self) -> None:
         if self._snapshot is None:

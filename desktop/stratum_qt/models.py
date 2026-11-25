@@ -153,6 +153,22 @@ SYSTEM_COLUMNS: list[Column] = [
     Column("Найдено", 70, Qt.AlignCenter),
 ]
 
+#: The Tk export contract: one row per scored body, not one row per system.
+CSV_COLUMNS: list[Column] = [
+    Column("Система", 190),
+    Column("От старта, св. лет", 120, Qt.AlignCenter),
+    Column("Прыжков", 78, Qt.AlignCenter),
+    Column("Планета", 200),
+    Column("T, K", 70, Qt.AlignCenter),
+    Column("g", 60, Qt.AlignCenter),
+    Column("P, атм", 82, Qt.AlignCenter),
+    Column("Атмосфера", 150),
+    Column("Вероятность", 98, Qt.AlignCenter),
+    Column("Класс", 82, Qt.AlignCenter),
+    Column("До прибытия, ls", 110, Qt.AlignCenter),
+    Column("Место в топ-10", 100, Qt.AlignCenter),
+]
+
 PLANET_COLUMNS: list[Column] = [
     Column("№", 40, Qt.AlignCenter),
     Column("Система", 190),
@@ -195,6 +211,51 @@ def _number(value: float | None, digits: int = 1) -> str:
     if value is None:
         return "-"
     return f"{value:.{digits}f}"
+
+
+def _csv_number(value: float | None, digits: int) -> str:
+    """Tk CSV leaves missing numbers empty instead of writing a dash."""
+    return "" if value is None else f"{value:.{digits}f}"
+
+
+def body_rows_for_export(snapshot: RouteSnapshot) -> list[list[str]]:
+    """Every scored body on the route, in the Tk CSV order.
+
+    The Tk shell exports the whole table, sorted by probability, and only
+    fills ``Место в топ-10`` for the ten picks.  Keeping that contract here
+    means the two shells produce identical files from identical snapshots.
+    """
+    ranks = {
+        (pick.system.id64, pick.body.id64): pick.rank
+        for pick in snapshot.picks
+    }
+    items = [
+        (system, scored)
+        for system in snapshot.results
+        for scored in system.bodies
+    ]
+    items.sort(key=lambda item: -item[1].probability)
+    rows: list[list[str]] = []
+    for system, scored in items:
+        body = scored.body
+        rank = ranks.get((system.system.id64, body.id64), 0)
+        rows.append(
+            [
+                system.system.name,
+                f"{system.distance_from_start:.0f}",
+                str(system.jumps),
+                body.name,
+                _csv_number(body.temperature, 1),
+                _csv_number(body.gravity, 3),
+                _csv_number(body.pressure, 4),
+                body.atmosphere or "",
+                f"{scored.probability:.4f}",
+                scored.tier,
+                _csv_number(body.distance_to_arrival, 0),
+                str(rank) if rank else "",
+            ]
+        )
+    return rows
 
 
 def system_rows(
@@ -263,12 +324,14 @@ def plan_title(plan: RoutePlan) -> str:
 
 
 __all__ = [
+    "CSV_COLUMNS",
     "Column",
     "DataTable",
     "PLANET_COLUMNS",
     "SORT_OPTIONS",
     "SYSTEM_COLUMNS",
     "TableModel",
+    "body_rows_for_export",
     "ordered_results",
     "planet_rows",
     "system_rows",

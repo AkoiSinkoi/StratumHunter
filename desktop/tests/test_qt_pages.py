@@ -8,6 +8,7 @@ They never touch the user's settings: the settings page gets its own store in
 
 from __future__ import annotations
 
+import csv
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +20,7 @@ pytest.importorskip(
 )
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel
 
 from stratum_desktop.active import ActiveBody, VerificationStop
 from stratum_desktop.arrival import ArrivalSummary
@@ -31,6 +32,7 @@ from stratum_qt.body_card import BodyCardDialog
 from stratum_qt.cards import ResultsCard
 from stratum_qt.colonization_page import ColonizationPage
 from stratum_qt.data import DEFAULT_SHIP, build_snapshot
+from stratum_qt.models import CSV_COLUMNS
 from stratum_qt.demo import neutron_route
 from stratum_qt.neutron_page import NeutronPage
 from stratum_qt.route_page import ArrivalCard, RoutePage
@@ -402,6 +404,69 @@ def test_route_page_cancels_a_live_calculation(qt_app) -> None:
         assert "Расчёт отменён" in messages
         assert page.route_card.cancel_button.isEnabled() is False
         assert page.route_card.calculate_button.isEnabled() is True
+    finally:
+        _close(page)
+
+
+def test_route_csv_refuses_an_empty_snapshot(qt_app, monkeypatch) -> None:
+    page = RoutePage(runtime=_RouteRuntime())
+    messages = _messages(page)
+    opened: list[bool] = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: opened.append(True) or ("", ""),
+    )
+    try:
+        page._export()
+        assert opened == []
+        assert messages[-1] == "Сначала рассчитайте маршрут"
+    finally:
+        _close(page)
+
+
+def test_route_csv_exports_every_body_like_tk(
+    qt_app, tmp_path, monkeypatch
+) -> None:
+    page = RoutePage()
+    messages = _messages(page)
+    target = tmp_path / "route.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV (*.csv)"),
+    )
+    try:
+        snapshot = page.snapshot
+        assert snapshot is not None
+        page._export()
+
+        raw = target.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf")
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle, delimiter=";"))
+
+        assert rows[0] == [column.title for column in CSV_COLUMNS]
+        bodies = [
+            scored
+            for system in snapshot.results
+            for scored in system.bodies
+        ]
+        assert len(rows) == len(bodies) + 1 == 15
+        assert all(len(row) == len(CSV_COLUMNS) for row in rows)
+
+        probabilities = [float(row[8]) for row in rows[1:]]
+        assert probabilities == sorted(probabilities, reverse=True)
+        assert rows[1][8] == f"{max(s.probability for s in bodies):.4f}"
+        assert rows[1][11] == "1"
+        assert {row[11] for row in rows[1:] if row[11]} == {
+            str(rank) for rank in range(1, 11)
+        }
+        assert all(
+            isinstance(row[9], str) and row[9]
+            for row in rows[1:]
+        )
+        assert messages[-1].startswith("Сохранено планет: 14 ")
     finally:
         _close(page)
 

@@ -28,7 +28,7 @@ from stratum_desktop.planner import PlannerError, RouteProgress, route_progress
 from .body_card import BodyCardDialog
 from .cards import ResultsCard, SeedCard, ShipCard
 from .data import SHIP_OPTIONS, RouteSnapshot, ShipOption, build_snapshot
-from .models import SYSTEM_COLUMNS
+from .models import CSV_COLUMNS
 from .runtime import RouteOutcome, ShipChoice, StratumRuntime
 from .widgets import GlassCard, RingGauge, SelectField, ThinProgress
 
@@ -814,24 +814,36 @@ class RoutePage(QWidget):
         self.route_card.buffer.setText(f"В буфере: топ-{len(picks)} планет")
 
     def _export(self) -> None:
+        if self._snapshot is None or not self._snapshot.results:
+            self.notified.emit("Сначала рассчитайте маршрут")
+            return
+        rows = self.results.rows_for_export()
+        if not rows:
+            self.notified.emit(
+                "В результатах нет ни одной планеты-кандидата: "
+                "экспортировать нечего."
+            )
+            return
         path, _filter = QFileDialog.getSaveFileName(
             self,
             "Экспорт результатов",
-            "stratum-route.csv",
+            "stratum_route.csv",
             "CSV (*.csv)",
         )
         if not path:
             return
-        rows = self.results.rows_for_export()
         try:
             with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.writer(handle, delimiter=";")
-                writer.writerow([column.title for column in SYSTEM_COLUMNS])
+                writer.writerow([column.title for column in CSV_COLUMNS])
                 writer.writerows(rows)
         except OSError as exc:
             self.notified.emit(f"Не удалось сохранить: {exc}")
             return
-        self.notified.emit(f"CSV сохранён: {Path(path).name}")
+        self.notified.emit(
+            f"Сохранено планет: {len(rows)} "
+            f"(вся таблица, не только топ-10): {path}"
+        )
 
     def _on_body_card(self) -> None:
         self.open_body_card()
