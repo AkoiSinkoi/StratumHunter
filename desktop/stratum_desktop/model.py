@@ -511,6 +511,148 @@ class LogisticScorer:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class EnsembleScorer:
+    """A learned model blended with the hand-written prior.
+
+    Why this exists.  Measured on the shipped corpus (docs/model-vs-prior.md):
+    inside the region the model was trained on, the model alone wins outright.
+    On a region it has never seen, the model loses the prior's edge and a
+    blend wins:
+
+    ==========  =========  ===========
+    scenario    prior      model / 50:50
+    ==========  =========  ===========
+    same region 0.1859     **0.1591** model
+    new region  0.2241     **0.2153** 50:50
+    ==========  =========  ===========
+
+    A player flying out of known space is in the second column, so the default
+    is a blend.  ``prior_weight`` is learned on out-of-fold data, not guessed:
+    it is the value that minimised Brier on the training sample.  ``0.0``
+    reproduces the plain model, ``1.0`` the plain prior.
+    """
+
+    model: LogisticScorer
+    prior_weight: float = 0.5
+    kind: str = "ensemble"
+    metrics: ModelMetrics = field(default_factory=ModelMetrics)
+    holdout: ModelMetrics | None = None
+    dataset_hash: str = ""
+    reason: str = ""
+    version: int = 0
+    trained_at: str = ""
+    feature_names: tuple[str, ...] = FEATURE_NAMES
+    features_version: int = FEATURES_VERSION
+    calibration: Calibration | None = None
+    #: Brier measured for the ensemble and for each part, so the report can
+    #: show whether the blend actually earned its place.
+    blend_report: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.prior_weight <= 1.0:
+            raise ValueError("prior_weight: ожидается от 0 до 1")
+
+    @property
+    def _prior(self) -> PriorScorer:
+        return _SHARED_PRIOR
+
+    def probability_from_features(self, features: Sequence[float]) -> float:
+        """Blend in logit space: averaging probabilities would shrink the tails."""
+        weight = self.prior_weight
+        if weight <= 0.0:
+            return self.model.probability_from_features(features)
+        if weight >= 1.0:
+            return self._prior.probability_from_features(features)
+        learned = self.model.probability_from_features(features)
+        prior = self._prior.probability_from_features(features)
+        blended = (1.0 - weight) * _logit(learned) + weight * _logit(prior)
+        return _sigmoid(blended)
+
+    def probability(self, body: Body) -> float:
+        return self.probability_from_features(extract_features(body))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "model": self.model.to_dict(),
+            "prior_weight": self.prior_weight,
+            "metrics": self.metrics.to_dict(),
+            "holdout": (
+                self.holdout.to_dict() if self.holdout is not None else None
+            ),
+            "dataset_hash": self.dataset_hash,
+            "version": self.version,
+            "reason": self.reason,
+            "trained_at": self.trained_at,
+            "feature_names": list(self.feature_names),
+            "features_version": self.features_version,
+            "blend_report": dict(self.blend_report),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> EnsembleScorer:
+        raw_model = payload.get("model")
+        if not isinstance(raw_model, dict):
+            raise ValueError("Ансамбль без вложенной модели")
+        metrics = ModelMetrics.from_dict(payload.get("metrics") or {})
+        raw_holdout = payload.get("holdout")
+        return cls(
+            model=LogisticScorer.from_dict(raw_model),
+            prior_weight=float(payload.get("prior_weight", 0.5)),
+            metrics=metrics,
+            holdout=(
+                ModelMetrics.from_dict(raw_holdout)
+                if isinstance(raw_holdout, dict)
+                else None
+            ),
+            dataset_hash=str(payload.get("dataset_hash") or ""),
+            reason=str(payload.get("reason") or ""),
+            version=int(payload.get("version") or 0),
+            trained_at=str(payload.get("trained_at") or ""),
+            blend_report={
+                str(key): float(value)
+                for key, value in (payload.get("blend_report") or {}).items()
+            },
+        )
+
+
+def blend_weight(
+    model_scores: Sequence[float], prior_scores: Sequence[float], labels: Sequence[int]
+) -> tuple[float, dict[str, float]]:
+    """Pick the prior weight that minimises Brier on these rows.
+
+    The two scores are blended in logit space, so the search is over one real
+    parameter.  A grid is used instead of a solver because the objective is
+    cheap and a grid cannot diverge; 21 points is one part in twenty, far below
+    the resolution the data supports.
+    """
+    if not model_scores or len(model_scores) != len(prior_scores):
+        return 0.0, {}
+    best_weight = 0.0
+    best_brier = math.inf
+    for step in range(21):
+        weight = step / 20.0
+        scores = [
+            _sigmoid((1.0 - weight) * _logit(m) + weight * _logit(p))
+            for m, p in zip(model_scores, prior_scores)
+        ]
+        value = brier(scores, labels)
+        if value < best_brier:
+            best_brier = value
+            best_weight = weight
+    return best_weight, {
+        "brier_ensemble": best_brier,
+        "brier_model": brier(list(model_scores), labels),
+        "brier_prior": brier(list(prior_scores), labels),
+    }
+
+
+#: One shared prior instance: it is frozen and stateless, so rebuilding it per
+#: call would only cost time.
+_SHARED_PRIOR = PriorScorer()
+
+
 @dataclass
 class FitResult:
     scorer: LogisticScorer | None
@@ -1111,6 +1253,47 @@ def fit(
     return FitResult(scorer=scorer, metrics=metrics)
 
 
+def fit_ensemble(
+    rows: list[TrainingRow],
+    *,
+    l2: float = DEFAULT_L2,
+    sample_weights: Sequence[float] | None = None,
+    prior: Scorer | None = None,
+) -> tuple[EnsembleScorer | None, str]:
+    """Fit the model and learn how much to trust the prior alongside it.
+
+    The weight is learned on **out-of-fold** predictions, never on in-sample
+    ones: in-sample the model has memorised the rows, so any weight above zero
+    only adds error and the search collapses to 0.0.  Out of fold, the model
+    and the prior are two genuinely different guesses and the weight is real.
+
+    Returns ``(scorer, reason)``.  ``reason`` names what blocked the ensemble
+    when it could not be built; the plain model is still available then.
+    """
+    fitted = fit(rows, l2=l2, sample_weights=sample_weights)
+    if fitted.scorer is None:
+        return None, fitted.reason
+    out_of_fold = grouped_oof(rows, l2=l2, sample_weights=sample_weights)
+    if out_of_fold is None:
+        return None, "мало данных для отложенной выборки: вес приора не оценить"
+    scores, labels, _groups = out_of_fold
+    prior_scorer = prior or _SHARED_PRIOR
+    prior_scores = [
+        prior_scorer.probability_from_features(row.features) for row in rows
+    ]
+    weight, report = blend_weight(scores, prior_scores, labels)
+    ensemble = EnsembleScorer(
+        model=fitted.scorer,
+        prior_weight=weight,
+        metrics=fitted.metrics,
+        dataset_hash=fitted.scorer.dataset_hash,
+        reason=fitted.scorer.reason,
+        trained_at=fitted.scorer.trained_at,
+        blend_report=report,
+    )
+    return ensemble, ""
+
+
 def grouped_prior_auc(rows: list[TrainingRow], group_count: int) -> float | None:
     """AUC the hand-written prior would get on the same labels.
 
@@ -1284,6 +1467,8 @@ __all__ = [
     "FEATURES_VERSION",
     "FitResult",
     "LogisticScorer",
+    "EnsembleScorer",
+    "blend_weight",
     "MIN_NEGATIVES",
     "MIN_POSITIVES",
     "ModelMetrics",
@@ -1301,6 +1486,7 @@ __all__ = [
     "extract_features",
     "fit",
     "fit_calibration",
+    "fit_ensemble",
     "fit_logistic",
     "grouped_cv",
     "grouped_oof",

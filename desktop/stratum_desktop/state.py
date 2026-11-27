@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .model import (
     FEATURES_VERSION,
+    EnsembleScorer,
     FitResult,
     LogisticScorer,
     PriorScorer,
@@ -137,6 +138,11 @@ class ModelStore:
         except UnsupportedSchema as exc:
             self.warnings.append(refusal("файл модели", exc))
             return PriorScorer()
+        if payload.get("kind") == "ensemble":
+            try:
+                return EnsembleScorer.from_dict(payload)
+            except (TypeError, ValueError):
+                return PriorScorer()
         if payload.get("kind") != "learned":
             return PriorScorer()
         try:
@@ -151,7 +157,7 @@ class ModelStore:
         Publication should use :meth:`publish`, which additionally demands the
         dataset hash and a reason.
         """
-        if not isinstance(scorer, LogisticScorer):
+        if not isinstance(scorer, (LogisticScorer, EnsembleScorer)):
             return
         version = scorer.version or self._next_version()
         artifact = replace(scorer, version=version)
@@ -162,14 +168,14 @@ class ModelStore:
 
     def publish(
         self,
-        scorer: LogisticScorer,
+        scorer: LogisticScorer | EnsembleScorer,
         *,
         dataset_hash: str,
         reason: str,
         features_version: int = FEATURES_VERSION,
-    ) -> LogisticScorer:
+    ) -> LogisticScorer | EnsembleScorer:
         """Publish a new version only after the caller's gate has approved it."""
-        if not isinstance(scorer, LogisticScorer):
+        if not isinstance(scorer, (LogisticScorer, EnsembleScorer)):
             raise ValueError("publish: a learned scorer is required")
         if not dataset_hash.strip():
             raise ValueError("publish: dataset_hash is required")
@@ -189,9 +195,9 @@ class ModelStore:
         self._write_active(artifact)
         return artifact
 
-    def history(self) -> list[LogisticScorer]:
+    def history(self) -> list[LogisticScorer | EnsembleScorer]:
         """Every readable published version, oldest first."""
-        found: list[LogisticScorer] = []
+        found: list[LogisticScorer | EnsembleScorer] = []
         if not self.history_directory.is_dir():
             return found
         for path in sorted(self.history_directory.glob("v*.json")):
@@ -201,9 +207,10 @@ class ModelStore:
                 if not isinstance(payload, dict):
                     continue
                 payload = migrate(payload)
-                if payload.get("kind") != "learned":
-                    continue
-                found.append(LogisticScorer.from_dict(payload))
+                if payload.get("kind") == "ensemble":
+                    found.append(EnsembleScorer.from_dict(payload))
+                elif payload.get("kind") == "learned":
+                    found.append(LogisticScorer.from_dict(payload))
             except (OSError, ValueError, TypeError, UnsupportedSchema):
                 continue
         return found
@@ -211,7 +218,7 @@ class ModelStore:
     def rollback(self, *, reason: str = "") -> RollbackResult:
         """Restore the previous published version and write an audit line."""
         current = self.load()
-        if not isinstance(current, LogisticScorer):
+        if not isinstance(current, (LogisticScorer, EnsembleScorer)):
             return RollbackResult(
                 scorer=None,
                 reason="rollback: there is no active learned model",
@@ -249,10 +256,10 @@ class ModelStore:
             log_written=not log_error,
         )
 
-    def _write_active(self, scorer: LogisticScorer) -> None:
+    def _write_active(self, scorer: LogisticScorer | EnsembleScorer) -> None:
         atomic_write_json(self.path, stamp(scorer.to_dict()))
 
-    def _archive(self, scorer: LogisticScorer) -> None:
+    def _archive(self, scorer: LogisticScorer | EnsembleScorer) -> None:
         target = self.history_directory / f"v{scorer.version:04d}.json"
         atomic_write_json(target, stamp(scorer.to_dict()))
 
