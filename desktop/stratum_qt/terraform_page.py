@@ -7,7 +7,7 @@ scan ceiling and the local arrival filter are the same ones the Tk worker uses.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
@@ -24,11 +24,12 @@ from stratum_desktop.terraform import (
     SUBTYPES,
 )
 
-from .forms import action_row, body_text, field, ghost_button, note, pair, primary_button
+from .forms import action_row, body_text, field, note, pair, primary_button
+from .job_page import JobPage
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import StratumRuntime, TerraformOutcome
-from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile
 
 _ANY_SUBTYPE = "Любой"
 _LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
@@ -70,18 +71,15 @@ def _body_detail(hit) -> str:
     )
 
 
-class TerraformPage(QWidget):
+class TerraformPage(JobPage):
     """Radius search over terraformable bodies on the live Spansh source."""
-
-    notified = Signal(str)
 
     def __init__(
         self,
         runtime: StratumRuntime,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
-        self._runtime = runtime
+        super().__init__(runtime, parent, initial_status="Поиск не выполнялся")
         self._result = None
         self._hits: list = []
 
@@ -113,11 +111,13 @@ class TerraformPage(QWidget):
         if settings.terraform_max_arrival_ls > 0:
             self.arrival_edit.setText(f"{settings.terraform_max_arrival_ls:g}")
 
-        runtime.terraform_ready.connect(self._on_ready)
-        runtime.terraform_failed.connect(self._on_failed)
-        runtime.terraform_cancelled.connect(self._on_cancelled)
-        runtime.terraform_progress.connect(self._on_progress)
-        runtime.busy_changed.connect(self._set_busy)
+        self._bind_job(
+            ready=runtime.terraform_ready,
+            failed=runtime.terraform_failed,
+            cancelled=runtime.terraform_cancelled,
+            progress=runtime.terraform_progress,
+            busy=runtime.busy_changed,
+        )
 
     # ----------------------------------------------------------------- build
 
@@ -157,20 +157,13 @@ class TerraformPage(QWidget):
             )
         )
 
-        self.cancel_button = ghost_button("Отмена")
-        self.cancel_button.setEnabled(False)
         self.search_button = primary_button("Искать")
         card.body.addWidget(action_row(self.search_button, self.cancel_button))
 
-        self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("Поиск не выполнялся")
-        self.status.setObjectName("Buffer")
-        self.status.setWordWrap(True)
         card.body.addWidget(self.status)
 
         self.search_button.clicked.connect(self._search)
-        self.cancel_button.clicked.connect(self._cancel)
         self.start_edit.returnPressed.connect(self._search)
         self.radius_edit.returnPressed.connect(self._search)
         self.limit_edit.returnPressed.connect(self._search)
@@ -280,8 +273,7 @@ class TerraformPage(QWidget):
             self.landable_select.currentText(), LANDABLE_ANY
         )
 
-        self.status.setText("Идёт поиск...")
-        self.progress.start("Соединение со Spansh…")
+        self._begin_job()
         if not self._runtime.start_terraform(
             start,
             radius,
@@ -290,25 +282,20 @@ class TerraformPage(QWidget):
             landable=landable,
             max_arrival_ls=arrival,
         ):
-            self.progress.stop()
+            self._job_declined()
 
-    def _cancel(self) -> None:
-        self._runtime.cancel()
+    def job_primary(self):
+        return self.search_button
 
-    def _set_busy(self, busy: bool) -> None:
-        for widget in (
+    def job_controls(self) -> tuple[QWidget, ...]:
+        return (
             self.start_edit,
             self.radius_edit,
             self.limit_edit,
             self.subtype_select,
             self.landable_select,
             self.arrival_edit,
-        ):
-            widget.setEnabled(not busy)
-        self.search_button.setEnabled(not busy)
-        self.cancel_button.setEnabled(busy)
-        if not busy:
-            self.progress.stop()
+        )
 
     # ------------------------------------------------------------------ state
 
@@ -344,28 +331,12 @@ class TerraformPage(QWidget):
         self.status.setText(str(state["status"]))
         self.detail.setText(str(state["detail"]))
 
-    def _on_progress(self, fraction, text: str) -> None:
-        self.progress.start(text)
-        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
-        self.progress.set_progress(percent, text)
-        self.status.setText(text)
-
     def _on_ready(self, outcome: TerraformOutcome) -> None:
         self._apply(outcome.result)
         if outcome.result.empty:
             self.notified.emit("Ничего не найдено")
         else:
             self.notified.emit(f"Найдено тел: {len(outcome.result.hits)}")
-
-    def _on_failed(self, message: str) -> None:
-        self.status.setText(f"Ошибка: {message}")
-        self.progress.stop()
-        self.notified.emit(message)
-
-    def _on_cancelled(self) -> None:
-        self.status.setText("Поиск отменён")
-        self.progress.stop()
-        self.notified.emit("Поиск отменён")
 
     def _apply(self, result) -> None:
         self._result = result
@@ -385,7 +356,7 @@ class TerraformPage(QWidget):
             ]
             for hit in self._hits
         ]
-        self.table.set_spec(BODY_COLUMNS, rows, accent_columns={4})
+        self.table.set_rows(rows, accent_columns={4})
         self.count_label.setText(f"{len(rows)} тел")
         self.empty.setVisible(not rows)
         self.found_tile.set_value(str(len(rows)))

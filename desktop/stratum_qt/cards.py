@@ -304,14 +304,16 @@ class ResultsCard(GlassCard):
         self._verification_hint.setWordWrap(True)
         verification_row.addWidget(self._verification_hint)
         self._verification = DataTable()
-        self._systems.set_spec(
+        self._systems_model = self._systems.set_spec(
             SYSTEM_COLUMNS,
             [],
             editable_columns={13},
             accent_columns={11, 12},
         )
+        self._systems_model.dataChanged.connect(self._on_system_data_changed)
         self._planets.set_spec(PLANET_COLUMNS, [], accent_columns={3})
         self._verification.set_spec(VERIFICATION_COLUMNS, [])
+        self._verification.stretch_section(4)
         verification_row.addWidget(self._verification, stretch=1)
         self._stack.addWidget(verification)
         self.body.addWidget(self._stack)
@@ -387,13 +389,7 @@ class ResultsCard(GlassCard):
         self._system_ids = [item.system.id64 for item in listed]
         for row, item in zip(rows, listed):
             row[13] = self._found_counts.get(item.system.id64, row[13])
-        model = self._systems.set_spec(
-            SYSTEM_COLUMNS,
-            rows,
-            editable_columns={13},
-            accent_columns=accent,
-        )
-        model.dataChanged.connect(self._on_system_data_changed)
+        self._systems.set_rows(rows, accent_columns=accent)
 
     def _on_system_data_changed(
         self,
@@ -462,7 +458,7 @@ class ResultsCard(GlassCard):
         if self._snapshot is None:
             return
         rows, accent = planet_rows(self._snapshot)
-        self._planets.set_spec(PLANET_COLUMNS, rows, accent_columns=accent)
+        self._planets.set_rows(rows, accent_columns=accent)
 
     def _render_verification(self) -> None:
         stop = (
@@ -508,12 +504,7 @@ class ResultsCard(GlassCard):
                         " · ".join(item.reasons) or "нет отдельного сигнала",
                     ]
                 )
-        self._verification.set_spec(
-            VERIFICATION_COLUMNS,
-            rows,
-            warn_rows=warn,
-        )
-        self._verification.stretch_section(4)
+        self._verification.set_rows(rows, warn_rows=warn)
 
     def picks_count(self) -> int:
         return len(self._snapshot.picks) if self._snapshot else 0

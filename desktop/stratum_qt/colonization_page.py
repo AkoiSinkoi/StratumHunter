@@ -9,7 +9,7 @@ tab uses.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
@@ -35,10 +35,11 @@ from .forms import (
     note,
     primary_button,
 )
+from .job_page import JobPage
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import ColonizationOutcome, StratumRuntime
-from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile
 
 SYSTEM_COLUMNS: list[Column] = [
     Column("Система", 200),
@@ -117,18 +118,15 @@ def _logistics_text(
     return "\n".join(lines)
 
 
-class ColonizationPage(QWidget):
+class ColonizationPage(JobPage):
     """Claimable systems around one anchor on the live Spansh source."""
-
-    notified = Signal(str)
 
     def __init__(
         self,
         runtime: StratumRuntime,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
-        self._runtime = runtime
+        super().__init__(runtime, parent, initial_status="Поиск не выполнялся")
         self._branch = None
         self._anchor = None
         self._result = None
@@ -159,11 +157,13 @@ class ColonizationPage(QWidget):
         self.hide_check.setChecked(settings.colonization_hide_occupied)
         self._sync_continue()
 
-        runtime.colonization_ready.connect(self._on_ready)
-        runtime.colonization_failed.connect(self._on_failed)
-        runtime.colonization_cancelled.connect(self._on_cancelled)
-        runtime.colonization_progress.connect(self._on_progress)
-        runtime.busy_changed.connect(self._set_busy)
+        self._bind_job(
+            ready=runtime.colonization_ready,
+            failed=runtime.colonization_failed,
+            cancelled=runtime.colonization_cancelled,
+            progress=runtime.colonization_progress,
+            busy=runtime.busy_changed,
+        )
 
     # ----------------------------------------------------------------- build
 
@@ -191,24 +191,17 @@ class ColonizationPage(QWidget):
             )
         )
 
-        self.cancel_button = ghost_button("Отмена")
-        self.cancel_button.setEnabled(False)
         self.continue_button = ghost_button("Продолжить ветку")
         self.new_button = primary_button("Новая ветка", width=118)
         card.body.addWidget(
             action_row(self.new_button, self.cancel_button, self.continue_button)
         )
 
-        self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("Поиск не выполнялся")
-        self.status.setObjectName("Buffer")
-        self.status.setWordWrap(True)
         card.body.addWidget(self.status)
 
         self.new_button.clicked.connect(self._new_branch)
         self.continue_button.clicked.connect(self._continue_branch)
-        self.cancel_button.clicked.connect(self._cancel)
         self.start_edit.returnPressed.connect(self._new_branch)
         self.limit_edit.returnPressed.connect(self._new_branch)
         return card
@@ -282,6 +275,8 @@ class ColonizationPage(QWidget):
         self.table = DataTable()
         self.table.setMinimumHeight(320)
         self.table.set_spec(SYSTEM_COLUMNS, [])
+        self.table.stretch_section(0)
+        self.table.stretch_section(7)
         card.body.addWidget(self.table)
         self.empty = note("Кандидатов нет. Снимите скрытие портов или смените якорь.")
         card.body.addWidget(self.empty)
@@ -313,12 +308,11 @@ class ColonizationPage(QWidget):
         limit = self._read_limit()
         if limit is None:
             return
-        self.status.setText("Идёт поиск...")
-        self.progress.start("Соединение со Spansh…")
+        self._begin_job()
         if not self._runtime.start_colonization(
             name, limit, self.hide_check.isChecked()
         ):
-            self.progress.stop()
+            self._job_declined()
 
     def _continue_branch(self) -> None:
         if self._branch is None:
@@ -330,8 +324,7 @@ class ColonizationPage(QWidget):
         limit = self._read_limit()
         if limit is None:
             return
-        self.status.setText("Идёт поиск...")
-        self.progress.start("Соединение со Spansh…")
+        self._begin_job()
         if not self._runtime.start_colonization(
             self._branch.last.name,
             limit,
@@ -339,31 +332,24 @@ class ColonizationPage(QWidget):
             branch=self._branch,
             extend_to=self._selected.system,
         ):
-            self.progress.stop()
-
-    def _cancel(self) -> None:
-        self._runtime.cancel()
+            self._job_declined()
 
     def _sync_continue(self) -> None:
         self.continue_button.setEnabled(
             self._branch is not None and self._selected is not None
         )
 
-    def _set_busy(self, busy: bool) -> None:
-        for widget in (
-            self.start_edit,
-            self.limit_edit,
-            self.hide_check,
-            self.new_button,
-        ):
-            widget.setEnabled(not busy)
-        self.cancel_button.setEnabled(busy)
-        if busy:
-            self.continue_button.setEnabled(False)
-        else:
-            self._sync_continue()
-        if not busy:
-            self.progress.stop()
+    def job_primary(self):
+        return self.new_button
+
+    def job_controls(self) -> tuple[QWidget, ...]:
+        return (self.start_edit, self.limit_edit, self.hide_check)
+
+    def job_running(self) -> None:
+        self.continue_button.setEnabled(False)
+
+    def job_idle(self) -> None:
+        self._sync_continue()
 
     # ------------------------------------------------------------------ state
 
@@ -407,12 +393,6 @@ class ColonizationPage(QWidget):
         self.status.setText(str(state["status"]))
         self.detail.setText(str(state["detail"]))
 
-    def _on_progress(self, fraction, text: str) -> None:
-        self.progress.start(text)
-        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
-        self.progress.set_progress(percent, text)
-        self.status.setText(text)
-
     def _on_ready(self, outcome: ColonizationOutcome) -> None:
         self._apply(
             outcome.result,
@@ -428,16 +408,6 @@ class ColonizationPage(QWidget):
                 f"Ветка: {outcome.branch.label()} · "
                 f"найдено {len(outcome.result.hits)}"
             )
-
-    def _on_failed(self, message: str) -> None:
-        self.status.setText(f"Ошибка: {message}")
-        self.progress.stop()
-        self.notified.emit(message)
-
-    def _on_cancelled(self) -> None:
-        self.status.setText("Поиск отменён")
-        self.progress.stop()
-        self.notified.emit("Поиск отменён")
 
     def _apply(
         self,
@@ -475,9 +445,7 @@ class ColonizationPage(QWidget):
             ]
             for hit in self._hits
         ]
-        self.table.set_spec(SYSTEM_COLUMNS, rows, accent_columns={7})
-        self.table.stretch_section(0)
-        self.table.stretch_section(7)
+        self.table.set_rows(rows, accent_columns={7})
         self.count_label.setText(f"{len(rows)} систем")
         self.empty.setVisible(not rows)
         self.found_tile.set_value(str(len(rows)))

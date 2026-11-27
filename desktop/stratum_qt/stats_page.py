@@ -64,6 +64,9 @@ class StatsPage(QWidget):
         super().__init__(parent)
         self._runtime = runtime
         self._snapshot: StatsSnapshot = stats_snapshot()
+        #: What the store last told us the price is; a focused edit is compared
+        #: against this so a finished edit is committed, not silently reverted.
+        self._shown_credits: int | None = None
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -163,7 +166,7 @@ class StatsPage(QWidget):
         )
 
         self.save_button.clicked.connect(self._save_credits)
-        self.credits_edit.returnPressed.connect(self._save_credits)
+        self.credits_edit.editingFinished.connect(self._commit_credits)
         return card
 
     def _build_days(self) -> GlassCard:
@@ -174,6 +177,9 @@ class StatsPage(QWidget):
         self.table = DataTable()
         self.table.setMinimumHeight(300)
         self.table.set_spec(DAY_COLUMNS, [])
+        self.table.stretch_section(1)
+        self.table.stretch_section(2)
+        self.table.stretch_section(3)
         card.body.addWidget(self.table)
         return card
 
@@ -221,6 +227,7 @@ class StatsPage(QWidget):
                 f"{MAX_CREDITS_PER_STRATUM:,}".replace(",", " ")
             )
             return
+        self._shown_credits = value
         if self._runtime is not None:
             self._runtime.stats_store.set_credits_per_stratum(value)
             self._runtime.save_stats()
@@ -228,6 +235,13 @@ class StatsPage(QWidget):
             self._snapshot = replace(self._snapshot, credits_per_stratum=value)
             self._apply(self._snapshot)
         self.notified.emit(f"Цена стратума: {format_credits(value)}")
+
+    def _commit_credits(self) -> None:
+        """A finished edit is saved; a live refresh never overwrites a focused field."""
+        raw = self.credits_edit.text().strip()
+        if raw == str(self._shown_credits):
+            return
+        self._save_credits()
 
     # ------------------------------------------------------------------ state
 
@@ -269,7 +283,9 @@ class StatsPage(QWidget):
                 "Журнал: подтверждённых находок пока нет"
             )
 
-        self.credits_edit.setText(str(snapshot.credits_per_stratum))
+        self._shown_credits = snapshot.credits_per_stratum
+        if not self.credits_edit.hasFocus():
+            self.credits_edit.setText(str(snapshot.credits_per_stratum))
         self.session_credits.set_value(format_credits(snapshot.session_credits))
         self.first_credits.set_value(
             format_credits(snapshot.session_credits_first)
@@ -289,10 +305,7 @@ class StatsPage(QWidget):
             ]
             for day in reversed(snapshot.days)
         ]
-        self.table.set_spec(DAY_COLUMNS, rows, accent_columns={1})
-        self.table.stretch_section(1)
-        self.table.stretch_section(2)
-        self.table.stretch_section(3)
+        self.table.set_rows(rows, accent_columns={1})
         self.count_label.setText(
             f"{len(rows)} дней · {snapshot.total_finds} находок"
         )

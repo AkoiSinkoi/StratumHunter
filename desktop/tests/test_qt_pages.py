@@ -38,8 +38,16 @@ from stratum_qt.colonization_page import (
 )
 from stratum_qt.data import DEFAULT_SHIP, build_snapshot
 from stratum_qt.demo import neutron_route
-from stratum_qt.models import CSV_COLUMNS, PLANET_COLUMNS, SYSTEM_COLUMNS
+from stratum_qt.job_page import JobPage, progress_percent
+from stratum_qt.models import (
+    CSV_COLUMNS,
+    PLANET_COLUMNS,
+    SYSTEM_COLUMNS,
+    Column,
+    DataTable,
+)
 from stratum_qt.neutron_page import JUMP_COLUMNS, NeutronPage
+from stratum_qt.page_shell import PageScroll
 from stratum_qt.route_page import ArrivalCard, RoutePage
 from stratum_qt.runtime import RouteOutcome, ShipChoice, StratumRuntime
 from stratum_qt.services_dialog import ServicesDialog
@@ -232,10 +240,19 @@ def test_the_shell_switches_to_one_column_below_the_breakpoint(
         window._show_page("neutron")
         qt_app.processEvents()
         assert window.neutron_page.shell._stacked is False
+        assert window.route_page.shell._stacked is False
 
         window.resize(980, 900)
         qt_app.processEvents()
-        for key in ("neutron", "terraform", "colonization", "stats", "training", "settings"):
+        for key in (
+            "route",
+            "neutron",
+            "terraform",
+            "colonization",
+            "stats",
+            "training",
+            "settings",
+        ):
             window._show_page(key)
             qt_app.processEvents()
             page = window._stack.currentWidget()
@@ -1216,3 +1233,141 @@ def test_training_mode_and_ips_are_saved_without_a_network_check(
     _rows, dataset, _labels = runtime.learning_dataset()
     assert dataset.row_weights == ()
     assert "IPS не включён" in dataset.weighting_note
+
+
+# ------------------------------------------------------- shared page pieces
+
+
+def test_the_job_pages_share_one_scaffolding(qt_app) -> None:
+    """The live job pages inherit the slots instead of copying them."""
+    runtime = _StubRuntime()
+    pages = (
+        (NeutronPage, "calculate_button", "neutron"),
+        (TerraformPage, "search_button", "terraform"),
+        (ColonizationPage, "new_button", "colonization"),
+    )
+    for page_class, primary_name, group in pages:
+        page = page_class(runtime=runtime)
+        try:
+            assert isinstance(page, JobPage)
+            for slot in (
+                "_cancel",
+                "_set_busy",
+                "_on_progress",
+                "_on_failed",
+                "_on_cancelled",
+            ):
+                assert getattr(page_class, slot) is getattr(JobPage, slot), (
+                    page_class.__name__,
+                    slot,
+                )
+
+            primary = getattr(page, primary_name)
+            runtime.cancelled = False
+            runtime.busy_changed.emit(True)
+            assert primary.isEnabled() is False
+            assert page.cancel_button.isEnabled() is True
+            runtime.busy_changed.emit(False)
+            assert primary.isEnabled() is True
+            assert page.cancel_button.isEnabled() is False
+
+            getattr(runtime, f"{group}_progress").emit(0.42, "сорок два")
+            assert page.progress.bar.value() == 42
+            assert page.status.text() == "сорок два"
+            assert page.progress.isHidden() is False
+
+            getattr(runtime, f"{group}_failed").emit("нет сети")
+            assert "нет сети" in page.status.text()
+            assert page.progress.isHidden() is True
+
+            runtime.busy_changed.emit(True)
+            page.cancel_button.click()
+            assert runtime.cancelled is True
+            getattr(runtime, f"{group}_cancelled").emit()
+            assert page.status.text() == page.STATUS_CANCELLED
+        finally:
+            _close(page)
+
+    assert progress_percent(None) == 0
+    assert progress_percent(-1.0) == 0
+    assert progress_percent(0.425) == 42
+    assert progress_percent(2.0) == 100
+
+
+def test_the_route_page_uses_the_shared_page_shell(qt_app) -> None:
+    page = RoutePage(runtime=_RouteRuntime())
+    try:
+        assert isinstance(page.shell, PageScroll)
+        assert page.route_card.parent() is page.shell.left
+        assert page.ship_card.parent() is page.shell.right
+    finally:
+        _close(page)
+
+
+def test_refreshes_reuse_one_table_model(qt_app) -> None:
+    table = DataTable()
+    try:
+        model = table.set_spec(
+            [Column("A", 80), Column("B", 80)], [["1", "2"]]
+        )
+        assert table.set_rows([["3", "4"]]) is model
+        assert table.model() is model
+        assert model.rowCount() == 1
+        assert model.index(0, 0).data() == "3"
+    finally:
+        table.deleteLater()
+
+    stats = StatsPage()
+    try:
+        stats_model = stats.table.model()
+        stats._refresh()
+        assert stats.table.model() is stats_model
+        assert stats_model.rowCount() > 0
+    finally:
+        _close(stats)
+
+    training = TrainingPage()
+    try:
+        review_model = training.review_table.model()
+        training._refresh_reviews()
+        assert training.review_table.model() is review_model
+    finally:
+        _close(training)
+
+    card = ResultsCard()
+    try:
+        snapshot = build_snapshot()
+        card.set_snapshot(snapshot)
+        systems = card._systems.model()
+        planets = card._planets.model()
+        card.set_snapshot(snapshot)
+        assert card._systems.model() is systems
+        assert card._planets.model() is planets
+        assert systems.rowCount() > 0
+        assert planets.rowCount() > 0
+    finally:
+        card.close()
+        card.deleteLater()
+
+
+def test_stats_keeps_a_focused_credits_edit(qt_app) -> None:
+    page = StatsPage()
+    messages = _messages(page)
+    page.show()
+    try:
+        qt_app.processEvents()
+        page.credits_edit.setFocus()
+        qt_app.processEvents()
+        assert page.credits_edit.hasFocus()
+
+        page.credits_edit.setText("777")
+        page._new_session()
+        assert page.credits_edit.text() == "777"
+
+        page.credits_edit.clearFocus()
+        qt_app.processEvents()
+        assert page.snapshot.credits_per_stratum == 777
+        assert any("777" in message for message in messages)
+    finally:
+        page.hide()
+        _close(page)

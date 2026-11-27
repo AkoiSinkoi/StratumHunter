@@ -8,15 +8,12 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath
 from PySide6.QtWidgets import (
-    QBoxLayout,
     QCompleter,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -28,7 +25,10 @@ from stratum_desktop.planner import PlannerError, RouteProgress, route_progress
 from .body_card import BodyCardDialog
 from .cards import ResultsCard, SeedCard, ShipCard
 from .data import SHIP_OPTIONS, RouteSnapshot, ShipOption, build_snapshot
+from .forms import field
+from .job_page import progress_percent
 from .models import CSV_COLUMNS
+from .page_shell import PageScroll
 from .runtime import RouteOutcome, ShipChoice, StratumRuntime
 from .widgets import GlassCard, RingGauge, SelectField, ThinProgress
 
@@ -52,9 +52,9 @@ class RouteCard(GlassCard):
         self.jump_edit = QLineEdit("15.0")
         self.jump_edit.setFixedWidth(62)
         self.jump_edit.setAlignment(Qt.AlignRight)
-        form.addWidget(self._field("Начальная система", self.start_edit), stretch=1)
+        form.addWidget(field("Начальная система", self.start_edit), stretch=1)
         form.addWidget(
-            self._field("Дистанция прыжка", self.jump_edit, suffix="св. лет"),
+            field("Дистанция прыжка", self.jump_edit, suffix="св. лет"),
             stretch=0,
         )
         self.body.addLayout(form)
@@ -133,31 +133,6 @@ class RouteCard(GlassCard):
         self.start_edit.returnPressed.connect(self.calculate_clicked)
         self.jump_edit.returnPressed.connect(self.calculate_clicked)
         self.system_select.changed.connect(self._on_select)
-
-    @staticmethod
-    def _field(
-        caption: str,
-        widget: QWidget,
-        *,
-        suffix: str | None = None,
-    ) -> QWidget:
-        box = QWidget()
-        column = QVBoxLayout(box)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(3)
-        label = QLabel(caption.upper())
-        label.setObjectName("Caption")
-        column.addWidget(label)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-        row.addWidget(widget, stretch=1)
-        if suffix:
-            suffix_label = QLabel(suffix)
-            suffix_label.setObjectName("Muted")
-            row.addWidget(suffix_label)
-        column.addLayout(row)
-        return box
 
     def set_system_names(self, names: list[str]) -> None:
         self._completer.setModel(None)
@@ -365,7 +340,6 @@ class RoutePage(QWidget):
 
     notified = Signal(str)
     review_requested = Signal()
-    BREAKPOINT = 1100
 
     def __init__(
         self,
@@ -381,51 +355,29 @@ class RoutePage(QWidget):
         self._confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
         self._snapshot = build_snapshot() if runtime is None else None
         self._leg = 0
-        self._stacked = False
         self._calc_timer = QTimer(self)
         self._calc_timer.setInterval(26)
         self._calc_timer.timeout.connect(self._calc_tick)
         self._calc_value = 0
         self._pending: RouteSnapshot | None = None
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        content = QWidget()
-        outer = QVBoxLayout(content)
-        outer.setContentsMargins(16, 14, 16, 18)
-        outer.setSpacing(14)
-
-        self._columns = QBoxLayout(QBoxLayout.LeftToRight)
-        self._columns.setContentsMargins(0, 0, 0, 0)
-        self._columns.setSpacing(14)
-        self.route_card = RouteCard()
-        self._columns.addWidget(self.route_card, stretch=3)
-
-        right = QWidget()
-        right_column = QVBoxLayout(right)
-        right_column.setContentsMargins(0, 0, 0, 0)
-        right_column.setSpacing(14)
-        self.ship_card = ShipCard()
-        self.seed_card = SeedCard()
-        right_column.addWidget(self.ship_card)
-        right_column.addWidget(self.seed_card)
-        right_column.addStretch(1)
-        self._right = right
-        self._columns.addWidget(right, stretch=2)
-        outer.addLayout(self._columns)
-
-        self.arrival = ArrivalCard()
-        outer.addWidget(self.arrival)
-
-        self.results = ResultsCard()
-        outer.addWidget(self.results)
-        outer.addStretch(1)
-        scroll.setWidget(content)
+        shell = PageScroll(self)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(scroll)
+        root.addWidget(shell)
+        self.shell = shell
+
+        self.route_card = RouteCard()
+        self.ship_card = ShipCard()
+        self.seed_card = SeedCard()
+        self.arrival = ArrivalCard()
+        self.results = ResultsCard()
+        shell.add_left(self.route_card)
+        shell.add_right(self.ship_card)
+        shell.add_right(self.seed_card)
+        shell.add_full(self.arrival)
+        shell.add_full(self.results)
+        shell.seal()
 
         self.route_card.calculate_clicked.connect(self._calculate)
         self.route_card.cancel_clicked.connect(self._cancel)
@@ -663,8 +615,7 @@ class RoutePage(QWidget):
 
     def _on_route_progress(self, fraction, text: str) -> None:
         self.route_card.progress.start(text)
-        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
-        self.route_card.progress.set_progress(percent, text)
+        self.route_card.progress.set_progress(progress_percent(fraction), text)
 
     def _on_busy(self, busy: bool) -> None:
         self.route_card.set_calculating(busy)
@@ -936,25 +887,6 @@ class RoutePage(QWidget):
         picks = self._snapshot.picks if self._snapshot is not None else []
         if 0 <= index < len(picks):
             self.open_body_card(picks[index])
-
-    # ------------------------------------------------------------ responsive
-
-    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt override
-        super().resizeEvent(event)
-        host = self.window()
-        width = host.width() if host is not self else self.width()
-        stacked = width < self.BREAKPOINT
-        if stacked == self._stacked:
-            return
-        self._stacked = stacked
-        if stacked:
-            self._columns.setDirection(QBoxLayout.TopToBottom)
-            self._columns.setStretch(0, 0)
-            self._columns.setStretch(1, 0)
-        else:
-            self._columns.setDirection(QBoxLayout.LeftToRight)
-            self._columns.setStretch(0, 3)
-            self._columns.setStretch(1, 2)
 
 
 __all__ = ["RouteCard", "RoutePage"]

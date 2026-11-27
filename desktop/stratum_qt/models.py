@@ -83,7 +83,23 @@ class TableModel(QAbstractTableModel):
         self.dataChanged.emit(index, index, [Qt.DisplayRole, Qt.EditRole])
         return True
 
-    def set_rows(self, rows: list[list[str]]) -> None:
+    def set_rows(
+        self,
+        rows: list[list[str]],
+        *,
+        accent_columns: set[int] | None = None,
+        warn_rows: set[int] | None = None,
+    ) -> None:
+        """Replace the rows in place so a refresh keeps the same model.
+
+        Refresh paths call this instead of a second :meth:`DataTable.set_spec`:
+        the view keeps its model, column widths and delegates, and the
+        editable column is not torn down on every recalculation.
+        """
+        if accent_columns is not None:
+            self.accent_columns = set(accent_columns)
+        if warn_rows is not None:
+            self.warn_rows = set(warn_rows)
         self.beginResetModel()
         self.rows = rows
         self.endResetModel()
@@ -122,6 +138,7 @@ class DataTable(QTableView):
         )
 
     def set_spec(self, columns: list[Column], rows: list[list[str]], **kwargs) -> TableModel:
+        """Build the model once, at construction time."""
         old = self.model()
         model = TableModel(columns, rows, parent=self, **kwargs)
         self.setModel(model)
@@ -129,6 +146,22 @@ class DataTable(QTableView):
             self.setColumnWidth(index, column.width)
         if old is not None:
             old.deleteLater()
+        return model
+
+    def set_rows(
+        self,
+        rows: list[list[str]],
+        *,
+        accent_columns: set[int] | None = None,
+        warn_rows: set[int] | None = None,
+    ) -> TableModel:
+        """Refresh the rows of the model built by :meth:`set_spec`."""
+        model = self.model()
+        if not isinstance(model, TableModel):
+            raise RuntimeError(
+                "DataTable.set_rows() needs the model created by set_spec()"
+            )
+        model.set_rows(rows, accent_columns=accent_columns, warn_rows=warn_rows)
         return model
 
 

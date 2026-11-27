@@ -298,6 +298,9 @@ class MainWindow(QMainWindow):
         self.runtime.answer_question(answer == QMessageBox.Yes)
 
     def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt override
+        #: ``stop`` is bounded: it cancels the running job, answers a waiting
+        #: question and drains the pool for at most ``SHUTDOWN_WAIT_MS``, so a
+        #: stuck network call cannot freeze the close.
         self.runtime.stop()
         super().closeEvent(event)
 

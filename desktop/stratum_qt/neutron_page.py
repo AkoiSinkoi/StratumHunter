@@ -9,7 +9,7 @@ range is refused before a job is queued.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGridLayout,
     QLabel,
@@ -20,11 +20,12 @@ from PySide6.QtWidgets import (
 
 from stratum_desktop.neutron import profile_for_range
 
-from .forms import action_row, body_text, checkbox, field, ghost_button, note, pair, primary_button
+from .forms import action_row, body_text, checkbox, field, note, pair, primary_button
+from .job_page import JobPage
 from .models import Column, DataTable
 from .page_shell import PageScroll
 from .runtime import NeutronOutcome, StratumRuntime
-from .widgets import GlassCard, NO_DATA, StatTile, ThinProgress
+from .widgets import GlassCard, NO_DATA, StatTile
 
 JUMP_COLUMNS: list[Column] = [
     Column("№", 44, Qt.AlignCenter),
@@ -42,18 +43,18 @@ def _yes(value: bool) -> str:
     return "да" if value else "—"
 
 
-class NeutronPage(QWidget):
+class NeutronPage(JobPage):
     """Neutron route plotter on the live Spansh source."""
 
-    notified = Signal(str)
+    STATUS_RUNNING = "Идёт расчёт..."
+    STATUS_CANCELLED = "Расчёт отменён"
 
     def __init__(
         self,
         runtime: StratumRuntime,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
-        self._runtime = runtime
+        super().__init__(runtime, parent, initial_status="Маршрут не рассчитан")
         self._route = None
 
         shell = PageScroll(self)
@@ -73,11 +74,13 @@ class NeutronPage(QWidget):
         self.jump_edit.setText(f"{settings.neutron_jump_range:g}")
         self.neutron_check.setChecked(settings.neutron_use_neutron)
 
-        runtime.neutron_ready.connect(self._on_ready)
-        runtime.neutron_failed.connect(self._on_failed)
-        runtime.neutron_cancelled.connect(self._on_cancelled)
-        runtime.neutron_progress.connect(self._on_progress)
-        runtime.busy_changed.connect(self._set_busy)
+        self._bind_job(
+            ready=runtime.neutron_ready,
+            failed=runtime.neutron_failed,
+            cancelled=runtime.neutron_cancelled,
+            progress=runtime.neutron_progress,
+            busy=runtime.busy_changed,
+        )
 
     # ----------------------------------------------------------------- build
 
@@ -112,22 +115,15 @@ class NeutronPage(QWidget):
             )
         )
 
-        self.cancel_button = ghost_button("Отмена")
-        self.cancel_button.setEnabled(False)
         self.calculate_button = primary_button("Рассчитать")
         card.body.addWidget(
             action_row(self.calculate_button, self.cancel_button)
         )
 
-        self.progress = ThinProgress()
         card.body.addWidget(self.progress)
-        self.status = QLabel("Маршрут не рассчитан")
-        self.status.setObjectName("Buffer")
-        self.status.setWordWrap(True)
         card.body.addWidget(self.status)
 
         self.calculate_button.clicked.connect(self._calculate)
-        self.cancel_button.clicked.connect(self._cancel)
         self.start_edit.returnPressed.connect(self._calculate)
         self.end_edit.returnPressed.connect(self._calculate)
         self.jump_edit.returnPressed.connect(self._calculate)
@@ -174,6 +170,7 @@ class NeutronPage(QWidget):
         self.table = DataTable()
         self.table.setMinimumHeight(330)
         self.table.set_spec(JUMP_COLUMNS, [])
+        self.table.stretch_section(1)
         card.body.addWidget(self.table)
         self.empty = note("Маршрут не рассчитан. Нажмите «Рассчитать».")
         card.body.addWidget(self.empty)
@@ -204,31 +201,25 @@ class NeutronPage(QWidget):
             self.notified.emit(str(exc))
             return
 
-        self.status.setText("Идёт расчёт...")
-        self.progress.start("Соединение со Spansh…")
+        self._begin_job()
         if not self._runtime.start_neutron(
             start,
             end,
             jump_range,
             self.neutron_check.isChecked(),
         ):
-            self.progress.stop()
+            self._job_declined()
 
-    def _cancel(self) -> None:
-        self._runtime.cancel()
+    def job_primary(self):
+        return self.calculate_button
 
-    def _set_busy(self, busy: bool) -> None:
-        for widget in (
+    def job_controls(self) -> tuple[QWidget, ...]:
+        return (
             self.start_edit,
             self.end_edit,
             self.jump_edit,
             self.neutron_check,
-        ):
-            widget.setEnabled(not busy)
-        self.calculate_button.setEnabled(not busy)
-        self.cancel_button.setEnabled(busy)
-        if not busy:
-            self.progress.stop()
+        )
 
     # ------------------------------------------------------------------ state
 
@@ -256,28 +247,12 @@ class NeutronPage(QWidget):
             self._apply(route)
         self.status.setText(str(state["status"]))
 
-    def _on_progress(self, fraction, text: str) -> None:
-        self.progress.start(text)
-        percent = 0 if fraction is None else int(max(0.0, min(1.0, fraction)) * 100)
-        self.progress.set_progress(percent, text)
-        self.status.setText(text)
-
     def _on_ready(self, outcome: NeutronOutcome) -> None:
         self._apply(outcome.route)
         self.notified.emit(
             f"Маршрут: {outcome.route.total_jumps} прыжков, "
             f"{outcome.route.total_ly:.0f} св. лет"
         )
-
-    def _on_failed(self, message: str) -> None:
-        self.status.setText(f"Ошибка: {message}")
-        self.progress.stop()
-        self.notified.emit(message)
-
-    def _on_cancelled(self) -> None:
-        self.status.setText("Расчёт отменён")
-        self.progress.stop()
-        self.notified.emit("Расчёт отменён")
 
     def _apply(self, route) -> None:
         self._route = route
@@ -300,8 +275,7 @@ class NeutronPage(QWidget):
             ]
             for index, jump in enumerate(route.jumps)
         ]
-        self.table.set_spec(JUMP_COLUMNS, rows, accent_columns={5})
-        self.table.stretch_section(1)
+        self.table.set_rows(rows, accent_columns={5})
         self.count_label.setText(
             f"{len(route.jumps)} точек · {route.total_jumps} прыжков"
         )

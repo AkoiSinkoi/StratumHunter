@@ -5,19 +5,28 @@ used to live in :mod:`stratum_desktop.app`: profile paths, persisted settings,
 the journal poll, the stores and the background jobs.  It imports no Tk code,
 so the same domain objects drive both shells while the port is in progress.
 
-Everything that touches the window is a signal.  Worker threads only produce
-values; the slots run on the window thread, where the stores are mutated.
+Everything that touches the window is a signal.  The journal poll parses the
+journal, merges the statistics, replaces the observations and rebuilds the
+training report on its worker thread, then hands the window thread an immutable
+outcome.  The slots adopt that value and emit signals; they never read the
+journal themselves.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (
+    QObject,
+    QRunnable,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
 
 from stratum_desktop.active import labelled_system_ids
 from stratum_desktop.arrival import ArrivalSummary, build_arrival_summary
@@ -113,10 +122,15 @@ from stratum_desktop.publication import (
 from stratum_desktop.reviews import ReviewEntry, ReviewError, ReviewState, ReviewStore
 from stratum_desktop.rules import RulePack, RulePackError, load_rule_pack
 from stratum_desktop.settings import Settings, SettingsStore, default_data_directory
-from stratum_desktop.ships import SHIPS, ShipProfile, ShipStore, ship_profile
+from stratum_desktop.ships import ShipProfile, ShipStore
 from stratum_desktop.snapshots import snapshot_plans
 from stratum_desktop.state import AppPaths, ModelStore
-from stratum_desktop.stats import Confirmation, StatsStore, observation_key
+from stratum_desktop.stats import (
+    Confirmation,
+    StatsSnapshot,
+    StatsStore,
+    observation_key,
+)
 from stratum_desktop.terraform import (
     TerraformCancelled,
     TerraformQuery,
@@ -205,6 +219,43 @@ class TrainingState:
     resolutions: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class JournalOutcome:
+    """The immutable result of one journal poll, computed off the window thread.
+
+    The worker has already read the journal, merged the confirmations into the
+    statistics, replaced the observations and ingested the feedback by the time
+    this arrives.  The slot adopts these values and emits signals; it must not
+    read or write the journal stores itself.  ``None`` on a field means "the
+    worker did not touch that state, keep what the window already has".
+    """
+
+    result: JournalReadResult
+    snapshot: JournalSnapshot | None
+    status: str
+    confirmations: dict[int, tuple[int, tuple[str, ...]]] = field(
+        default_factory=dict
+    )
+    jump_range: float | None = None
+    arrival: ArrivalSummary | None = None
+    stats: StatsSnapshot | None = None
+    training: TrainingState | None = None
+    feedback_history: FeedbackHistory | None = None
+    label_report: LabelReport | None = None
+    feedback_error: str | None = None
+    error: str = ""
+    notifications: tuple[str, ...] = ()
+    status_messages: tuple[str, ...] = ()
+
+
+def _jump_range(snapshot: JournalSnapshot | None) -> float | None:
+    """The usable maximum jump range a journal snapshot carries."""
+    if snapshot is None or snapshot.max_jump_range is None:
+        return None
+    value = snapshot.max_jump_range
+    return value if value > 0 else None
+
+
 class _TaskSignals(QObject):
     finished = Signal(object)
     failed = Signal(str)
@@ -212,7 +263,15 @@ class _TaskSignals(QObject):
 
 
 class _Task(QRunnable):
-    """Run ``fn`` on the pool and deliver its value to the window thread."""
+    """Run ``fn`` on the pool and deliver its value to the window thread.
+
+    The runtime owns the runnable: ``autoDelete`` is off, so QThreadPool never
+    deletes the C++ object behind a Python wrapper the window still references.
+    :meth:`StratumRuntime._launch` keeps the wrapper in ``_tasks`` until one of
+    the three result signals has been delivered on the window thread, then
+    :meth:`StratumRuntime._release_task` drops it.  Without that hand-off a
+    queued value could be delivered after its signal object was gone.
+    """
 
     def __init__(
         self,
@@ -224,7 +283,7 @@ class _Task(QRunnable):
         self._fn = fn
         self._cancelled_types = cancelled_types
         self.signals = _TaskSignals()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
 
     def run(self) -> None:  # noqa: D401 - QRunnable override
         try:
@@ -239,6 +298,14 @@ class _Task(QRunnable):
 
 class StratumRuntime(QObject):
     """Live data and jobs shared by every Qt page."""
+
+    #: Upper bound on the pool drain in :meth:`stop`; a stuck network call must
+    #: not keep the window close waiting.
+    SHUTDOWN_WAIT_MS = 2000
+    #: How long a route worker waits for the "continue for another minute?"
+    #: answer before it keeps the systems it already found.  A closed window or
+    #: an absent user must not leave the worker spinning forever.
+    QUESTION_TIMEOUT_SECONDS = 120.0
 
     journal_ready = Signal(object)          # JournalUpdate
     journal_status = Signal(str)
@@ -355,11 +422,16 @@ class StratumRuntime(QObject):
         self._cancel = threading.Event()
         self._question_event: threading.Event | None = None
         self._question_answer = False
+        #: Name of the job that owns the busy flag, for additive per-job cancel.
+        self._active_job: str | None = None
+        #: Set by :meth:`stop`; workers check it before waiting on a new question.
+        self._shutting_down = False
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)
-        #: Keep the runnable alive until its queued result has been delivered;
-        #: QThreadPool deletes it on return and a deleted signal object would
-        #: drop the value silently.
+        #: Owned runnables awaiting delivery.  ``autoDelete`` is off, so this
+        #: set is what keeps a queued result's signal object alive; an entry is
+        #: dropped by ``_release_task`` once the window thread has consumed the
+        #: result, so the set only ever holds jobs in flight.
         self._tasks: set[_Task] = set()
 
         self.service_statuses: tuple[ServiceStatus, ...] = default_statuses(
@@ -378,39 +450,79 @@ class StratumRuntime(QObject):
     # ------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
+        self._shutting_down = False
         self.refresh_journal(force=True)
         self._timer.start()
 
     def stop(self) -> None:
+        """Stop the timers and drain the pool without blocking forever.
+
+        The window calls this from ``closeEvent``.  Workers get the cancel flag
+        and a waiting question is answered, then queued runnables are dropped
+        and the running ones get ``SHUTDOWN_WAIT_MS`` to return.  Whatever is
+        still stuck after the bound is left to the application exit instead of
+        freezing the window; it can no longer post a result into the UI.
+        """
+        self._shutting_down = True
         self._timer.stop()
         self._service_timer.stop()
         self.cancel()
+        #: ``cancel`` only flags a busy job, but the journal poll and any task
+        #: launched directly must also stop touching the profile.
+        self._cancel.set()
         self._answer_question(False)
+        #: The runnables are ours (``autoDelete`` is off), so ``clear`` only
+        #: removes the queued ones from the pool; their wrappers are dropped
+        #: here and the running ones get the bounded wait.
+        self._pool.clear()
+        self._pool.waitForDone(self.SHUTDOWN_WAIT_MS)
+        self._tasks.clear()
 
     @property
     def busy(self) -> bool:
         return self._busy
 
     def _launch(self, task: _Task) -> None:
+        if self._shutting_down:
+            #: The window is going away; a fresh result has nowhere to go.
+            return
         self._tasks.add(task)
+        #: Exactly one of these fires per task, and it fires on the window
+        #: thread from the pool's queued signal.  Keeping the wrapper in
+        #: ``_tasks`` until then is the whole ownership contract.
         task.signals.finished.connect(
-            lambda _value, item=task: self._tasks.discard(item)
+            lambda _value, item=task: self._release_task(item)
         )
         task.signals.failed.connect(
-            lambda _message, item=task: self._tasks.discard(item)
+            lambda _message, item=task: self._release_task(item)
         )
         task.signals.cancelled.connect(
-            lambda item=task: self._tasks.discard(item)
+            lambda item=task: self._release_task(item)
         )
         self._pool.start(task)
 
+    def _release_task(self, task: _Task) -> None:
+        """Give up the runtime's reference after the result was delivered."""
+        self._tasks.discard(task)
+
     def _set_busy(self, busy: bool) -> None:
+        if not busy:
+            self._active_job = None
         if self._busy == busy:
             return
         self._busy = busy
         self.busy_changed.emit(busy)
 
-    def cancel(self) -> None:
+    def cancel(self, job: str | None = None) -> None:
+        """Ask the running job to stop.
+
+        ``job`` is additive: the pages call ``cancel()`` with no argument and
+        stop whatever is running.  A named call (``cancel("route")``) is
+        ignored while another job owns the pool, so a late click on one page
+        cannot abort a search started from another one.
+        """
+        if job is not None and job != self._active_job:
+            return
         if self._busy:
             self._cancel.set()
             self.notified.emit("Останавливаюсь...")
@@ -593,20 +705,21 @@ class StratumRuntime(QObject):
         self._journal_reading = True
         self.stream_state.emit(self.journal_snapshot is not None, True)
         directory = self.journal_directory()
+        #: Capture the two pieces of window-thread state the parse needs; the
+        #: worker does the reading, merging and persistence off the GUI thread.
+        previous_snapshot = self.journal_snapshot
+        results = self.results
 
-        def read() -> JournalReadResult:
-            try:
-                return self.journal_reader.read(directory, force=force)
-            except Exception as exc:  # noqa: BLE001 - a poll must never crash
-                return JournalReadResult(
-                    snapshot=self.journal_reader.snapshot,
-                    error=f"Журнал не прочитан: {type(exc).__name__}: {exc}",
-                )
+        def work() -> JournalOutcome:
+            return self._poll_journal(
+                directory,
+                force=force,
+                previous_snapshot=previous_snapshot,
+                results=results,
+            )
 
-        task = _Task(read)
-        task.signals.finished.connect(
-            lambda result: self._apply_journal_result(result, force=force)
-        )
+        task = _Task(work)
+        task.signals.finished.connect(self._apply_journal_outcome)
         task.signals.failed.connect(self._journal_task_failed)
         self._launch(task)
 
@@ -615,54 +728,146 @@ class StratumRuntime(QObject):
         self.stream_state.emit(self.journal_snapshot is not None, False)
         self.journal_status.emit(f"Журнал не прочитан: {message}")
 
-    def _apply_journal_result(
-        self, result: JournalReadResult, *, force: bool
-    ) -> None:
-        self._journal_reading = False
+    def _poll_journal(
+        self,
+        directory: Path | None,
+        *,
+        force: bool,
+        previous_snapshot: JournalSnapshot | None,
+        results: list[SystemCandidates],
+    ) -> JournalOutcome:
+        """Read the journal and do every expensive step on the worker thread.
+
+        The result is immutable: by the time the window receives it the stats,
+        the observation file and the feedback file are already written and the
+        training snapshot is built.  Error texts match the old GUI-thread path
+        so the user sees the same messages.
+        """
+        notifications: list[str] = []
+        status_messages: list[str] = []
+        try:
+            result = self.journal_reader.read(directory, force=force)
+        except Exception as exc:  # noqa: BLE001 - a poll must never crash
+            result = JournalReadResult(
+                snapshot=self.journal_reader.snapshot,
+                error=f"Журнал не прочитан: {type(exc).__name__}: {exc}",
+            )
         snapshot = result.snapshot
-        previous_range = self.journal_jump_range()
-        changed = snapshot != self.journal_snapshot
-        self.journal_error = result.error
-        self.journal_snapshot = snapshot
-        update = JournalUpdate(
-            result=result,
-            confirmations={},
-            status="",
-            jump_range=None,
-        )
+        previous_range = _jump_range(previous_snapshot)
+        changed = snapshot != previous_snapshot
+        error = result.error
+        status = ""
+        confirmations: dict[int, tuple[int, tuple[str, ...]]] = {}
+        jump_range: float | None = None
+        stats_dirty = False
+        training: TrainingState | None = None
+        feedback_history: FeedbackHistory | None = None
+        label_report: LabelReport | None = None
+        feedback_error: str | None = None
 
         if snapshot is None:
-            update.status = (
+            status = (
                 result.error or "Журнал: не найден — отметки вводятся вручную"
             )
-            self.journal_error = update.status
+            error = status
         else:
-            jump_range = self.journal_jump_range()
-            if jump_range is not None and (
+            current_range = _jump_range(snapshot)
+            if current_range is not None and (
                 force
                 or previous_range is None
-                or abs(jump_range - previous_range) > 1e-9
+                or abs(current_range - previous_range) > 1e-9
             ):
-                update.jump_range = jump_range
+                jump_range = current_range
             if result.error:
-                update.status = result.error
-                self.journal_error = result.error
+                status = result.error
+                error = result.error
             else:
                 self._remember_journal_ship(snapshot.ship)
                 if changed or result.changed or result.reloaded or force:
-                    update.confirmations = self._apply_journal(snapshot)
-                    if update.confirmations:
-                        self.confirmations = dict(update.confirmations)
+                    confirmations, stats_dirty = self._persist_journal(
+                        snapshot, results, notifications, status_messages
+                    )
                 if result.changed or result.reloaded or force:
-                    self._ingest_feedback(snapshot)
-                update.status = self._journal_status(snapshot)
+                    ingested = self._ingest_feedback_persist(snapshot)
+                    if ingested is not None:
+                        feedback_history, label_report, dataset, feedback_error = (
+                            ingested
+                        )
+                        if dataset is not None:
+                            training = self._build_training_state(
+                                dataset, label_report, feedback_history
+                            )
+                status = self._journal_status(snapshot)
 
+        stats: StatsSnapshot | None = None
+        if stats_dirty:
+            try:
+                stats = self.stats_store.snapshot(self.observations.load())
+            except (OSError, ValueError) as exc:
+                notifications.append(f"Статистика не прочитана: {exc}")
+
+        return JournalOutcome(
+            result=result,
+            snapshot=snapshot,
+            status=status,
+            confirmations=confirmations,
+            jump_range=jump_range,
+            arrival=self._arrival_for(
+                snapshot, feedback_history, label_report
+            ),
+            stats=stats,
+            training=training,
+            feedback_history=feedback_history,
+            label_report=label_report,
+            feedback_error=feedback_error,
+            error=error,
+            notifications=tuple(notifications),
+            status_messages=tuple(status_messages),
+        )
+
+    def _apply_journal_outcome(self, outcome: JournalOutcome) -> None:
+        """Adopt one journal poll on the window thread.
+
+        The parse, the store writes and the training snapshot already happened
+        in :meth:`_poll_journal`; here the state is adopted and the signals go
+        out.  A cancelled poll still lands the snapshot it read, as before.
+        """
+        self._journal_reading = False
+        snapshot = outcome.snapshot
+        self.journal_error = outcome.error
+        self.journal_snapshot = snapshot
+        if outcome.feedback_history is not None:
+            self.feedback_history = outcome.feedback_history
+        if outcome.label_report is not None:
+            self.label_report = outcome.label_report
+        if outcome.feedback_error is not None:
+            self.feedback_error = outcome.feedback_error
+
+        update = JournalUpdate(
+            result=outcome.result,
+            confirmations=outcome.confirmations,
+            status=outcome.status,
+            jump_range=outcome.jump_range,
+        )
+        if outcome.confirmations:
+            self.confirmations = dict(outcome.confirmations)
+
+        for message in outcome.notifications:
+            self.notified.emit(message)
+        for message in outcome.status_messages:
+            self.journal_status.emit(message)
+        if outcome.stats is not None:
+            self.stats_ready.emit(outcome.stats)
+        if outcome.training is not None:
+            self.training_ready.emit(outcome.training)
+
+        self.arrival_summary = outcome.arrival
         update.ship = self.current_ship()
-        self.refresh_arrival()
+        self.arrival_ready.emit(outcome.arrival)
         self.journal_ready.emit(update)
         self.journal_status.emit(update.status)
         self.stream_state.emit(
-            snapshot is not None and not result.error, False
+            snapshot is not None and not outcome.result.error, False
         )
         self.ship_state.emit(update.ship)
         self.confirmations_ready.emit(update.confirmations)
@@ -685,10 +890,20 @@ class StratumRuntime(QObject):
         )
         return " · ".join(parts)
 
-    def _apply_journal(
-        self, snapshot: JournalSnapshot
-    ) -> dict[int, tuple[int, tuple[str, ...]]]:
-        """Count confirmations and turn them into training observations."""
+    def _persist_journal(
+        self,
+        snapshot: JournalSnapshot,
+        results: list[SystemCandidates],
+        notifications: list[str],
+        status_messages: list[str],
+    ) -> tuple[dict[int, tuple[int, tuple[str, ...]]], bool]:
+        """Merge one journal snapshot into statistics and observations.
+
+        Runs on the journal worker: the confirmation counter, ``stats.json``
+        and ``observations.jsonl`` are all written before the outcome reaches
+        the window.  The returned flag says whether a fresh statistics snapshot
+        should be published.
+        """
         bodies: dict[int, set[str]] = {}
         names: dict[int, dict[str, str]] = {}
         new_confirmations = 0
@@ -721,12 +936,19 @@ class StratumRuntime(QObject):
             try:
                 self.stats_store.save()
             except OSError as exc:
-                self.notified.emit(f"Статистика не сохранена: {exc}")
-            self.refresh_stats()
-        self._record_journal_observations(snapshot)
-        return route_confirmations
+                notifications.append(f"Статистика не сохранена: {exc}")
+        observations_dirty = self._record_journal_observations(
+            snapshot, results, status_messages
+        )
+        return route_confirmations, bool(new_confirmations) or observations_dirty
 
-    def _record_journal_observations(self, snapshot: JournalSnapshot) -> None:
+    def _record_journal_observations(
+        self,
+        snapshot: JournalSnapshot,
+        results: list[SystemCandidates],
+        status_messages: list[str],
+    ) -> bool:
+        """Merge confirmed finds into ``observations.jsonl``; ``True`` if changed."""
         groups: dict[str, dict[str, Any]] = {}
         for scan in snapshot.organic_targets:
             key = (
@@ -757,21 +979,21 @@ class StratumRuntime(QObject):
             if scan.timestamp > group["observed_at"]:
                 group["observed_at"] = scan.timestamp
         if not groups:
-            return
+            return False
         try:
             observations = self.observations.load()
         except OSError as exc:
-            self.journal_status.emit(
+            status_messages.append(
                 f"Журнал: находки не прочитаны из обучения ({exc})"
             )
-            return
+            return False
         from stratum_desktop.learning import SystemObservation
 
         existing = {observation_key(item): item for item in observations}
         added: list[SystemObservation] = []
         for group in groups.values():
             matched = self._matching_result(
-                group["system_id64"], group["system_name"]
+                group["system_id64"], group["system_name"], results
             )
             confirmed = tuple(group["names"].values())
             observation = SystemObservation(
@@ -811,20 +1033,24 @@ class StratumRuntime(QObject):
                     continue
             added.append(observation)
         if not added:
-            return
+            return False
         try:
             self.observations.replace(
                 merge_observations(observations, added)
             )
-            self.refresh_stats()
         except OSError as exc:
-            self.journal_status.emit(f"Наблюдения не сохранены: {exc}")
+            status_messages.append(f"Наблюдения не сохранены: {exc}")
+            return False
+        return True
 
     def _matching_result(
-        self, system_id64: int, system_name: str
+        self,
+        system_id64: int,
+        system_name: str,
+        results: list[SystemCandidates] | None = None,
     ) -> SystemCandidates | None:
         folded = system_name.strip().casefold()
-        for system in self.results:
+        for system in self.results if results is None else results:
             if system_id64 and system.system.id64 == system_id64:
                 return system
             if (
@@ -835,19 +1061,30 @@ class StratumRuntime(QObject):
                 return system
         return None
 
-    def _ingest_feedback(self, snapshot: JournalSnapshot) -> None:
+    def _ingest_feedback_persist(
+        self, snapshot: JournalSnapshot
+    ) -> tuple[
+        FeedbackHistory | None,
+        LabelReport | None,
+        DatasetReport | None,
+        str,
+    ] | None:
+        """Ingest the journal's visits into ``feedback.jsonl`` on the worker.
+
+        ``None`` means the ingest was not attempted.  A failed attempt returns
+        the error text, which the window shows exactly as before; a successful
+        one also reloads the training inputs so the caller can build the state.
+        """
         if self.feedback_store is None or not snapshot.journal_file:
-            return
+            return None
         try:
             history = self.feedback_store.ingest(snapshot.journal_file)
             labelled = apply_labels(history, label_history(history))
             self.feedback_store.save(labelled)
-            self.feedback_history = labelled
-            self.label_report = label_history(labelled)
-            self.feedback_error = ""
-            self.refresh_training()
         except (OSError, FeedbackError) as exc:
-            self.feedback_error = str(exc)
+            return None, None, None, str(exc)
+        _rows, dataset, labels, loaded, feedback_error = self._learning_inputs()
+        return loaded, labels, dataset, feedback_error
 
     # -------------------------------------------------------------- arrivals
 
@@ -866,21 +1103,35 @@ class StratumRuntime(QObject):
         """The visit identity the arrival dismissal is remembered under."""
         return f"{summary.system_id64}:{summary.visit_id or summary.system_name}"
 
-    def refresh_arrival(self) -> None:
-        """Rebuild the L-4 arrival card from the latest journal poll."""
-        snapshot = self.journal_snapshot
+    def _arrival_for(
+        self,
+        snapshot: JournalSnapshot | None,
+        history: FeedbackHistory | None,
+        labels: LabelReport | None,
+    ) -> ArrivalSummary | None:
+        """The L-4 card value, built where the journal data already lives.
+
+        The journal worker calls this with its freshly loaded feedback state;
+        :meth:`refresh_arrival` calls it for the window-thread path.
+        """
         if snapshot is None:
-            self._publish_arrival(None)
-            return
+            return None
         summary = build_arrival_summary(
             snapshot,
-            self.feedback_history,
-            self.label_report or LabelReport(),
+            history if history is not None else self.feedback_history,
+            labels if labels is not None else (self.label_report or LabelReport()),
         )
         if summary is None or self.arrival_key(summary) == self._arrival_dismissed:
-            self._publish_arrival(None)
-            return
-        self._publish_arrival(summary)
+            return None
+        return summary
+
+    def refresh_arrival(self) -> None:
+        """Rebuild the L-4 arrival card from the latest journal poll."""
+        self._publish_arrival(
+            self._arrival_for(
+                self.journal_snapshot, self.feedback_history, self.label_report
+            )
+        )
 
     def dismiss_arrival(self, summary: ArrivalSummary | None) -> None:
         """Hide the current arrival card until the next visit."""
@@ -896,11 +1147,7 @@ class StratumRuntime(QObject):
     # ----------------------------------------------------------------- ships
 
     def journal_jump_range(self) -> float | None:
-        snapshot = self.journal_snapshot
-        if snapshot is None or snapshot.max_jump_range is None:
-            return None
-        value = snapshot.max_jump_range
-        return value if value > 0 else None
+        return _jump_range(self.journal_snapshot)
 
     def _remember_journal_ship(self, identifier: str) -> None:
         if not identifier:
@@ -919,7 +1166,7 @@ class StratumRuntime(QObject):
         capacity = snapshot.fuel_capacity if snapshot is not None else None
         choices: list[ShipChoice] = []
         seen: set[str] = set()
-        for profile in SHIPS:
+        for profile in self.ship_store.registry.ships:
             if profile.key in seen:
                 continue
             seen.add(profile.key)
@@ -939,7 +1186,10 @@ class StratumRuntime(QObject):
         pieces = self.ship_choices()
         wanted = self.manual_ship
         if wanted is None and snapshot is not None and snapshot.ship:
-            wanted = ship_profile(snapshot.ship).key
+            # The store owns the roster: a hull discovered in the journal lives
+            # in its registry, not in module state, so the dropdown has to ask
+            # the store or the remembered ship would never appear again.
+            wanted = self.ship_store.registry.key_for(snapshot.ship)
         if wanted:
             for choice in pieces:
                 if choice.key == wanted:
@@ -951,7 +1201,7 @@ class StratumRuntime(QObject):
                     return choice
         default = pieces[0] if pieces else ShipChoice(
             key="default",
-            profile=ship_profile(None),
+            profile=self.ship_store.registry.profile_for(None),
             jump_range=self.settings.jump_range,
         )
         return default
@@ -994,6 +1244,43 @@ class StratumRuntime(QObject):
             self.feedback_error = "; ".join(history.warnings)
         self.label_report = label_history(history)
 
+    def _learning_inputs(
+        self,
+    ) -> tuple[
+        list[Any],
+        DatasetReport,
+        LabelReport,
+        FeedbackHistory,
+        str,
+    ]:
+        """Load the training rows and the feedback state they came from.
+
+        Pure with respect to the runtime fields, so the journal worker can call
+        it and hand the result back in :class:`JournalOutcome`; the window-thread
+        wrapper :meth:`learning_dataset` adopts the state.
+        """
+        seed_rows = seed_training_rows(self.seed)
+        history = FeedbackHistory()
+        feedback_error = ""
+        if self.feedback_store is not None:
+            try:
+                history = self.feedback_store.load()
+                if history.warnings:
+                    feedback_error = "; ".join(history.warnings)
+            except (OSError, FeedbackError, ValueError) as exc:
+                feedback_error = str(exc)
+        labels = label_history(history)
+        try:
+            dataset = build_feedback_dataset(
+                history,
+                reviews=self.reviews,
+                weighting=self.settings.ips_weighting,
+            ).with_seed(seed_rows)
+        except (OSError, FeedbackError, ValueError) as exc:
+            feedback_error = str(exc)
+            dataset = DatasetReport().with_seed(seed_rows)
+        return list(dataset.rows), dataset, labels, history, feedback_error
+
     def learning_dataset(
         self,
     ) -> tuple[list[Any], DatasetReport, LabelReport]:
@@ -1002,29 +1289,11 @@ class StratumRuntime(QObject):
         Reloads feedback.jsonl so a journal ingest or a prior report is visible
         immediately, and refreshes the label report the body card also uses.
         """
-        seed_rows = seed_training_rows(self.seed)
-        history = FeedbackHistory()
-        if self.feedback_store is not None:
-            try:
-                history = self.feedback_store.load()
-                self.feedback_error = (
-                    "; ".join(history.warnings) if history.warnings else ""
-                )
-            except (OSError, FeedbackError, ValueError) as exc:
-                self.feedback_error = str(exc)
+        rows, dataset, labels, history, feedback_error = self._learning_inputs()
         self.feedback_history = history
-        labels = label_history(history)
         self.label_report = labels
-        try:
-            dataset = build_feedback_dataset(
-                history,
-                reviews=self.reviews,
-                weighting=self.settings.ips_weighting,
-            ).with_seed(seed_rows)
-        except (OSError, FeedbackError, ValueError) as exc:
-            self.feedback_error = str(exc)
-            dataset = DatasetReport().with_seed(seed_rows)
-        return list(dataset.rows), dataset, labels
+        self.feedback_error = feedback_error
+        return rows, dataset, labels
 
     def _publication_lines(
         self, outcome: PublicationOutcome, dataset: DatasetReport
@@ -1066,7 +1335,28 @@ class StratumRuntime(QObject):
         return tuple(self._publication_lines(outcome, dataset))
 
     def refresh_training(self) -> None:
-        _rows, dataset, labels = self.learning_dataset()
+        """Reload the training inputs on the window thread and publish the state."""
+        self.training_ready.emit(self.training_state())
+
+    def training_state(self) -> TrainingState:
+        """Load the training inputs, adopt them and build the page snapshot."""
+        _rows, dataset, labels, history, feedback_error = self._learning_inputs()
+        self.feedback_history = history
+        self.label_report = labels
+        self.feedback_error = feedback_error
+        return self._build_training_state(dataset, labels, history)
+
+    def _build_training_state(
+        self,
+        dataset: DatasetReport,
+        labels: LabelReport,
+        feedback: FeedbackHistory,
+    ) -> TrainingState:
+        """Build the training/stats snapshot without touching runtime state.
+
+        The journal worker calls this after ingesting feedback, with the state
+        it just loaded; :meth:`training_state` calls it for the window path.
+        """
         extra = list(dataset.composition_lines())
         extra.extend(
             [
@@ -1125,7 +1415,7 @@ class StratumRuntime(QObject):
         )
 
         try:
-            bias = build_propensity_report(self.feedback_history)
+            bias = build_propensity_report(feedback)
         except (OSError, ValueError) as exc:
             bias_text = f"Отчёт о смещении не построен: {exc}"
             bias_summary = "Смещение выборки недоступно"
@@ -1200,7 +1490,7 @@ class StratumRuntime(QObject):
             surprises=labels.surprises,
             resolutions=resolutions,
         )
-        self.training_ready.emit(state)
+        return state
 
     def learn(self, entries: list[tuple[SystemCandidates, int]]) -> bool:
         """Record the manual/journal counts and build a publication candidate.
@@ -1534,6 +1824,7 @@ class StratumRuntime(QObject):
 
         self._cancel.clear()
         self._set_busy(True)
+        self._active_job = "neutron"
         self.neutron_route = None
         self.neutron_progress.emit(None, "Соединение со Spansh…")
 
@@ -1602,6 +1893,12 @@ class StratumRuntime(QObject):
 
     def _neutron_finished(self, outcome: NeutronOutcome) -> None:
         self._set_busy(False)
+        if self._cancel.is_set():
+            #: The user cancelled while the worker was already returning: the
+            #: page was told to stop, so a result that lands afterwards must not
+            #: repaint it as a success.
+            self.neutron_cancelled.emit()
+            return
         self.neutron_route = outcome.route
         self.neutron_ready.emit(outcome)
 
@@ -1652,6 +1949,7 @@ class StratumRuntime(QObject):
 
         self._cancel.clear()
         self._set_busy(True)
+        self._active_job = "terraform"
         self.terraform_result = None
         self.terraform_progress.emit(None, "Соединение со Spansh…")
 
@@ -1742,6 +2040,10 @@ class StratumRuntime(QObject):
 
     def _terraform_finished(self, outcome: TerraformOutcome) -> None:
         self._set_busy(False)
+        if self._cancel.is_set():
+            #: A cancelled search must not land its result after the toast.
+            self.terraform_cancelled.emit()
+            return
         self.terraform_result = outcome.result
         self.terraform_ready.emit(outcome)
 
@@ -1802,6 +2104,7 @@ class StratumRuntime(QObject):
 
         self._cancel.clear()
         self._set_busy(True)
+        self._active_job = "colonization"
         self.colonization_result = None
         self.colonization_stations = ()
         self.colonization_station_note = ""
@@ -1900,6 +2203,10 @@ class StratumRuntime(QObject):
 
     def _colonization_finished(self, outcome: ColonizationOutcome) -> None:
         self._set_busy(False)
+        if self._cancel.is_set():
+            #: A cancelled search must not land its result after the toast.
+            self.colonization_cancelled.emit()
+            return
         self.colonization_result = outcome.result
         self.colonization_branch = outcome.branch
         self.colonization_stations = outcome.stations
@@ -1942,6 +2249,7 @@ class StratumRuntime(QObject):
 
         self._cancel.clear()
         self._set_busy(True)
+        self._active_job = "route"
         self.route_progress.emit(None, "Соединение с источником данных…")
         snapshot = self.journal_snapshot
         scorer = self.scorer
@@ -2134,13 +2442,20 @@ class StratumRuntime(QObject):
 
     def _route_finished(self, outcome: RouteOutcome) -> None:
         self._set_busy(False)
+        if self._cancel.is_set():
+            #: Same race as the search pages: a cancelled plot must not land.
+            self.route_cancelled.emit()
+            return
         self.plan = outcome.plan
         self.picks = outcome.picks
         if outcome.results:
             self.results = outcome.results
             self._remember_plan_snapshots(outcome.plan, outcome.results)
             if self.journal_snapshot is not None:
-                self._apply_journal(self.journal_snapshot)
+                #: The confirmations now depend on the new result set.  A forced
+                #: poll merges them on the journal worker instead of parsing the
+                #: journal again on the window thread.
+                self.refresh_journal(force=True)
         self.route_ready.emit(outcome)
 
     def _route_failed(self, message: str) -> None:
@@ -2161,10 +2476,20 @@ class StratumRuntime(QObject):
             "Продолжить поиск ещё на минуту, чтобы собрать самый прибыльный "
             "маршрут?  Отказ оставит найденные системы."
         )
-        while not event.wait(0.1):
-            if self._cancel.is_set():
+        deadline = time.monotonic() + self.QUESTION_TIMEOUT_SECONDS
+        try:
+            while not event.wait(0.1):
+                if self._cancel.is_set() or self._shutting_down:
+                    raise PlanCancelled("Расчёт отменён")
+                if time.monotonic() >= deadline:
+                    #: No window left to answer, or the user walked away: keep
+                    #: the systems already found instead of spinning forever.
+                    return False
+            if self._cancel.is_set() or self._shutting_down:
                 raise PlanCancelled("Расчёт отменён")
-        return self._question_answer
+            return self._question_answer
+        finally:
+            self._question_event = None
 
     def _answer_question(self, answer: bool) -> None:
         self._question_answer = answer

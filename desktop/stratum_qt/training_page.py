@@ -397,11 +397,7 @@ class TrainingPage(QWidget):
 
     def _refresh_reviews(self, select: int | None = None) -> None:
         rows = self._review_rows()
-        self.review_table.set_spec(
-            REVIEW_COLUMNS,
-            rows,
-            accent_columns={3, 6},
-        )
+        self.review_table.set_rows(rows, accent_columns={3, 6})
         if not rows:
             self.review_hint.setText("Противоречий нет.")
             return
