@@ -30,6 +30,14 @@ from .theme import THEMES, get_theme
 
 APP_DIR_NAME = "StratumHunter"
 
+#: Narration voices the bundled bank is generated for (ADR-0004).  Kept here so
+#: settings validation does not import the audio module.
+NARRATION_VOICES: dict[str, str] = {
+    "dmitry": "Дмитрий (мужской)",
+    "svetlana": "Светлана (женский)",
+}
+DEFAULT_NARRATION_VOICE = "dmitry"
+
 
 def default_data_directory() -> Path:
     override = os.environ.get("STRATUM_DATA_DIR")
@@ -100,6 +108,16 @@ class Settings:
     colonization_start_system: str = ""
     colonization_limit: int = 50
     colonization_hide_occupied: bool = True
+    # Narration (ADR-0004): the spoken bank is generated at build time, so the
+    # only settings are which voice, whether it speaks, and how rarely.  Off by
+    # default: a narrator that talks over the game uninvited is worse than none.
+    narration_enabled: bool = False
+    narration_voice: str = "dmitry"
+    #: Minimum seconds between two spoken lines, so a batch of FSS results does
+    #: not turn into a queue of overlapping phrases.
+    narration_min_interval: float = 3.0
+    #: Speak the signal count before the verdict ("два сигнала…").
+    narration_signal_count: bool = True
 
     @property
     def corridor(self) -> float:
@@ -152,6 +170,18 @@ class Settings:
                 problems.append(f"«{key}»: ожидался текст, взято {raw!r}")
                 return str(getattr(defaults, key))
             return raw
+
+        def voice_name(raw: object) -> str:
+            """A known narration voice, or the default with a named warning."""
+            name = str(raw or "").strip().casefold()
+            if name in NARRATION_VOICES:
+                return name
+            if name:
+                problems.append(
+                    f"«narration_voice»: неизвестный голос {raw!r}, "
+                    f"взят {DEFAULT_NARRATION_VOICE}"
+                )
+            return DEFAULT_NARRATION_VOICE
 
         def boolean(key: str) -> bool:
             raw = payload.get(key, getattr(defaults, key))
@@ -272,6 +302,12 @@ class Settings:
             colonization_start_system=text("colonization_start_system"),
             colonization_limit=colonization_limit_value,
             colonization_hide_occupied=boolean("colonization_hide_occupied"),
+            narration_enabled=boolean("narration_enabled"),
+            narration_voice=voice_name(payload.get("narration_voice", defaults.narration_voice)),
+            narration_min_interval=number(
+                "narration_min_interval", minimum=0.5, maximum=30.0
+            ),
+            narration_signal_count=boolean("narration_signal_count"),
         )
         return settings, problems
 

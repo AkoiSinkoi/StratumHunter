@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "generated_at": "2026-11-27T16:38:53+00:00",
+  "engine": "edge-tts",
+  "rate": "",
+  "pitch": "+0Hz",
+  "voices": {
+    "svetlana": {
+      "voice": "ru-RU-SvetlanaNeural",
+      "phrases": {
+        "batch_many": {
+          "file": "batch_many.mp3",
+          "text": "Несколько тел с биологией.",
+          "bytes": 18288,
+          "sha256": "e72a5bf57d7053274d203206255dc1eb6b447728ece2366f0206c2a2de65f4c8"
+        },
+        "confirm_other": {
+          "file": "confirm_other.mp3",
+          "text": "Проанализирован другой вид.",
+          "bytes": 16272,
+          "sha256": "f61dc6bf229bccb5817dba525369721ddea388dffcac3591b3f2347e1be90143"
+        },
+        "confirm_target": {
+          "file": "confirm_target.mp3",
+          "text": "Подтверждён Стратум Тектоникас.",
+          "bytes": 18720,
+          "sha256": "d932803c4cdd2f9b0410285c23114bdf82336a106406d666f3c2979440143a20"
+        },
+        "dss_no_stratum": {
+          "file": "dss_no_stratum.mp3",
+          "text": "Стратума в списке нет.",
+          "bytes": 15408,
+          "sha256": "aaebb137df31579cb04e892a5e492f43b3bf053f53c05f5520f7abe42990de97"
+        },
+        "dss_stratum": {
+          "file": "dss_stratum.mp3",
+          "text": "В списке родов есть Стратум.",
+          "bytes": 19008,
+          "sha256": "34165e870954e8a771356bc0db74547aa1dfefd1176e83dee2a44e9bba8af905"
+        },
+        "signals_1": {
+          "file": "signals_1.mp3",
+          "text": "Один биологический сигнал.",
+          "bytes": 17136,
+          "sha256": "285252cece29011d5c4fdc75265c3cd826af2503bf691eae43e9a91a4b13ada8"
+        },
+        "signals_2": {
+          "file": "signals_2.mp3",
+          "text": "Два биологических сигнала.",
+          "bytes": 17856,
+          "sha256": "2b94b5ea32327e9fdc1aa34a0be0f1fb5be217ac7cad43a95a0738a99dbad532"
+        },
+        "signals_3": {
+          "file": "signals_3.mp3",
+          "text": "Три биологических сигнала.",
+          "bytes": 16992,
+          "sha256": "5589a5205e0c8c437fae650c490d23b8be4ce953f2dbc96b5658ef673063d8b3"
+        },
+        "signals_4": {
+          "file": "signals_4.mp3",
+          "text": "Четыре биологических сигнала.",
+          "bytes": 18144,
+          "sha256": "03d330043d21bb51f2ec56e954072f7c6410b1ae871116a10590ef250e1926fd"
+        },
+        "signals_5": {
+          "file": "signals_5.mp3",
+          "text": "Пять биологических сигналов.",
+          "bytes": 18000,
+          "sha256": "d1137e791c6324ee43bfba46140e64d26c5eb9a48df317f09403dd829b9103b2"
+        },
+        "signals_6": {
+          "file": "signals_6.mp3",
+          "text": "Шесть биологических сигналов.",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "signals_7": {
+          "file": "signals_7.mp3",
+          "text": "Семь биологических сигналов.",
+          "bytes": 18432,
+          "sha256": "0185ff3168e14b46516c8b2432c8e08ab6af3bae20766a398552139db5399a7c"
+        },
+        "signals_8": {
+          "file": "signals_8.mp3",
+          "text": "Восемь биологических сигналов.",
+          "bytes": 19008,
+          "sha256": "f361ebe4f541d44d604850d82f3eac664fa72d45be30b5c30be82502a703a89f"
+        },
+        "verdict_bacteria": {
+          "file": "verdict_bacteria.mp3",
+          "text": "Вероятно, только Бактерия.",
+          "bytes": 18864,
+          "sha256": "f5b16f50f7068a7d43bb6a78646b3bd62662c3698ed9e6c053449cfbd5c1e92b"
+        },
+        "verdict_contradiction": {
+          "file": "verdict_contradiction.mp3",
+          "text": "Сигналы есть, но атмосферы нет. Проверьте.",
+          "bytes": 31248,
+          "sha256": "2d4cb84624de2de4944329f018047401ecb04e0706cb4dd504bc3dfeddc43c7d"
+        },
+        "verdict_mixed": {
+          "file": "verdict_mixed.mp3",
+          "text": "Четыре сигнала. Смешанный набор, Стратума нет.",
+          "bytes": 32112,
+          "sha256": "c2cdb0598dd43cb7bab868ed6aa02c97499c45734ead2e11595fc0e8e22391ca"
+        },
+        "verdict_no_biology": {
+          "file": "verdict_no_biology.mp3",
+          "text": "Биологических сигналов нет.",
+          "bytes": 17856,
+          "sha256": "5812eab297c7c66ea445269eb3316679413e6c86e1b880ad092516bd3db1d5f2"
+        },
+        "verdict_non_candidate": {
+          "file": "verdict_non_candidate.mp3",
+          "text": "Атмосфера не подходит для Стратума.",
+          "bytes": 19152,
+          "sha256": "2fdccb3339d148b70e627ffdc441827ce49ee2cdaac6fd8f378b6213f3bd5390"
+        },
+        "verdict_stratum_bacteria": {
+          "file": "verdict_stratum_bacteria.mp3",
+          "text": "Два сигнала. Вероятно, Стратум и Бактерия.",
+          "bytes": 32976,
+          "sha256": "732096e8cc91639ee23f1e21acaa1c07aad5eb3ab5972bbbce4241f56d042548"
+        },
+        "verdict_stratum_likely": {
+          "file": "verdict_stratum_likely.mp3",
+          "text": "Богатый набор. Стратум вероятен.",
+          "bytes": 27072,
+          "sha256": "8eb4a6b052eaf0e8b89332b774d67273529e93095ead112b301c18f9ddcc549a"
+        },
+        "verdict_uncertain": {
+          "file": "verdict_uncertain.mp3",
+          "text": "Неопределённо — нужен анализ.",
+          "bytes": 19584,
+          "sha256": "ba61ba05238aec4920eace65f285424d6fdabd8eb3259c3f7ea94c58ef6e07b6"
+        },
+        "verdict_unknown": {
+          "file": "verdict_unknown.mp3",
+          "text": "Сигналы не прочитаны.",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  }
+}

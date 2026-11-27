@@ -1,7 +1,7 @@
 # Stratum Hunter — архитектура, алгоритмы и карта проверки
 
 **Версия:** desktop 0.1.0, server 0.2.0
-**Состояние:** срез кода после этапа 7 (ветка `TheFirstProjED_NC`), Qt — единственная оболочка, Tk удалён. `pytest` — 890 тестов, Qt self-test — 21/21. `mypy` в текущем окружении не установлен; счётчик файлов под mypy здесь не приводится.
+**Состояние:** срез кода после этапа 7 (ветка `TheFirstProjED_NC`), Qt — единственная оболочка, Tk удалён. `pytest` — 919 тестов, Qt self-test — 21/21. `mypy` в текущем окружении не установлен; счётчик файлов под mypy здесь не приводится.
 **Назначение документа:** дать внешней модели (или человеку) достаточно точное описание системы, чтобы найти логические разрывы, проверить математику и предложить другие алгоритмы. Это не пользовательская инструкция; она лежит рядом с `desktop/README.md` и `README.md`.
 
 > Все числа в приложении — гипотезы с вероятностной шкалой, а не гарантия находки. Ни один модуль не читает память игры, не внедряется в процесс и не изменяет клиент: только журналы, публичные API и наложение поверх окна.
@@ -72,7 +72,7 @@ StratumHunter/                  корень репозитория
 │   │   ├── services_dialog.py  немодальное окно доступности сервисов
 │   │   ├── selftest.py         21 проверка, встроенная в EXE
 │   │   └── theme.py            QSS и палитра
-│   ├── tests/                  890 pytest
+│   ├── tests/                  919 pytest
 │   ├── tools/make_seed.py      сборка seed из датасета находок
 │   ├── build_exe.ps1           pytest + PyInstaller + self-test EXE
 │   └── README.md
@@ -779,7 +779,7 @@ Severity: **H** — влияет на выводы или решения; **M** 
 
 ```powershell
 cd desktop
-.\.venv\Scripts\python.exe -m pytest                 # 890 passed
+.\.venv\Scripts\python.exe -m pytest                 # 919 passed
 .\.venv\Scripts\python.exe -m stratum_qt --selftest  # PASS (21/21)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 `
     -Python .\.venv\Scripts\python.exe
@@ -797,7 +797,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 `
 * seed: 204 строки (`seed_positives.jsonl`); исходный датасет проекта — 208 подтверждённых находок, четыре записи отсеяны фильтрами `make_seed.py` (подробно: `docs/seed-provenance.md`, машинный паспорт — `desktop/stratum_desktop/data/seed_provenance.json`);
 * `MIN_POSITIVES=30`, `MIN_NEGATIVES=12`, `DEFAULT_L2=2.0`;
 * self-test: 21 пункт, включая отказ старта в пузыре, отказ отрицательного числа, CSV, переключение темы и сохранение чисел;
-* тесты: 890;
+* тесты: 919;
 * UI-1: тёмная тема повторяет live-дашборд (тёплый уголь, кремовый текст, оранжевые акценты), карточки разделов, зебра таблиц; переключение темы перерисовывает окно целиком.
 
 ---

@@ -1,7 +1,7 @@
 # ADR-0004: Голосовой ассистент-нарратор
 
 **Дата**: 2026-11-27
-**Статус**: proposed, реализуется после вечернего тура
+**Статус**: **принято, набор аудио собран**; воспроизведение ещё не реализовано
 **Участники**: владелец проекта, coding agent
 **Связанные документы**: `docs/live-analysis.md` §5, `docs/learning-loop.md`,
 `desktop/stratum_desktop/arrival_advice.py`, `docs/adr/0002-multi-mode-workspaces.md`

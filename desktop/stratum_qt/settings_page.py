@@ -37,7 +37,12 @@ from stratum_desktop.journal import (
     probe_directory,
 )
 from stratum_desktop.modes import MODE_SPECS
-from stratum_desktop.settings import Settings, SettingsStore
+from stratum_desktop.settings import (
+    DEFAULT_NARRATION_VOICE,
+    Settings,
+    SettingsStore,
+)
+from stratum_desktop.voice_bank import VOICES, available_voices
 from stratum_desktop.terraform import (
     LANDABLE_CHOICES,
     MAX_LIMIT as TERRAFORM_MAX_LIMIT,
@@ -68,6 +73,22 @@ _LANDABLE_BY_LABEL = {label: value for label, value in LANDABLE_CHOICES}
 
 class _Invalid(ValueError):
     """A field the page refuses to save."""
+
+
+def _selected_voice(buttons: dict[str, QRadioButton]) -> str:
+    """The checked voice key, or the first enabled one.
+
+    A build without the configured voice leaves every radio unchecked; picking
+    the first available keeps the saved value a real voice instead of a name
+    that points at nothing.
+    """
+    for key, button in buttons.items():
+        if button.isChecked():
+            return key
+    for key, button in buttons.items():
+        if button.isEnabled():
+            return key
+    return DEFAULT_NARRATION_VOICE
 
 
 def _radio(text: str, checked: bool = False) -> QRadioButton:
@@ -113,6 +134,7 @@ class SettingsPage(QWidget):
         shell.add_left(self._build_colonization())
         shell.add_right(self._build_data())
         shell.add_right(self._build_interface())
+        shell.add_right(self._build_narration())
         shell.add_right(self._build_journal())
         shell.add_right(self._build_terraform())
         shell.seal()
@@ -315,6 +337,50 @@ class SettingsPage(QWidget):
         )
         return card
 
+    def _build_narration(self) -> GlassCard:
+        """Narration controls: off by default, voice choice, and pacing.
+
+        The audio itself is pre-generated (ADR-0004), so these settings only
+        choose what already exists on disk.  ``available_voices`` is consulted
+        so a build without a voice folder does not offer a dead option.
+        """
+        card = GlassCard()
+        card.add_header("Озвучка")
+        self.narration_enabled = checkbox(
+            "Озвучивать находки голосом", checked=False
+        )
+        card.body.addWidget(self.narration_enabled)
+
+        self._voice_group = QButtonGroup(self)
+        self.narration_voice: dict[str, QRadioButton] = {}
+        present = available_voices()
+        for key, title in VOICES.items():
+            enabled = key in present
+            button = _radio(title if enabled else f"{title} — нет в сборке", False)
+            button.setEnabled(enabled)
+            self._voice_group.addButton(button)
+            self.narration_voice[key] = button
+            card.body.addWidget(button)
+
+        self.narration_signal_count = checkbox(
+            "Сначала называть число сигналов", checked=True
+        )
+        card.body.addWidget(self.narration_signal_count)
+
+        self.narration_interval = QLineEdit("3.0")
+        self.narration_interval.setMaximumWidth(90)
+        card.body.addWidget(
+            field("Пауза между фразами, с", self.narration_interval)
+        )
+        card.body.addWidget(
+            note(
+                "Фразы записаны заранее: в игре ничего не синтезируется, "
+                "сеть не нужна. Одно тело — одна фраза; сигналов без "
+                "биологии не озвучиваются."
+            )
+        )
+        return card
+
     def _build_journal(self) -> GlassCard:
         card = GlassCard()
         card.add_header("Журнал игры")
@@ -411,6 +477,19 @@ class SettingsPage(QWidget):
         self.neutron_end_edit.setText(settings.neutron_end_system)
         self.neutron_jump_edit.setText(f"{settings.neutron_jump_range:g}")
         self.neutron_check.setChecked(settings.neutron_use_neutron)
+        self.narration_enabled.setChecked(settings.narration_enabled)
+        chosen = self.narration_voice.get(settings.narration_voice)
+        if chosen is not None and chosen.isEnabled():
+            chosen.setChecked(True)
+        else:
+            # The configured voice is not in this build: fall back visibly
+            # rather than leaving every radio unchecked.
+            for button in self.narration_voice.values():
+                if button.isEnabled():
+                    button.setChecked(True)
+                    break
+        self.narration_signal_count.setChecked(settings.narration_signal_count)
+        self.narration_interval.setText(f"{settings.narration_min_interval:g}")
         self.colony_start_edit.setText(settings.colonization_start_system)
         self.colony_limit_edit.setText(str(settings.colonization_limit))
         self.colony_hide_check.setChecked(settings.colonization_hide_occupied)
@@ -670,6 +749,17 @@ class SettingsPage(QWidget):
             self.notified.emit(str(exc))
             return None
 
+        try:
+            narration_interval = self._float(
+                self.narration_interval,
+                "Пауза между фразами должна быть числом от 0.5 до 30 секунд",
+                0.5,
+                30.0,
+            )
+        except _Invalid as exc:
+            self.notified.emit(str(exc))
+            return None
+
         source = (
             _SOURCE_DATABASE
             if self.source_database.isChecked()
@@ -706,6 +796,10 @@ class SettingsPage(QWidget):
             colonization_start_system=self.colony_start_edit.text().strip(),
             colonization_limit=colony_limit,
             colonization_hide_occupied=self.colony_hide_check.isChecked(),
+            narration_enabled=self.narration_enabled.isChecked(),
+            narration_voice=_selected_voice(self.narration_voice),
+            narration_min_interval=narration_interval,
+            narration_signal_count=self.narration_signal_count.isChecked(),
         )
 
     def _save(self) -> None:
