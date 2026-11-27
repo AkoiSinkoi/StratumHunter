@@ -434,3 +434,100 @@ def test_snapshot_freezes_the_vector_at_plan_time() -> None:
     assert snapshots[0].model_version.startswith("prior:")
     assert snapshots[0].candidates[0].features == extract_features(body)
     assert snapshots[0].candidates[0].body_id == 0
+
+
+# --------------------------------------------------------------------------- #
+# Hard negatives from the journal
+# --------------------------------------------------------------------------- #
+
+
+def _outside_gate(system_id: int) -> BodyObservation:
+    """A scanned world the route would never offer: wrong atmosphere entirely."""
+    return BodyObservation(
+        body_name="A 1",
+        body_id=system_id * 100 + 1,
+        planet_class="High metal content world",
+        atmosphere="Thin Oxygen",
+        gravity=0.9,
+        temperature=500.0,
+        pressure=0.5,
+        dss_complete=True,
+        genuses=("Bacterium",),
+        genuses_known=True,
+    )
+
+
+def _history_with_visitor(
+    system_id: int, observation: BodyObservation, *, with_plan: bool
+) -> FeedbackHistory:
+    created = "2026-06-01T00:00:00Z"
+    plan = (
+        PlanSnapshot(
+            system_id64=system_id,
+            system_name="Test hard",
+            created_at=created,
+            candidates=(),
+        )
+        if with_plan
+        else None
+    )
+    visit = VisitObservation(
+        system_id64=system_id,
+        system_name="Test hard",
+        arrived_at=created,
+        plan_id=plan.plan_id if plan is not None else "",
+        bodies=(observation,),
+    )
+    return FeedbackHistory(
+        plans=[plan] if plan is not None else [],
+        visits=[visit],
+    )
+
+
+def test_a_scanned_body_outside_the_gate_becomes_a_negative_row() -> None:
+    system_id = SYSTEM_BASE + 50
+    observation = _outside_gate(system_id)
+    history = _history_with_visitor(system_id, observation, with_plan=True)
+
+    dataset = build_feedback_dataset(history)
+
+    # The plan never offered this body, so there is no frozen vector; the
+    # journal Scan is the only source of features, and without it the row
+    # would be skipped as "no candidate".
+    assert dataset.from_journal == 1
+    assert dataset.negatives == 1
+    assert dataset.positives == 0
+    assert dataset.skipped_missing_candidate == 0
+    row = dataset.rows[0]
+    assert row.label == 0
+    assert row.group == system_id
+    # "Thin Oxygen" is not one of the three default branches, so it lands in
+    # the "other atmosphere" bucket of the frozen vector.
+    atmosphere_index = FEATURE_NAMES.index("atm_other")
+    assert row.features[atmosphere_index] == 1.0
+
+
+def test_a_journal_negative_needs_no_plan_at_all() -> None:
+    system_id = SYSTEM_BASE + 51
+    observation = _outside_gate(system_id)
+    history = _history_with_visitor(system_id, observation, with_plan=False)
+
+    dataset = build_feedback_dataset(history)
+
+    assert dataset.from_journal == 1
+    assert dataset.negatives == 1
+    assert dataset.skipped_missing_plan == 0
+
+
+def test_a_journal_body_without_the_three_numbers_is_still_skipped() -> None:
+    system_id = SYSTEM_BASE + 52
+    observation = replace(
+        _outside_gate(system_id), gravity=None, temperature=None, pressure=None
+    )
+    history = _history_with_visitor(system_id, observation, with_plan=False)
+
+    dataset = build_feedback_dataset(history)
+
+    assert dataset.from_journal == 0
+    assert dataset.rows == ()
+    assert dataset.skipped_missing_plan == 1

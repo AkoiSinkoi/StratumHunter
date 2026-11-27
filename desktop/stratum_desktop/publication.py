@@ -19,7 +19,8 @@ from dataclasses import dataclass, replace
 from typing import Sequence
 
 from .bias import build_propensity_report
-from .feedback import FeedbackHistory, PlanSnapshot, VisitObservation
+from .feedback import BodyObservation, FeedbackHistory, PlanSnapshot, VisitObservation
+from .galaxy import HMC_SUBTYPE, Body
 from .labeling import (
     LABEL_NEGATIVE,
     LABEL_POSITIVE,
@@ -35,6 +36,7 @@ from .model import (
     Scorer,
     TrainingRow,
     evaluate_rows,
+    extract_features,
     fingerprint,
     fit,
 )
@@ -59,6 +61,10 @@ class DatasetReport:
     rows: tuple[TrainingRow, ...] = ()
     labelled: int = 0
     feedback_rows: int = 0
+    #: Rows rebuilt from a journal ``Scan`` because the body was never a plan
+    #: candidate.  They are how a scanned-and-empty world outside the gate gets
+    #: into training at all.
+    from_journal: int = 0
     seed_rows: int = 0
     skipped_unlabelled: int = 0
     skipped_stale_label: int = 0
@@ -117,7 +123,8 @@ class DatasetReport:
         """The dataset shape the training tab and refusal dialog both show."""
         lines = [
             f"Размечено тел: {self.labelled}; строк обучения: {self.used} "
-            f"(seed {self.seed_rows}, feedback {self.feedback_rows}); "
+            f"(seed {self.seed_rows}, feedback {self.feedback_rows}, "
+            f"из журнала {self.from_journal}); "
             f"систем: {self.systems}.",
             f"Классы: +{self.positives} / −{self.negatives}.",
             "Пропущено: "
@@ -273,6 +280,69 @@ def _valid_features(values: Sequence[float]) -> bool:
     )
 
 
+def _observation_for(
+    label: BodyLabel, visits_by_id: dict[str, VisitObservation]
+) -> BodyObservation | None:
+    """The journal's own record of the labelled body, when the visit kept one.
+
+    A plan candidate carries the feature vector frozen at prediction time.  A
+    body the route never offered has no plan entry at all -- and that is
+    exactly the body that makes a hard negative: correct atmosphere and a
+    nearly correct T/g/P window, yet no Stratum.  The journal still scanned it,
+    so its numbers are on disk.
+    """
+    wanted = label.body_name.strip().casefold()
+    wanted_id = label.body_id
+    for visit_id in label.visit_ids:
+        visit = visits_by_id.get(visit_id)
+        if visit is None:
+            continue
+        for body in visit.bodies:
+            if wanted_id and body.body_id == wanted_id:
+                return body
+            name = body.body_name.strip().casefold()
+            if wanted and name and (
+                name == wanted
+                or name.endswith(" " + wanted)
+                or wanted.endswith(" " + name)
+            ):
+                return body
+    return None
+
+
+def _features_from_observation(
+    body: BodyObservation,
+) -> tuple[float, ...] | None:
+    """Rebuild the feature vector from a journal ``Scan``, if it can be built.
+
+    :class:`BodyObservation` keeps the same units as :class:`Body`, so the
+    ordinary transform applies.  A body missing any of the three numbers the
+    model consumes has no usable row and returns ``None``.
+    """
+    if body.gravity is None or body.temperature is None or body.pressure is None:
+        return None
+    features = extract_features(
+        Body(
+            id64=body.body_id,
+            system_id64=0,
+            name=body.body_name,
+            subtype=body.planet_class or HMC_SUBTYPE,
+            atmosphere=body.atmosphere,
+            gravity=body.gravity,
+            temperature=body.temperature,
+            pressure=body.pressure,
+            is_landable=body.landable is not False,
+            distance_to_arrival=body.distance_to_arrival,
+            radius=body.radius,
+            earth_masses=body.earth_masses,
+            volcanism=body.volcanism or None,
+            tidally_locked=body.tidally_locked,
+            terraformable=body.terraformable,
+        )
+    )
+    return features if _valid_features(features) else None
+
+
 def build_feedback_dataset(
     history: FeedbackHistory,
     *,
@@ -324,6 +394,7 @@ def build_feedback_dataset(
         "legacy": 0,
         "no_features": 0,
         "reviewed": 0,
+        "from_journal": 0,
     }
     for label in report.labels:
         if label.label not in (LABEL_POSITIVE, LABEL_NEGATIVE):
@@ -349,31 +420,51 @@ def build_feedback_dataset(
             plans_by_id=plans_by_id,
             plans_by_system=plans_by_system,
         )
-        if plan is None:
-            counters["no_plan"] += 1
-            continue
-        if plan.features_version != FEATURES_VERSION:
+        if plan is not None and plan.features_version != FEATURES_VERSION:
             counters["legacy"] += 1
             continue
-        match = _candidate_for(plan, label.body_name)
-        if match is None:
-            counters["no_candidate"] += 1
-            continue
-        rank, _, features = match
+        match = _candidate_for(plan, label.body_name) if plan is not None else None
+        rank = 0
+        features: tuple[float, ...] | None = None
+        from_journal = False
+        if match is not None:
+            rank, _probability, frozen = match
+            features = frozen
+        else:
+            # No frozen vector: this body was never a candidate of the plan.
+            # Rebuilding it from the journal is what lets a scanned-and-empty
+            # world outside the gate become a negative at all.
+            observation = _observation_for(label, visits_by_id)
+            features = (
+                _features_from_observation(observation)
+                if observation is not None
+                else None
+            )
+            if features is None:
+                counters["no_plan" if plan is None else "no_candidate"] += 1
+                continue
+            from_journal = True
+            counters["from_journal"] += 1
         if not _valid_features(features):
             counters["no_features"] += 1
             continue
-        system_id = label.system_id64 or plan.system_id64
+        system_id = label.system_id64 or (
+            plan.system_id64 if plan is not None else 0
+        )
         group = system_id or zlib.crc32(label.system_name.encode("utf-8"))
         row = TrainingRow(
             features=tuple(features),
             label=1 if label.label == LABEL_POSITIVE else 0,
             group=group,
-            observed_at=_observed_at(label, visits_by_id) or plan.created_at,
+            observed_at=_observed_at(label, visits_by_id)
+            or (plan.created_at if plan is not None else ""),
         )
+        # A rank weight needs the rank the screen gave the body.  A body that
+        # never appeared on the screen has no rank, so it keeps weight 1.0:
+        # inventing one would bend the IPS estimate.
         weight = (
             propensity.weight_for_rank(rank)
-            if weighting_ready and propensity is not None
+            if weighting_ready and propensity is not None and not from_journal
             else 1.0
         )
         entries.append((row, weight))
@@ -386,6 +477,7 @@ def build_feedback_dataset(
         rows=tuple(rows),
         labelled=counters["labelled"],
         feedback_rows=len(rows),
+        from_journal=counters["from_journal"],
         skipped_unlabelled=counters["unlabelled"],
         skipped_stale_label=counters["stale"],
         skipped_missing_plan=counters["no_plan"],
