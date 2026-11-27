@@ -224,6 +224,11 @@ class SystemCandidates:
     bodies: list[BodyScore]
     distance_from_start: float
     jumps: int
+    #: How many commanders shared a visit through EDSM (``None`` = not asked).
+    #: Filled after the route is built, because EDSM allows ~1 request/second.
+    traffic: object | None = None
+    #: ``SystemCandidates.traffic.summary()`` pre-rendered for the table.
+    traffic_note: str = ""
 
     @property
     def system_probability(self) -> float:

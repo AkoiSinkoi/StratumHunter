@@ -133,6 +133,7 @@ from stratum_desktop.stats import (
     StatsStore,
     observation_key,
 )
+from stratum_desktop.traffic import TrafficClient
 from stratum_desktop.terraform import (
     TerraformCancelled,
     TerraformQuery,
@@ -1704,6 +1705,48 @@ class StratumRuntime(QObject):
         self.refresh_arrival()
         self.notified.emit("Разбор сохранён.")
         return True
+
+    def enrich_traffic(self, *, limit: int = 20) -> int:
+        """Ask EDSM how busy each route system has been.
+
+        Runs on the window thread on purpose: EDSM allows about one request a
+        second, so twenty systems cost twenty seconds and the result is
+        optional.  Callers should treat a slow call as expected rather than
+        hang the route on it.  Returns how many systems got a real answer.
+
+        The counter answers the one question the catalogue cannot: is this
+        system likely untouched, so the first-footfall bonus is still there.
+        """
+        if not self.results:
+            return 0
+        targets = self.results[:limit]
+        answered = 0
+        try:
+            with TrafficClient() as reader:
+                for system in targets:
+                    traffic = reader.traffic(system.system.name)
+                    system.traffic = traffic
+                    system.traffic_note = traffic.summary()
+                    if traffic.known:
+                        answered += 1
+        except Exception as exc:  # noqa: BLE001 - the route must survive this
+            self.notified.emit(f"Визиты не получены: {exc}")
+            return answered
+        if self.plan is not None:
+            self.results_rescored.emit(
+                RouteOutcome(
+                    plan=self.plan,
+                    results=self.results,
+                    picks=self.picks,
+                )
+            )
+        if answered:
+            self.notified.emit(
+                f"Визиты: EDSM ответил по {answered} из {len(targets)} систем."
+            )
+        else:
+            self.notified.emit("Визиты: EDSM не ответил — данные недоступны.")
+        return answered
 
     def rescore_results(self) -> None:
         """Apply the current scorer to the results already on screen."""
