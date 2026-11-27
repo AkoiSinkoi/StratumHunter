@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -32,6 +33,7 @@ from stratum_desktop.reviews import (
     ReviewState,
     ReviewStore,
 )
+from stratum_desktop.schema import CURRENT_SCHEMA_VERSION
 
 SYSTEM_BASE = 200000
 
@@ -158,6 +160,62 @@ def test_a_new_verdict_replaces_the_old_one_without_editing(tmp_path) -> None:
     )
     assert state.entry_for("unexpected_positive", 7, "A 1") is not None
     assert state.reviewed == 1
+
+
+def test_a_review_line_from_a_newer_build_is_refused(tmp_path) -> None:
+    path = tmp_path / "surprise-reviews.jsonl"
+    entry = ReviewEntry(
+        kind="unexpected_positive",
+        system_id64=1,
+        body_name="A 1",
+        label="positive",
+        resolution=RESOLUTION_MODEL_ERROR,
+    )
+    payload = entry.to_dict()
+    payload["schema_version"] = CURRENT_SCHEMA_VERSION + 1
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    state = ReviewStore(path).load()
+
+    assert state.entries == {}
+    assert any("schema_version" in warning for warning in state.warnings)
+
+
+def test_a_review_written_before_versioning_is_still_read(tmp_path) -> None:
+    path = tmp_path / "surprise-reviews.jsonl"
+    entry = ReviewEntry(
+        kind="unexpected_negative",
+        system_id64=9,
+        body_name="B 2",
+        label="negative",
+        resolution=RESOLUTION_STALE_DATA,
+    )
+    payload = entry.to_dict()
+    payload.pop("schema_version")
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    state = ReviewStore(path).load()
+
+    assert state.entry_for("unexpected_negative", 9, "B 2") is not None
+    assert state.warnings == []
+
+
+def test_the_reviewed_at_timestamp_uses_the_injected_clock() -> None:
+    fixed = datetime(2026, 3, 1, 8, 0, tzinfo=UTC)
+    entry = ReviewEntry(
+        kind="unexpected_positive",
+        system_id64=1,
+        body_name="A 1",
+        label="positive",
+        resolution=RESOLUTION_MODEL_ERROR,
+        now=lambda: fixed,
+    )
+
+    assert entry.reviewed_at == "2026-03-01T08:00:00+00:00"
 
 
 def test_a_broken_line_is_skipped_and_reported(tmp_path) -> None:

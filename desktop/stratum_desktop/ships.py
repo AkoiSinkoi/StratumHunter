@@ -13,9 +13,19 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TypedDict
+
+from .schema import (
+    UnsupportedSchema,
+    atomic_write_json,
+    migrate,
+    refusal,
+    stamp,
+)
 
 Point = tuple[float, float]
 
@@ -596,7 +606,10 @@ EXTRA_SHIPS: tuple[ShipProfile, ...] = tuple(
     _extra_profile(*row) for row in _EXTRA_SHIP_ROWS
 )
 
-SHIPS: list[ShipProfile] = [
+#: The built-in catalogue.  It is immutable on purpose: hulls discovered in the
+#: journal belong to the :class:`ShipStore` that found them, never to module
+#: state, so one profile cannot leak into another store or a later test.
+SHIPS: tuple[ShipProfile, ...] = (
     SIDEWINDER,
     COBRA_MK_III,
     ASP_EXPLORER,
@@ -604,8 +617,10 @@ SHIPS: list[ShipProfile] = [
     MANDALAY,
     ANACONDA,
     *EXTRA_SHIPS,
-]
-SHIP_PROFILES: dict[str, ShipProfile] = {ship.key: ship for ship in SHIPS}
+)
+_BY_KEY: dict[str, ShipProfile] = {ship.key: ship for ship in SHIPS}
+#: Read-only view of the built-in roster, kept for the callers that import it.
+SHIP_PROFILES: Mapping[str, ShipProfile] = MappingProxyType(_BY_KEY)
 DEFAULT_SHIP = UNKNOWN
 
 
@@ -702,18 +717,20 @@ _JOURNAL_ALIASES = {
     "type10defender": "type10",
 }
 
-_ALIASES = {
-    **{_normalise(ship.name): ship.key for ship in SHIPS},
-    **{ship.key: ship.key for ship in SHIPS},
-    **_JOURNAL_ALIASES,
-}
+_BUILTIN_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        **{_normalise(ship.name): ship.key for ship in SHIPS},
+        **{ship.key: ship.key for ship in SHIPS},
+        **_JOURNAL_ALIASES,
+    }
+)
 
 
 def guess_ship_key(identifier: str | None) -> str:
     """Map a journal ``Ship`` value such as ``CobraMkIII`` to a profile key."""
     if not identifier:
         return DEFAULT_SHIP.key
-    return _ALIASES.get(_normalise(identifier), DEFAULT_SHIP.key)
+    return _BUILTIN_ALIASES.get(_normalise(identifier), DEFAULT_SHIP.key)
 
 
 def ship_profile(identifier: str | None) -> ShipProfile:
@@ -762,68 +779,97 @@ def _generated_shape(seed: str) -> _Shape:
     )
 
 
-def register_ship(
-    identifier: str, *, name: str | None = None
-) -> ShipProfile | None:
-    """Add a ship that is not in the catalogue yet and return its profile.
+class ShipRegistry:
+    """The built-in roster plus the hulls one store discovered in a journal.
 
-    Called when the journal reports a hull we do not know.  The shape is
-    derived from the identifier, so the same ship keeps the same emblem after
-    a restart and no two registered ships share a hull.
+    The module-level names above stay the immutable built-in catalogue; each
+    registry starts as a copy of it and grows on its own.  The store owns the
+    registry, so journal data can no longer leak between stores or tests.
     """
-    clean = (identifier or "").strip()
-    if not clean:
-        return None
 
-    normalised = _normalise(clean)
-    known = _ALIASES.get(normalised)
-    if known is not None:
-        return SHIP_PROFILES.get(known, DEFAULT_SHIP)
+    def __init__(self) -> None:
+        self._ships: list[ShipProfile] = list(SHIPS)
+        self._profiles: dict[str, ShipProfile] = dict(_BY_KEY)
+        self._aliases: dict[str, str] = dict(_BUILTIN_ALIASES)
 
-    base = normalised or "ship"
-    key = base
-    suffix = 2
-    while key in SHIP_PROFILES:
-        key = f"{base}{suffix}"
-        suffix += 1
+    @property
+    def ships(self) -> tuple[ShipProfile, ...]:
+        return tuple(self._ships)
 
-    display = (name or "").strip() or _display_name(clean)
-    while any(ship.name == display for ship in SHIPS):
-        display = f"{display} (журнал)"
+    @property
+    def profiles(self) -> Mapping[str, ShipProfile]:
+        return MappingProxyType(self._profiles)
 
-    profile: ShipProfile | None = None
-    for attempt in range(128):
-        shape = _generated_shape(f"{key}#{attempt}")
-        candidate = _extra_profile(
-            key,
-            display,
-            "корабль из журнала",
-            (
-                f"«{display}» встретился в журнале и добавлен в список "
-                f"автоматически (идентификатор {clean}). Силуэт построен по "
-                "этому идентификатору."
-            ),
-            shape,
-        )
-        if all(candidate.hull != ship.hull for ship in SHIPS):
+    def key_for(self, identifier: str | None) -> str:
+        if not identifier:
+            return DEFAULT_SHIP.key
+        return self._aliases.get(_normalise(identifier), DEFAULT_SHIP.key)
+
+    def profile_for(self, identifier: str | None) -> ShipProfile:
+        return self._profiles.get(self.key_for(identifier), DEFAULT_SHIP)
+
+    def register(
+        self, identifier: str, *, name: str | None = None
+    ) -> ShipProfile | None:
+        """Add a ship that is not in this registry yet and return its profile.
+
+        Called when the journal reports a hull we do not know.  The shape is
+        derived from the identifier, so the same ship keeps the same emblem
+        after a restart and no two registered ships share a hull.
+        """
+        clean = (identifier or "").strip()
+        if not clean:
+            return None
+
+        normalised = _normalise(clean)
+        known = self._aliases.get(normalised)
+        if known is not None:
+            return self._profiles.get(known, DEFAULT_SHIP)
+
+        base = normalised or "ship"
+        key = base
+        suffix = 2
+        while key in self._profiles:
+            key = f"{base}{suffix}"
+            suffix += 1
+
+        display = (name or "").strip() or _display_name(clean)
+        while any(ship.name == display for ship in self._ships):
+            display = f"{display} (журнал)"
+
+        profile: ShipProfile | None = None
+        for attempt in range(128):
+            shape = _generated_shape(f"{key}#{attempt}")
+            candidate = _extra_profile(
+                key,
+                display,
+                "корабль из журнала",
+                (
+                    f"«{display}» встретился в журнале и добавлен в список "
+                    f"автоматически (идентификатор {clean}). Силуэт построен по "
+                    "этому идентификатору."
+                ),
+                shape,
+            )
+            if all(candidate.hull != ship.hull for ship in self._ships):
+                profile = candidate
+                break
+
+        if profile is None:
             profile = candidate
-            break
 
-    if profile is None:
-        profile = candidate
-
-    SHIPS.append(profile)
-    SHIP_PROFILES[key] = profile
-    _ALIASES[normalised] = key
-    return profile
+        self._ships.append(profile)
+        self._profiles[key] = profile
+        self._aliases[normalised] = key
+        return profile
 
 
 class ShipStore:
     """Remembers journal-discovered ships between launches.
 
-    The catalogue in this module is the built-in roster; this store only keeps
-    the extra hulls so a ship seen once in the journal is still in the manual
-    dropdown after a restart.  A broken file never stops the app: it is
+    The module-level catalogue is the immutable built-in roster; this store
+    owns the extra hulls in :attr:`registry`, so they survive a restart without
+    leaking into module state.  A broken file never stops the app: it is
     reported through :attr:`warnings` and ignored.
     """
 
@@ -831,6 +877,8 @@ class ShipStore:
         self.path = path
         self.warnings: list[str] = []
         self._entries: dict[str, str] = {}
+        #: The extra hulls belong to this store, not to the module.
+        self.registry = ShipRegistry()
 
     def load(self) -> int:
         try:
@@ -845,6 +893,14 @@ class ShipStore:
             )
             return 0
 
+        if isinstance(payload, dict):
+            try:
+                payload = migrate(payload)
+            except UnsupportedSchema as exc:
+                # A file written by a newer build must not be guessed at.
+                self.warnings.append(refusal("файл ships.json", exc))
+                return 0
+
         ships = payload.get("ships") if isinstance(payload, dict) else None
         if not isinstance(ships, list):
             self.warnings.append(
@@ -853,7 +909,7 @@ class ShipStore:
             )
             return 0
 
-        before = len(SHIPS)
+        before = len(self.registry.ships)
         for item in ships:
             if not isinstance(item, dict):
                 continue
@@ -862,20 +918,20 @@ class ShipStore:
                 continue
             raw_name = item.get("name")
             display = raw_name if isinstance(raw_name, str) and raw_name.strip() else None
-            profile = register_ship(identifier, name=display)
+            profile = self.registry.register(identifier, name=display)
             if profile is not None:
                 self._entries[_normalise(identifier)] = profile.name
-        return len(SHIPS) - before
+        return len(self.registry.ships) - before
 
     def remember(
         self, identifier: str, *, name: str | None = None
     ) -> tuple[ShipProfile, bool] | None:
         """Register ``identifier`` and persist it if it was not known before."""
-        before = len(SHIPS)
-        profile = register_ship(identifier, name=name)
+        before = len(self.registry.ships)
+        profile = self.registry.register(identifier, name=name)
         if profile is None:
             return None
-        created = len(SHIPS) != before
+        created = len(self.registry.ships) != before
         if not created:
             return profile, False
 
@@ -890,18 +946,17 @@ class ShipStore:
         return profile, True
 
     def _write(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "version": 1,
-            "ships": [
-                {"identifier": identifier, "name": display}
-                for identifier, display in sorted(self._entries.items())
-            ],
-        }
-        temporary = self.path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-        temporary.replace(self.path)
+        atomic_write_json(
+            self.path,
+            stamp(
+                {
+                    "ships": [
+                        {"identifier": identifier, "name": display}
+                        for identifier, display in sorted(self._entries.items())
+                    ]
+                }
+            ),
+        )
 
 
 def _hex_points(size: float, radius: float) -> list[float]:
@@ -971,12 +1026,12 @@ __all__ = [
     "SHIP_PROFILES",
     "ShipContext",
     "ShipProfile",
+    "ShipRegistry",
     "ShipStore",
     "distance_text",
     "emblem_geometry",
     "fuel_text",
     "guess_ship_key",
     "jump_text",
-    "register_ship",
     "ship_profile",
 ]

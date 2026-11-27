@@ -21,7 +21,10 @@ of both shapes.
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 CURRENT_SCHEMA_VERSION = 2
@@ -97,10 +100,31 @@ def refusal(artifact: str, error: UnsupportedSchema) -> str:
     )
 
 
+def atomic_write_json(
+    path: Path, payload: dict[str, Any], *, indent: int | None = 2
+) -> None:
+    """Replace ``path`` with ``payload`` so a crash keeps the old file whole.
+
+    The JSON is written to ``path.with_suffix(".tmp")``, flushed to the disk and
+    only then renamed over the target: ``os.replace`` is atomic on Windows and
+    POSIX, so a reader sees either the previous file or the complete new one.
+    Every store that rewrites a whole artefact goes through this function; an
+    append-only file is written by its own ``record``/``append`` instead.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=indent)
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary.replace(path)
+
+
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
     "LEGACY_SCHEMA_VERSION",
     "UnsupportedSchema",
+    "atomic_write_json",
     "migrate",
     "refusal",
     "schema_version",

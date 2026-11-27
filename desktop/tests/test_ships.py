@@ -7,13 +7,17 @@ reuses ``emblem_geometry`` and is painted by :class:`stratum_qt.widgets.ShipEmbl
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 
 import pytest
 
+from stratum_desktop.schema import CURRENT_SCHEMA_VERSION
 from stratum_desktop.ships import (
     DEFAULT_SHIP,
     SHIPS,
     SHIP_PROFILES,
+    ShipStore,
     distance_text,
     emblem_geometry,
     fuel_text,
@@ -145,3 +149,75 @@ def test_missing_jump_and_distance_are_an_explicit_dash() -> None:
     assert jump_text(31.5) == "31.5 св. лет"
     assert distance_text(None) == "—"
     assert distance_text(12.0) == "12.0 св. лет"
+
+
+# --------------------------------------------------------------------------- #
+# Journal-discovered hulls
+# --------------------------------------------------------------------------- #
+
+
+def test_the_builtin_roster_is_read_only() -> None:
+    assert isinstance(SHIPS, tuple)
+    with pytest.raises(TypeError):
+        SHIP_PROFILES["sidewinder"] = DEFAULT_SHIP  # type: ignore[index]
+
+
+def test_a_remembered_ship_is_stamped_and_read_back(tmp_path: Path) -> None:
+    path = tmp_path / "ships.json"
+    store = ShipStore(path)
+    result = store.remember("PantherClipperMkX")
+
+    assert result is not None
+    assert result[1] is True
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == CURRENT_SCHEMA_VERSION
+    assert payload["ships"] == [
+        {"identifier": "pantherclippermkx", "name": "Panther Clipper Mk X"}
+    ]
+
+    fresh = ShipStore(path)
+    assert fresh.load() == 1
+    assert fresh.warnings == []
+    assert fresh.registry.profile_for("PantherClipperMkX").name == (
+        "Panther Clipper Mk X"
+    )
+
+
+def test_a_ships_file_from_a_newer_build_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "ships.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": CURRENT_SCHEMA_VERSION + 1,
+                "ships": [
+                    {
+                        "identifier": "pantherclippermkx",
+                        "name": "Panther Clipper Mk X",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = ShipStore(path)
+
+    assert store.load() == 0
+    assert any("schema_version" in warning for warning in store.warnings)
+    assert store.registry.profile_for("PantherClipperMkX") is DEFAULT_SHIP
+
+
+def test_journal_ships_belong_to_the_store_that_found_them(
+    tmp_path: Path,
+) -> None:
+    builtin_count = len(SHIPS)
+    first = ShipStore(tmp_path / "first" / "ships.json")
+    second = ShipStore(tmp_path / "second" / "ships.json")
+
+    result = first.remember("PantherClipperMkX")
+
+    assert result is not None
+    assert first.registry.key_for("PantherClipperMkX") == "pantherclippermkx"
+    assert second.registry.profile_for("PantherClipperMkX") is DEFAULT_SHIP
+    assert len(SHIPS) == builtin_count
+    assert "pantherclippermkx" not in SHIP_PROFILES

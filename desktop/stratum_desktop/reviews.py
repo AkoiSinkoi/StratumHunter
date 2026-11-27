@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,8 +23,17 @@ from typing import Any, Mapping
 
 from .journal import default_journal_directory
 from .labeling import SURPRISE_KINDS, _fold
+from .schema import (
+    CURRENT_SCHEMA_VERSION,
+    UnsupportedSchema,
+    migrate,
+    refusal,
+    stamp,
+)
 
-REVIEW_SCHEMA_VERSION = 1
+#: Reviews share the build-wide marker, so a line from a newer build is
+#: refused exactly like a newer ``settings.json`` or ``model.json``.
+REVIEW_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 
 RESOLUTION_UNREVIEWED = "unreviewed"
 RESOLUTION_MODEL_ERROR = "model_error"
@@ -84,6 +94,10 @@ class ReviewEntry:
     system_name: str = ""
     label: str = ""
     predicted: float | None = None
+    #: Injectable UTC clock, so a test can pin ``reviewed_at``.
+    now: Callable[[], datetime] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self.kind not in SURPRISE_KINDS:
@@ -102,10 +116,11 @@ class ReviewEntry:
         object.__setattr__(self, "system_name", self.system_name.strip())
         object.__setattr__(self, "label", self.label.strip())
         if not self.reviewed_at.strip():
+            clock = self.now or (lambda: datetime.now(UTC))
             object.__setattr__(
                 self,
                 "reviewed_at",
-                datetime.now(UTC).isoformat(timespec="seconds"),
+                clock().isoformat(timespec="seconds"),
             )
 
     @property
@@ -113,18 +128,19 @@ class ReviewEntry:
         return (self.kind, self.system_id64, _fold(self.body_name))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": REVIEW_SCHEMA_VERSION,
-            "kind": self.kind,
-            "system_id64": self.system_id64,
-            "system_name": self.system_name,
-            "body_name": self.body_name,
-            "label": self.label,
-            "predicted": self.predicted,
-            "resolution": self.resolution,
-            "note": self.note,
-            "reviewed_at": self.reviewed_at,
-        }
+        return stamp(
+            {
+                "kind": self.kind,
+                "system_id64": self.system_id64,
+                "system_name": self.system_name,
+                "body_name": self.body_name,
+                "label": self.label,
+                "predicted": self.predicted,
+                "resolution": self.resolution,
+                "note": self.note,
+                "reviewed_at": self.reviewed_at,
+            }
+        )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ReviewEntry:
@@ -237,6 +253,12 @@ class ReviewStore:
                 continue
             if not isinstance(payload, dict):
                 state.warnings.append(f"строка {number}: ожидался объект")
+                continue
+            try:
+                payload = migrate(payload)
+            except UnsupportedSchema as exc:
+                # A line written by a newer build must not be reinterpreted.
+                state.warnings.append(refusal(f"строка {number}", exc))
                 continue
             try:
                 entry = ReviewEntry.from_dict(payload)

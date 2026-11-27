@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,8 +18,11 @@ from .model import (
     TrainingRow,
     fit,
 )
-from .schema import UnsupportedSchema, migrate, refusal, stamp
+from .schema import UnsupportedSchema, atomic_write_json, migrate, refusal, stamp
 from .settings import SettingsStore
+
+#: ``v0003.json`` is an archive, ``v0003.tmp`` a half-written one.
+_ARCHIVE_NAME = re.compile(r"^v(\d+)\.(?:json|tmp)$")
 
 
 @dataclass(frozen=True)
@@ -106,10 +111,13 @@ class ModelStore:
         *,
         history_directory: Path | None = None,
         rollback_log: Path | None = None,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.path = path
         self.history_directory = history_directory or path.parent / "models"
         self.rollback_log = rollback_log or path.parent / "model-rollbacks.jsonl"
+        #: Injectable UTC clock, so a test can pin the audit-log timestamp.
+        self._now = now or (lambda: datetime.now(UTC))
         #: Why a saved model was not used, for the caller to display.
         self.warnings: list[str] = []
 
@@ -147,8 +155,10 @@ class ModelStore:
             return
         version = scorer.version or self._next_version()
         artifact = replace(scorer, version=version)
-        self._write_active(artifact)
+        # The archive comes first: if the second write fails, the active file is
+        # still the previous model, which has an intact versioned copy.
         self._archive(artifact)
+        self._write_active(artifact)
 
     def publish(
         self,
@@ -173,8 +183,10 @@ class ModelStore:
             reason=reason.strip(),
             features_version=features_version,
         )
-        self._write_active(artifact)
+        # Archive first: a crash between the two renames leaves the previous
+        # active model untouched, and the new version is already on disk.
         self._archive(artifact)
+        self._write_active(artifact)
         return artifact
 
     def history(self) -> list[LogisticScorer]:
@@ -238,28 +250,28 @@ class ModelStore:
         )
 
     def _write_active(self, scorer: LogisticScorer) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(
-                stamp(scorer.to_dict()), handle, ensure_ascii=False, indent=2
-            )
-            handle.flush()
-        temporary.replace(self.path)
+        atomic_write_json(self.path, stamp(scorer.to_dict()))
 
     def _archive(self, scorer: LogisticScorer) -> None:
-        self.history_directory.mkdir(parents=True, exist_ok=True)
         target = self.history_directory / f"v{scorer.version:04d}.json"
-        temporary = target.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(
-                stamp(scorer.to_dict()), handle, ensure_ascii=False, indent=2
-            )
-            handle.flush()
-        temporary.replace(target)
+        atomic_write_json(target, stamp(scorer.to_dict()))
 
     def _next_version(self) -> int:
-        versions = [scorer.version for scorer in self.history()]
+        """One past every version number on disk, readable or not.
+
+        A previous publish may have died between the two renames, leaving a
+        ``vNNNN.tmp`` or a ``vNNNN.json`` this build cannot parse.  Counting
+        only the readable archives would hand out a number that is already
+        taken, so the version is derived from the names themselves (and from
+        the active model, which stays the newest even when its archive is
+        unreadable).
+        """
+        versions: list[int] = []
+        if self.history_directory.is_dir():
+            for path in self.history_directory.iterdir():
+                match = _ARCHIVE_NAME.match(path.name)
+                if match is not None:
+                    versions.append(int(match.group(1)))
         current = self.load()
         if isinstance(current, LogisticScorer):
             versions.append(current.version)
@@ -274,7 +286,7 @@ class ModelStore:
         self.rollback_log.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": 1,
-            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "at": self._now().isoformat(timespec="seconds"),
             "from_version": current.version,
             "to_version": target.version,
             "from_dataset_hash": current.dataset_hash,

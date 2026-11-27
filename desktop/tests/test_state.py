@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
+from stratum_desktop import state as state_module
 from stratum_desktop.galaxy import Body
 from stratum_desktop.model import (
     FEATURE_NAMES,
@@ -244,3 +248,74 @@ def test_rollback_without_a_previous_version_is_refused(tmp_path: Path) -> None:
     assert not outcome.ok
     assert "no previous" in outcome.reason
     assert not store.rollback_log.exists()
+
+
+def test_a_failed_active_write_keeps_the_previous_model_and_its_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ModelStore(tmp_path / "model.json")
+    scorer = fit(rows()).scorer
+    assert scorer is not None
+    store.publish(scorer, dataset_hash="sha1:first", reason="first publication")
+    active_before = store.path.read_text(encoding="utf-8")
+    archive = store.history_directory / "v0001.json"
+    archive_before = archive.read_text(encoding="utf-8")
+
+    real_write = state_module.atomic_write_json
+
+    def fail_on_active(path: Path, payload: dict, *, indent: int = 2) -> None:
+        if Path(path) == store.path:
+            raise OSError("disk full")
+        real_write(path, payload, indent=indent)
+
+    monkeypatch.setattr(state_module, "atomic_write_json", fail_on_active)
+
+    with pytest.raises(OSError):
+        store.publish(scorer, dataset_hash="sha1:second", reason="second")
+
+    # The archive is written first, so the version exists before the active
+    # file is touched; the failed publish never replaced the live model.
+    assert (store.history_directory / "v0002.json").is_file()
+    assert store.path.read_text(encoding="utf-8") == active_before
+    assert archive.read_text(encoding="utf-8") == archive_before
+    loaded = store.load()
+    assert isinstance(loaded, LogisticScorer)
+    assert loaded.version == 1
+
+    # A half-finished publish must not hand its version number out again.
+    monkeypatch.setattr(state_module, "atomic_write_json", real_write)
+    retried = store.publish(scorer, dataset_hash="sha1:third", reason="third")
+    assert retried.version == 3
+
+
+def test_the_next_version_skips_leftover_and_unreadable_archives(
+    tmp_path: Path,
+) -> None:
+    store = ModelStore(tmp_path / "model.json")
+    scorer = fit(rows()).scorer
+    assert scorer is not None
+    store.publish(scorer, dataset_hash="sha1:first", reason="first publication")
+
+    # What a publish that died between the two renames can leave behind.
+    (store.history_directory / "v0002.tmp").write_text("{", encoding="utf-8")
+    (store.history_directory / "v0003.json").write_text("not json", encoding="utf-8")
+
+    published = store.publish(scorer, dataset_hash="sha1:next", reason="next")
+
+    assert published.version == 4
+    assert (store.history_directory / "v0004.json").is_file()
+
+
+def test_the_rollback_log_uses_the_injected_clock(tmp_path: Path) -> None:
+    fixed = datetime(2026, 4, 1, 12, 30, tzinfo=UTC)
+    store = ModelStore(tmp_path / "model.json", now=lambda: fixed)
+    scorer = fit(rows()).scorer
+    assert scorer is not None
+    store.publish(scorer, dataset_hash="sha1:first", reason="first publication")
+    store.publish(scorer, dataset_hash="sha1:second", reason="second publication")
+
+    outcome = store.rollback(reason="regression")
+
+    assert outcome.ok
+    payload = json.loads(store.rollback_log.read_text(encoding="utf-8").strip())
+    assert payload["at"] == "2026-04-01T12:30:00+00:00"
