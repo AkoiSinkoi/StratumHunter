@@ -166,8 +166,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **859 tests** across `desktop\tests` (39 files); expected result
-  `859 passed`, exit 0.
+* `pytest` — **862 tests** across `desktop\tests` (39 files); expected result
+  `862 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -225,7 +225,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (39 files, 859 tests)
+│   ├── tests/                       pytest suite (39 files, 862 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   └── route_accuracy_report.py build the route accuracy report
