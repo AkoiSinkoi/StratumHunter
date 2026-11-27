@@ -20,7 +20,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sqlite3
+import tempfile
 import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
@@ -52,11 +54,26 @@ SEARCH_PAGE_SIZE = 500
 #: holds far more bodies than the ranking needs, and the rows arrive nearest
 #: first, so the ceiling is the end of the ring rather than a failure to report.
 SEARCH_MAX_RESULTS = 10_000
+#: How many pages of :data:`SEARCH_PAGE_SIZE` fit under the ceiling.  A caller
+#: that walks pages needs this number: asking for one page more is answered with
+#: an empty page, which looks exactly like "the ring has no more rows".
+SEARCH_MAX_PAGES = SEARCH_MAX_RESULTS // SEARCH_PAGE_SIZE
 USER_AGENT = "StratumHunterDesktop/0.1"
 
 
 class GalaxyError(RuntimeError):
     """The galaxy source failed to answer."""
+
+
+def search_page_clamped(page: int, size: int = SEARCH_PAGE_SIZE) -> bool:
+    """True when ``page`` starts at or past Spansh's 10 000-row paging ceiling.
+
+    Past the ceiling the endpoint answers HTTP 400 instead of an empty page, so
+    a caller walking pages cannot read "no rows" as "the ring ended": the two
+    look alike but one is a truncated read.  Every ceiling check in this module
+    goes through this one predicate so the answer stays the same everywhere.
+    """
+    return max(0, int(page)) * max(1, int(size)) >= SEARCH_MAX_RESULTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,11 +216,15 @@ class BodySearchPage:
 
     ``total`` is the endpoint's ``count`` for the whole filter, not the size of
     this page.  It is ``None`` when the server did not answer with a number.
+    ``clamped`` says the page was cut by the ten-thousand-row ceiling rather
+    than by the end of the ring: an empty ``hits`` with ``clamped`` set is a
+    truncated read, not an exhausted search.
     """
 
     hits: tuple[BodyHit, ...]
     total: int | None = None
     page: int = 0
+    clamped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,20 +324,29 @@ class SystemHit:
 
 @dataclass(frozen=True, slots=True)
 class SystemSearchPage:
-    """One page of a system search, plus the server's total for the filter."""
+    """One page of a system search, plus the server's total for the filter.
+
+    ``clamped`` marks a page cut by the ten-thousand-row ceiling rather than by
+    the end of the search, exactly as on :class:`BodySearchPage`.
+    """
 
     hits: tuple[SystemHit, ...]
     total: int | None = None
     page: int = 0
+    clamped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class StationSearchPage:
-    """One page of a station search, plus the server's total for the filter."""
+    """One page of a station search, plus the server's total for the filter.
+
+    ``clamped`` carries the same meaning as on :class:`BodySearchPage`.
+    """
 
     hits: tuple[Station, ...]
     total: int | None = None
     page: int = 0
+    clamped: bool = False
 
 
 class Galaxy(Protocol):
@@ -365,12 +395,33 @@ class DiskCache:
             return None
 
     def put(self, category: str, key: str, value: Any) -> None:
+        """Write one entry so a reader never sees half of it.
+
+        Dumping straight into the target left a truncated file behind when the
+        process died mid-write, and :meth:`get` then read that file as a
+        permanent miss: the TTL never expires what it cannot parse, so the entry
+        was dead for good.  The payload is written to a temporary file in the
+        same directory and ``os.replace`` -- atomic on Windows and POSIX -- swaps
+        it in, so the target is either the previous entry or the whole new one.
+        """
         path = self._path(category, key)
+        temporary: str | None = None
         try:
-            with path.open("w", encoding="utf-8") as handle:
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(path.parent), prefix=f"{path.name}.", suffix=".tmp"
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 json.dump(value, handle)
+            os.replace(temporary, path)
+            temporary = None
         except OSError:
             pass
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
 
 
 # --------------------------------------------------------------------------- #
@@ -728,19 +779,51 @@ class ApiGalaxy:
 
         ``distance`` in a hit is measured from ``reference``; it is what turns
         the page into rings.
+
+        An empty list is ambiguous: it is both "the ring ended" and "the page
+        sits at the ten-thousand-row ceiling".  A caller that walks pages must
+        use :meth:`search_bodies_page` instead, which says which of the two it
+        hit; this list-only form stays for the many callers that read one page.
+        """
+        page_result = self.search_bodies_page(
+            reference, radius_ly, page=page, size=size
+        )
+        # The list form is the historical contract: every existing caller
+        # iterates or compares against ``[]``, so a tuple would change behaviour
+        # without changing a single line at the call site.
+        return list(page_result.hits)
+
+    def search_bodies_page(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> BodySearchPage:
+        """:meth:`search_bodies`, with the ceiling marked on the page.
+
+        ``clamped`` is set when the page was refused because it starts at or
+        past Spansh's 10 000-row paging ceiling, either locally (the page
+        number alone is past it) or by the server (the ring grew while its
+        pages were being read).  Rows arrive nearest first, so a clamped page is
+        the far tail of a ring; the walk stops there but must not call the ring
+        read.
         """
         name = reference.name if isinstance(reference, SystemRef) else str(reference)
         name = name.strip()
-        if not name:
-            return []
-        radius = max(0.0, float(radius_ly))
         first = max(0, int(page))
-        if first * size >= SEARCH_MAX_RESULTS:
+        size = max(1, int(size))
+        if not name:
+            return BodySearchPage(hits=(), total=None, page=first)
+        radius = max(0.0, float(radius_ly))
+        if search_page_clamped(first, size):
             # Past the ceiling the endpoint answers HTTP 400 instead of an empty
             # page, so the ring is cut here.  Rows come nearest first, so what
             # is lost is the far tail of a ring that already has thousands of
-            # candidates -- the ranking will never reach it.
-            return []
+            # candidates -- the ranking will never reach it, but the caller has
+            # to know the ring was not read to its edge.
+            return BodySearchPage(hits=(), total=None, page=first, clamped=True)
         key = "|".join((name.casefold(), f"{radius:g}", str(first), str(size)))
         cached = self._cache_get(self._SEARCH_CACHE, key)
         if not isinstance(cached, list):
@@ -763,13 +846,16 @@ class ApiGalaxy:
             except GalaxyError as exc:
                 # The ceiling has a second, server-side face: a page that
                 # starts below it may still be refused if the ring moved while
-                # the pages were being read.  Same answer -- the ring ends here.
+                # the pages were being read.  Same answer -- the ring is cut
+                # here, and it is a cut, not an end.
                 if "10000 results" in str(exc):
-                    return []
+                    return BodySearchPage(
+                        hits=(), total=None, page=first, clamped=True
+                    )
                 raise
             rows = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(rows, list):
-                return []
+                return BodySearchPage(hits=(), total=None, page=first)
             cached = [
                 item
                 for row in rows
@@ -777,12 +863,13 @@ class ApiGalaxy:
                 if (item := _hit_to_cache(row, radius)) is not None
             ]
             self._cache_put(self._SEARCH_CACHE, key, cached)
-        return [
+        hits = tuple(
             hit
             for item in cached
             if isinstance(item, dict)
             and (hit := _hit_from_cache(item)) is not None
-        ]
+        )
+        return BodySearchPage(hits=hits, total=None, page=first)
 
     # -- terraform search -------------------------------------------------- #
 
@@ -825,8 +912,10 @@ class ApiGalaxy:
         wanted_landable = (
             landable if landable in {"landable", "not_landable"} else "any"
         )
-        if first * size >= SEARCH_MAX_RESULTS:
-            return BodySearchPage(hits=(), total=None, page=first)
+        if search_page_clamped(first, size):
+            return BodySearchPage(
+                hits=(), total=None, page=first, clamped=True
+            )
 
         key = "|".join(
             (
@@ -867,7 +956,9 @@ class ApiGalaxy:
                 payload = self._post("/bodies/search", query)
             except GalaxyError as exc:
                 if "10000 results" in str(exc):
-                    return BodySearchPage(hits=(), total=None, page=first)
+                    return BodySearchPage(
+                        hits=(), total=None, page=first, clamped=True
+                    )
                 raise
             rows = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(rows, list):
@@ -934,8 +1025,10 @@ class ApiGalaxy:
         radius = max(0.0, float(radius_ly))
         first = max(0, int(page))
         size = max(1, min(int(size), SEARCH_PAGE_SIZE))
-        if first * size >= SEARCH_MAX_RESULTS:
-            return SystemSearchPage(hits=(), total=None, page=first)
+        if search_page_clamped(first, size):
+            return SystemSearchPage(
+                hits=(), total=None, page=first, clamped=True
+            )
 
         key = "|".join((name.casefold(), f"{radius:g}", str(first), str(size)))
         cached = self._cache_get(self._COLONY_CACHE, key)
@@ -951,7 +1044,9 @@ class ApiGalaxy:
                 payload = self._post("/systems/search", query)
             except GalaxyError as exc:
                 if "10000 results" in str(exc):
-                    return SystemSearchPage(hits=(), total=None, page=first)
+                    return SystemSearchPage(
+                        hits=(), total=None, page=first, clamped=True
+                    )
                 raise
             rows = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(rows, list):
@@ -997,8 +1092,10 @@ class ApiGalaxy:
         size = max(1, min(int(size), SEARCH_PAGE_SIZE))
         if system.id64 <= 0:
             return StationSearchPage(hits=(), total=None, page=first)
-        if first * size >= SEARCH_MAX_RESULTS:
-            return StationSearchPage(hits=(), total=None, page=first)
+        if search_page_clamped(first, size):
+            return StationSearchPage(
+                hits=(), total=None, page=first, clamped=True
+            )
 
         key = "|".join(
             (str(system.id64), system.name.casefold(), str(first), str(size))
@@ -1015,7 +1112,9 @@ class ApiGalaxy:
                 payload = self._post("/stations/search", query)
             except GalaxyError as exc:
                 if "10000 results" in str(exc):
-                    return StationSearchPage(hits=(), total=None, page=first)
+                    return StationSearchPage(
+                        hits=(), total=None, page=first, clamped=True
+                    )
                 raise
             rows = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(rows, list):

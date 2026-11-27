@@ -26,6 +26,7 @@ from typing import Any, Callable, TypeVar
 from . import filter as predicate
 from .active import VerificationStop, choose_verification_stop
 from .galaxy import (
+    SEARCH_MAX_PAGES,
     SEARCH_PAGE_SIZE,
     Body,
     BodyHit,
@@ -54,7 +55,12 @@ TOUR_SYSTEMS = 10
 
 #: Safety valves: a bubble can hold thousands of landable worlds, and neither
 #: the download nor the ring walk may run forever.
-_MAX_SEARCH_PAGES = 60
+#:
+#: The page cap is the API's own ceiling, derived rather than guessed.  Asking
+#: for one page past :data:`galaxy.SEARCH_MAX_RESULTS` is answered with an empty
+#: page, so a hand-written cap of sixty asked for 30 000 rows the endpoint never
+#: returns and then read the refusal as "the ring ended".
+_MAX_SEARCH_PAGES = SEARCH_MAX_PAGES
 _MAX_RINGS = 8
 
 #: Wall-clock budget for the ring walk.  Quality is the point, so the budget is
@@ -606,6 +612,50 @@ def plan_system_tour(
     return plan, ordered, notes
 
 
+def _score_bodies(
+    bodies: Iterable[Body],
+    scorer: Scorer,
+    *,
+    min_probability: float,
+    extended_atmospheres: bool,
+) -> list[BodyScore]:
+    """Gate, score and rank the bodies of one system, most likely first.
+
+    The tour planner and the corridor collector used to carry the same
+    twenty-six lines each.  Every change to the gate or to the tiering had to be
+    made twice, and the two copies could drift apart silently.
+    """
+    scored: list[BodyScore] = []
+    for body in bodies:
+        if not predicate.is_candidate(
+            atmosphere=body.atmosphere,
+            gravity=body.gravity,
+            temperature=body.temperature,
+            pressure=body.pressure,
+            subtype=body.subtype or predicate.HMC_SUBTYPE,
+            include_extended=extended_atmospheres,
+        ):
+            continue
+        probability = scorer.probability(body)
+        if probability < min_probability:
+            continue
+        scored.append(
+            BodyScore(
+                body=body,
+                probability=probability,
+                tier=predicate.tier(
+                    atmosphere=body.atmosphere,
+                    gravity=body.gravity or 0.0,
+                    temperature=body.temperature or 0.0,
+                    pressure=body.pressure or 0.0,
+                    include_extended=extended_atmospheres,
+                ),
+            )
+        )
+    scored.sort(key=lambda item: -item.probability)
+    return scored
+
+
 def rank_systems(
     systems: dict[int, SystemRef],
     bodies: dict[int, list[Body]],
@@ -628,36 +678,14 @@ def rank_systems(
         system = systems.get(system_id)
         if system is None:
             continue
-        scored: list[BodyScore] = []
-        for body in candidates:
-            if not predicate.is_candidate(
-                atmosphere=body.atmosphere,
-                gravity=body.gravity,
-                temperature=body.temperature,
-                pressure=body.pressure,
-                subtype=body.subtype or predicate.HMC_SUBTYPE,
-                include_extended=extended_atmospheres,
-            ):
-                continue
-            probability = scorer.probability(body)
-            if probability < min_probability:
-                continue
-            scored.append(
-                BodyScore(
-                    body=body,
-                    probability=probability,
-                    tier=predicate.tier(
-                        atmosphere=body.atmosphere,
-                        gravity=body.gravity or 0.0,
-                        temperature=body.temperature or 0.0,
-                        pressure=body.pressure or 0.0,
-                        include_extended=extended_atmospheres,
-                    ),
-                )
-            )
+        scored = _score_bodies(
+            candidates,
+            scorer,
+            min_probability=min_probability,
+            extended_atmospheres=extended_atmospheres,
+        )
         if not scored:
             continue
-        scored.sort(key=lambda item: -item.probability)
         ranked.append(
             SystemCandidates(
                 system=system,
@@ -886,9 +914,21 @@ def _search_ring(
     if not callable(search):
         raise PlannerError("Источник данных не умеет искать тела по радиусу")
 
-    def fetch(page: int) -> list[Any]:
+    # ``clamped`` has to be asked for explicitly.  A page cut at the endpoint's
+    # ten-thousand-row ceiling and a page past the end of the ring are both
+    # empty, and only one of them means the walk is finished.  Fakes and older
+    # sources expose ``search_bodies`` alone, so the richer call is optional.
+    page_search = getattr(galaxy, "search_bodies_page", None)
+
+    def fetch(page: int) -> tuple[list[Any], bool]:
         _check_cancel(cancel)
-        return list(search(anchor, radius, page=page, size=SEARCH_PAGE_SIZE))
+        if not callable(page_search):
+            return (
+                list(search(anchor, radius, page=page, size=SEARCH_PAGE_SIZE)),
+                False,
+            )
+        result = page_search(anchor, radius, page=page, size=SEARCH_PAGE_SIZE)
+        return list(result.hits), bool(getattr(result, "clamped", False))
 
     hits: list[BodyHit] = []
     page = 0
@@ -908,9 +948,12 @@ def _search_ring(
             workers=_workers_for(galaxy),
         )
         short = False
-        for chunk in chunks:
+        clamped = False
+        for chunk, was_clamped in chunks:
             hits.extend(chunk)
-            if len(chunk) < SEARCH_PAGE_SIZE:
+            if was_clamped:
+                clamped = True
+            elif len(chunk) < SEARCH_PAGE_SIZE:
                 short = True
         page += len(batch)
         report(
@@ -918,6 +961,12 @@ def _search_ring(
             max_pages,
             f"Поиск тел от {anchor.name}: {len(hits)} планет",
         )
+        if clamped:
+            # The ring is cut at the ceiling, not read to its edge: report it as
+            # incomplete so the caller can say so instead of presenting a
+            # truncated read as a finished ring.
+            complete = False
+            break
         if short:
             complete = True
             break
@@ -1383,34 +1432,12 @@ def collect_candidates(
             bodies = galaxy.bodies(system.id64)
         except GalaxyError as exc:
             return [], str(exc)
-        scored: list[BodyScore] = []
-        for body in bodies:
-            if not predicate.is_candidate(
-                atmosphere=body.atmosphere,
-                gravity=body.gravity,
-                temperature=body.temperature,
-                pressure=body.pressure,
-                subtype=body.subtype or predicate.HMC_SUBTYPE,
-                include_extended=extended_atmospheres,
-            ):
-                continue
-            probability = scorer.probability(body)
-            if probability < min_probability:
-                continue
-            scored.append(
-                BodyScore(
-                    body=body,
-                    probability=probability,
-                    tier=predicate.tier(
-                        atmosphere=body.atmosphere,
-                        gravity=body.gravity or 0.0,
-                        temperature=body.temperature or 0.0,
-                        pressure=body.pressure or 0.0,
-                        include_extended=extended_atmospheres,
-                    ),
-                )
-            )
-        scored.sort(key=lambda item: -item.probability)
+        scored = _score_bodies(
+            bodies,
+            scorer,
+            min_probability=min_probability,
+            extended_atmospheres=extended_atmospheres,
+        )
         return scored, None
 
     inspected = _parallel_map(

@@ -5,7 +5,16 @@ import threading
 
 import pytest
 
-from stratum_desktop.galaxy import Body, GalaxyError, SystemRef
+from stratum_desktop.galaxy import (
+    SEARCH_MAX_PAGES,
+    SEARCH_MAX_RESULTS,
+    SEARCH_PAGE_SIZE,
+    Body,
+    BodyHit,
+    BodySearchPage,
+    GalaxyError,
+    SystemRef,
+)
 from stratum_desktop.model import PriorScorer
 from stratum_desktop.planner import (
     BodyScore,
@@ -14,6 +23,8 @@ from stratum_desktop.planner import (
     PlannerError,
     RoutePlan,
     SystemCandidates,
+    _MAX_SEARCH_PAGES,
+    _search_ring,
     collect_candidates,
     plan_route,
     route_progress,
@@ -934,3 +945,108 @@ def test_progress_is_one_monotone_bar_across_stages() -> None:
     assert fractions == sorted(fractions)
     assert all(total == 1000 for _, total, _ in seen)
     assert fractions[-1] > 0.99
+
+
+# --------------------------------------------------------------------------- #
+# The ten-thousand-row ceiling
+# --------------------------------------------------------------------------- #
+
+
+class CeilingGalaxy:
+    """A body search that stops at the endpoint's row ceiling.
+
+    Spansh refuses a page past the ceiling instead of returning an empty one.
+    An empty page used to mean "the ring ended", so a truncated ring was
+    reported as complete and the "read incompletely" note never appeared.
+    """
+
+    thread_safe = False
+
+    def __init__(self, *, short_page: int | None = None) -> None:
+        self.pages_asked: list[int] = []
+        self._short_page = short_page
+
+    def search_bodies(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> list[BodyHit]:
+        return list(
+            self.search_bodies_page(
+                reference, radius_ly, page=page, size=size
+            ).hits
+        )
+
+    def search_bodies_page(
+        self,
+        reference: SystemRef | str,
+        radius_ly: float,
+        *,
+        page: int = 0,
+        size: int = SEARCH_PAGE_SIZE,
+    ) -> BodySearchPage:
+        self.pages_asked.append(page)
+        if self._short_page is not None:
+            return BodySearchPage(
+                hits=self._hits(min(size, self._short_page), page, size),
+                total=None,
+                page=page,
+            )
+        if page * size >= SEARCH_MAX_RESULTS:
+            return BodySearchPage(hits=(), total=None, page=page, clamped=True)
+        return BodySearchPage(
+            hits=self._hits(size, page, size), total=None, page=page
+        )
+
+    @staticmethod
+    def _hits(count: int, page: int, size: int) -> tuple[BodyHit, ...]:
+        anchor = system(1, 0.0)
+        return tuple(
+            BodyHit(
+                body=candidate(page * size + index + 1, anchor.id64),
+                system=anchor,
+                distance=0.0,
+            )
+            for index in range(count)
+        )
+
+
+def _walk(galaxy: CeilingGalaxy, *, max_pages: int):
+    return _search_ring(
+        galaxy,
+        system(1, 0.0),
+        100.0,
+        max_pages=max_pages,
+        report=lambda _done, _total, _message: None,
+        cancel=None,
+    )
+
+
+def test_a_ring_cut_by_the_row_ceiling_is_not_reported_as_complete():
+    galaxy = CeilingGalaxy()
+
+    result = _walk(galaxy, max_pages=25)
+
+    assert result.complete is False, "a truncated ring must not look finished"
+    assert SEARCH_MAX_PAGES in galaxy.pages_asked
+    # The walk stopped at the ceiling instead of paging through refusals.
+    assert max(galaxy.pages_asked) < SEARCH_MAX_PAGES + 4
+
+
+def test_a_short_page_still_means_the_ring_ended():
+    galaxy = CeilingGalaxy(short_page=10)
+
+    result = _walk(galaxy, max_pages=25)
+
+    assert result.complete is True
+    # The whole first batch is requested before its shortness is seen, but the
+    # walk stops there: it never pages on to the cap.
+    assert len(galaxy.pages_asked) < 25
+
+
+def test_the_page_cap_is_derived_from_the_endpoint_ceiling():
+    assert SEARCH_MAX_PAGES == SEARCH_MAX_RESULTS // SEARCH_PAGE_SIZE
+    assert _MAX_SEARCH_PAGES == SEARCH_MAX_PAGES
