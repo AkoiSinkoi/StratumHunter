@@ -26,7 +26,9 @@ import httpx
 
 SPANSH_API = "https://spansh.co.uk/api"
 SPANSH_DOWNLOADS = "https://downloads.spansh.co.uk/galaxy.json.gz"
-INARA_API = "https://inara.cz/api/v1"
+#: The real endpoint is ``/inapi/v1/``; ``/api/v1/`` is a different path that
+#: answers 503, which used to make Inara look offline while it was up.
+INARA_API = "https://inara.cz/inapi/v1"
 EDSM_API = "https://www.edsm.net/api-v1/system"
 FRONTIER_API = "https://api.orerve.net/"
 FRONTIER_KEY = "frontier_api"

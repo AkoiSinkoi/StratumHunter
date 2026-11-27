@@ -112,6 +112,28 @@ def test_inara_without_a_key_still_counts_as_reachable() -> None:
     assert "нужен ключ" in inara.detail
 
 
+def test_the_inara_probe_uses_the_real_api_path() -> None:
+    # Regression: the constant pointed at /api/v1, which answers 503, so the
+    # status window reported Inara offline while Inara itself was up.
+    assert INARA_API.rstrip("/").endswith("/inapi/v1")
+
+
+def test_a_503_at_the_inara_root_is_reported_as_down() -> None:
+    # The old wrong path answered exactly this, so it must not read as healthy.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/search/systems"):
+            return httpx.Response(200)
+        if request.url.host == "inara.cz":
+            return httpx.Response(503)
+        return httpx.Response(200)
+
+    with client(handler) as http:
+        statuses = check_services(client=http)
+
+    inara = next(item for item in statuses if item.key == "inara_api")
+    assert inara.ok is False
+
+
 def test_network_errors_are_reported_not_raised() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no network")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QTimer, Qt, Signal
@@ -386,6 +387,7 @@ class RoutePage(QWidget):
         self.results.copy_requested.connect(self._copy_top)
         self.results.export_requested.connect(self._export)
         self.results.train_requested.connect(self._learn)
+        self.results.traffic_requested.connect(self._check_traffic)
         self.results.body_requested.connect(self._on_body_card)
         self.results.planet_activated.connect(self._planet_activated)
         self.arrival.review_requested.connect(self._review_arrival)
@@ -563,6 +565,46 @@ class RoutePage(QWidget):
         self, confirmations: dict[int, tuple[int, tuple[str, ...]]]
     ) -> None:
         self._confirmations = dict(confirmations)
+
+    def _check_traffic(self) -> None:
+        """Ask EDSM how busy the planned systems have been.
+
+        EDSM allows about one request a second, so this is slow by design and
+        runs only on the finished route, never during the calculation.  A
+        quiet system means the first-footfall bonus is probably still free.
+        """
+        runtime = self._runtime
+        if runtime is None:
+            self.notified.emit("Визиты доступны только с живым runtime")
+            return
+        if not self._snapshot or not self._snapshot.results:
+            self.notified.emit("Сначала рассчитайте маршрут")
+            return
+        self.notified.emit(
+            "Опрашиваю EDSM: около секунды на систему, подождите…"
+        )
+        # Qt paints the toast only after this slot returns, so let the event
+        # loop breathe before the blocking lookups.
+        QTimer.singleShot(0, self._run_traffic)
+
+    def _run_traffic(self) -> None:
+        runtime = self._runtime
+        if runtime is None:
+            return
+        answered = runtime.enrich_traffic()
+        if self._snapshot is not None:
+            self._snapshot = replace(self._snapshot, results=runtime.results)
+        self._on_results_rescored(
+            RouteOutcome(
+                plan=runtime.plan,
+                results=runtime.results,
+                picks=runtime.picks,
+            )
+        )
+        if answered == 0:
+            self.notified.emit(
+                "Визиты: EDSM не ответил. Колонка «Визиты» остаётся пустой."
+            )
 
     def _learn(self) -> None:
         runtime = self._runtime

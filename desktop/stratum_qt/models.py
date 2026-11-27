@@ -181,9 +181,14 @@ SYSTEM_COLUMNS: list[Column] = [
     Column("P, атм", 82, Qt.AlignCenter),
     Column("Атмосфера", 150),
     Column("До прибытия, ls", 110, Qt.AlignCenter),
-    Column("Вероятность", 98, Qt.AlignCenter),
+    # «Оценка», не «вероятность»: число условно — это шанс при условии, что
+    # тело попало в окно ветки, а не измеренная частота находок по галактике.
+    Column("Оценка", 98, Qt.AlignCenter),
     Column("Топ-10", 66, Qt.AlignCenter),
     Column("Найдено", 70, Qt.AlignCenter),
+    # Посещения по данным EDSM: 0 — почти наверняка не тронута, значит
+    # бонус за first footfall ещё свободен.
+    Column("Визиты", 84, Qt.AlignCenter),
 ]
 
 #: The Tk export contract: one row per scored body, not one row per system.
@@ -196,7 +201,7 @@ CSV_COLUMNS: list[Column] = [
     Column("g", 60, Qt.AlignCenter),
     Column("P, атм", 82, Qt.AlignCenter),
     Column("Атмосфера", 150),
-    Column("Вероятность", 98, Qt.AlignCenter),
+    Column("Оценка", 98, Qt.AlignCenter),
     Column("Класс", 82, Qt.AlignCenter),
     Column("До прибытия, ls", 110, Qt.AlignCenter),
     Column("Место в топ-10", 100, Qt.AlignCenter),
@@ -206,7 +211,7 @@ PLANET_COLUMNS: list[Column] = [
     Column("№", 40, Qt.AlignCenter),
     Column("Система", 190),
     Column("Планета", 200),
-    Column("Вероятность", 98, Qt.AlignCenter),
+    Column("Оценка", 98, Qt.AlignCenter),
     Column("Класс", 82, Qt.AlignCenter),
     Column("T, K", 70, Qt.AlignCenter),
     Column("g", 60, Qt.AlignCenter),
@@ -318,10 +323,25 @@ def system_rows(
                 f"{item.system_probability:.0%}" if item.bodies else "-",
                 f"#{rank}" if rank else "",
                 "",
+                _visits_cell(item.traffic),
             ]
         )
     accent = {11, 12}
     return rows, accent
+
+
+def _visits_cell(traffic: object) -> str:
+    """EDSM visit count for the systems table.
+
+    A dash means "not asked yet", not "zero visits": the lookup is optional and
+    slow (one request a second), so an absent answer must stay visibly absent.
+    """
+    total = getattr(traffic, "total", None)
+    if total is None:
+        return "—"
+    if getattr(traffic, "quiet", False):
+        return f"{total}"
+    return str(total)
 
 
 def planet_rows(

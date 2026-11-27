@@ -33,9 +33,13 @@ from .models import (
 from .theme import BODY, DISPLAY, PALETTE, rgba
 from .widgets import Badge, GlassCard, SelectField, ShipEmblem, StatTile
 
+#: Index of the editable "Найдено" column in ``SYSTEM_COLUMNS``.
+#: Kept as a name so adding a column cannot silently move the edit target.
+_FOUND_COLUMN = 13
+
 VERIFICATION_COLUMNS: list[Column] = [
     Column("Планета", 210),
-    Column("Вероятность", 95, Qt.AlignCenter),
+    Column("Оценка", 95, Qt.AlignCenter),
     Column("Приор", 80, Qt.AlignCenter),
     Column("Расхождение", 100, Qt.AlignCenter),
     Column("Почему проверить", 430),
@@ -252,6 +256,7 @@ class ResultsCard(GlassCard):
     copy_requested = Signal()
     export_requested = Signal()
     train_requested = Signal()
+    traffic_requested = Signal()
     body_requested = Signal()
     planet_activated = Signal(int)
 
@@ -307,7 +312,7 @@ class ResultsCard(GlassCard):
         self._systems_model = self._systems.set_spec(
             SYSTEM_COLUMNS,
             [],
-            editable_columns={13},
+            editable_columns={_FOUND_COLUMN},
             accent_columns={11, 12},
         )
         self._systems_model.dataChanged.connect(self._on_system_data_changed)
@@ -337,10 +342,22 @@ class ResultsCard(GlassCard):
         self._train.setObjectName("Ghost")
         self._train.setCursor(Qt.PointingHandCursor)
         self._train.clicked.connect(lambda: self.train_requested.emit())
+        # Visits cost one EDSM request per system, about a second each, so this
+        # is an explicit action rather than part of the calculation.
+        self._traffic = QPushButton("Проверить визиты")
+        self._traffic.setObjectName("Ghost")
+        self._traffic.setCursor(Qt.PointingHandCursor)
+        self._traffic.setToolTip(
+            "Спросить EDSM, сколько командиров заходило в эти системы. "
+            "0 визитов — вероятно, first footfall ещё свободен. "
+            "Около секунды на систему."
+        )
+        self._traffic.clicked.connect(lambda: self.traffic_requested.emit())
         actions.addWidget(self._export)
         actions.addWidget(self._copy)
         actions.addWidget(self._body)
         actions.addWidget(self._train)
+        actions.addWidget(self._traffic)
         actions.addStretch(1)
         self.body.addLayout(actions)
 
@@ -388,7 +405,9 @@ class ResultsCard(GlassCard):
         listed = ordered_results(self._snapshot, mode)
         self._system_ids = [item.system.id64 for item in listed]
         for row, item in zip(rows, listed):
-            row[13] = self._found_counts.get(item.system.id64, row[13])
+            row[_FOUND_COLUMN] = self._found_counts.get(
+                item.system.id64, row[_FOUND_COLUMN]
+            )
         self._systems.set_rows(rows, accent_columns=accent)
 
     def _on_system_data_changed(
@@ -397,7 +416,7 @@ class ResultsCard(GlassCard):
         _bottom_right,
         _roles=None,
     ) -> None:
-        if top_left.column() != 13:
+        if top_left.column() != _FOUND_COLUMN:
             return
         model = self._systems.model()
         if model is None:
