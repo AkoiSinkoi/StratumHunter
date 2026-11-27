@@ -5,9 +5,12 @@ from pathlib import Path
 
 from stratum_desktop.galaxy import Body
 from stratum_desktop.learning import (
+    GenusLabel,
     ObservationStore,
     SystemObservation,
     build_training_rows,
+    corpus_training_rows,
+    load_genus_corpus,
     load_seed,
     observation_training_rows,
     seed_training_rows,
@@ -408,3 +411,117 @@ def test_store_never_keeps_a_negative_count(tmp_path: Path) -> None:
     path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
     assert ObservationStore(path).load()[0].found == 0
+
+
+# --------------------------------------------------------------------------- #
+# The mined genus corpus (ADR-0003)
+# --------------------------------------------------------------------------- #
+
+
+def corpus_row(body_id: int, system_id: int, label: int, **overrides: object) -> dict:
+    payload: dict[str, object] = {
+        "id64": body_id,
+        "system_id64": system_id,
+        "name": f"Corpus {body_id}",
+        "subtype": "High metal content world",
+        "atmosphere": "Thin Carbon dioxide",
+        "gravity": 0.2,
+        "temperature": 181.0,
+        "pressure": 0.03,
+        "is_landable": True,
+        "label": label,
+        "observed_at": "2026-05-01T00:00:00Z",
+        "system_region": "Inner Orion Spur",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_corpus_loader_reads_labels_and_time(tmp_path: Path) -> None:
+    path = tmp_path / "corpus.jsonl"
+    path.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in (
+                corpus_row(1, 10, 1),
+                corpus_row(2, 10, 0),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    labels = load_genus_corpus(path)
+
+    assert [item.label for item in labels] == [1, 0]
+    assert labels[0].observed_at == "2026-05-01T00:00:00Z"
+    assert labels[0].region == "Inner Orion Spur"
+
+
+def test_corpus_loader_skips_rows_without_identity(tmp_path: Path) -> None:
+    path = tmp_path / "corpus.jsonl"
+    path.write_text(
+        json.dumps(corpus_row(0, 10, 1))
+        + "\n"
+        + json.dumps(corpus_row(5, 0, 1))
+        + "\n"
+        + json.dumps(corpus_row(6, 10, 1))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert len(load_genus_corpus(path)) == 1
+
+
+def test_corpus_loader_ignores_a_damaged_line(tmp_path: Path) -> None:
+    path = tmp_path / "corpus.jsonl"
+    path.write_text(
+        "not json\n" + json.dumps(corpus_row(1, 10, 1)) + "\n",
+        encoding="utf-8",
+    )
+
+    assert len(load_genus_corpus(path)) == 1
+
+
+def test_corpus_rows_keep_the_label_and_the_group() -> None:
+    labels = [
+        GenusLabel(body=body(1, 10), label=1, observed_at="2026-05-01T00:00:00Z"),
+        GenusLabel(body=body(2, 10), label=0, observed_at="2026-05-02T00:00:00Z"),
+    ]
+
+    rows = corpus_training_rows(labels)
+
+    assert [row.label for row in rows] == [1, 0]
+    assert {row.group for row in rows} == {10}
+    assert rows[0].observed_at == "2026-05-01T00:00:00Z"
+
+
+def test_corpus_rows_drop_bodies_outside_the_gate_by_default() -> None:
+    # The scorer is never asked about a body the gate rejected, so training on
+    # one would teach a distribution it cannot be scored against.  Measured on
+    # the Sol corpus those rows are all negatives just under 165 K.
+    labels = [
+        GenusLabel(body=body(1, 10), label=1),
+        GenusLabel(
+            body=body(2, 10, temperature=120.0),
+            label=0,
+        ),
+    ]
+
+    gated = corpus_training_rows(labels)
+    everything = corpus_training_rows(labels, inside_gate_only=False)
+
+    assert len(gated) == 1
+    assert gated[0].label == 1
+    assert len(everything) == 2
+
+
+def test_build_training_rows_includes_the_corpus() -> None:
+    labels = [GenusLabel(body=body(3, 30), label=1)]
+
+    rows, used = build_training_rows([body(1, 10)], [], labels)
+
+    assert used == 0
+    assert len(rows) == 2
+    assert rows[0].label == 1
+    assert rows[1].label == 1

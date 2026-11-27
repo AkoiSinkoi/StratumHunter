@@ -65,6 +65,10 @@ class DatasetReport:
     #: candidate.  They are how a scanned-and-empty world outside the gate gets
     #: into training at all.
     from_journal: int = 0
+    #: Rows mined from Spansh DSS genus lists (ADR-0003).  Genus-level, not
+    #: species-level, and kept in their own counter so the training tab can say
+    #: which kind of evidence the model actually saw.
+    corpus_rows: int = 0
     seed_rows: int = 0
     skipped_unlabelled: int = 0
     skipped_stale_label: int = 0
@@ -119,12 +123,28 @@ class DatasetReport:
             systems=len({row.group for row in rows}),
         )
 
+    def with_corpus(self, corpus_rows: Sequence[TrainingRow]) -> DatasetReport:
+        """Append the mined genus corpus, counted apart from seed and feedback."""
+        rows = self.rows + tuple(corpus_rows)
+        weights = (
+            self.row_weights + (1.0,) * len(corpus_rows)
+            if self.row_weights
+            else ()
+        )
+        return replace(
+            self,
+            rows=rows,
+            row_weights=weights,
+            corpus_rows=len(corpus_rows),
+            systems=len({row.group for row in rows}),
+        )
+
     def composition_lines(self) -> tuple[str, ...]:
         """The dataset shape the training tab and refusal dialog both show."""
         lines = [
             f"Размечено тел: {self.labelled}; строк обучения: {self.used} "
-            f"(seed {self.seed_rows}, feedback {self.feedback_rows}, "
-            f"из журнала {self.from_journal}); "
+            f"(seed {self.seed_rows}, корпус Spansh {self.corpus_rows}, "
+            f"feedback {self.feedback_rows}, из журнала {self.from_journal}); "
             f"систем: {self.systems}.",
             f"Классы: +{self.positives} / −{self.negatives}.",
             "Пропущено: "

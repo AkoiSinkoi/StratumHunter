@@ -87,6 +87,8 @@ from stratum_desktop.learning import (
     ObservationStore,
     SeedEnvelopeSummary,
     SystemObservation,
+    corpus_training_rows,
+    load_genus_corpus,
     load_seed,
     merge_observations,
     seed_envelope_summary,
@@ -372,6 +374,9 @@ class StratumRuntime(QObject):
         self.warnings.extend(self.ship_store.warnings)
         self.seed = load_seed()
         self.seed_summary: SeedEnvelopeSummary = seed_envelope_summary(self.seed)
+        #: Genus-level labels mined from Spansh DSS results (ADR-0003).  They
+        #: give the fit a negative class before the first live tour.
+        self.corpus = load_genus_corpus()
 
         self.feedback_store: FeedbackStore | None = None
         self.feedback_error = ""
@@ -1260,6 +1265,7 @@ class StratumRuntime(QObject):
         wrapper :meth:`learning_dataset` adopts the state.
         """
         seed_rows = seed_training_rows(self.seed)
+        corpus_rows = corpus_training_rows(self.corpus)
         history = FeedbackHistory()
         feedback_error = ""
         if self.feedback_store is not None:
@@ -1275,10 +1281,10 @@ class StratumRuntime(QObject):
                 history,
                 reviews=self.reviews,
                 weighting=self.settings.ips_weighting,
-            ).with_seed(seed_rows)
+            ).with_seed(seed_rows).with_corpus(corpus_rows)
         except (OSError, FeedbackError, ValueError) as exc:
             feedback_error = str(exc)
-            dataset = DatasetReport().with_seed(seed_rows)
+            dataset = DatasetReport().with_seed(seed_rows).with_corpus(corpus_rows)
         return list(dataset.rows), dataset, labels, history, feedback_error
 
     def learning_dataset(

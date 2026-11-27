@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "file": "spansh_genus_labels.jsonl",
+  "generated_at": "2026-11-27T11:53:04+00:00",
+  "rows": 1395,
+  "positives": 603,
+  "negatives": 792,
+  "systems": 950,
+  "sha256": "10eec5551a5750949289517ac942b865cb63ffcbc8489739243baeec2084bfa0",
+  "reference": [
+    "Sol",
+    "Colonia",
+    "Shinrarta Dezhra",
+    "Lave"
+  ],
+  "radius_ly": 120.0,
+  "step_ly": 20.0,
+  "genus": "Stratum",
+  "source": {
+    "name": "Spansh public API",
+    "endpoint": "https://spansh.co.uk/api/bodies/search",
+    "filter": "non-empty genuses (completed DSS), HMC landable worlds"
+  },
+  "limits": [
+    "genus level: the eight Stratum species are indistinguishable",
+    "no DSS completion flag exists; a non-empty genus list is the evidence",
+    "players DSS what interests them, so the sample is biased"
+  ]
+}

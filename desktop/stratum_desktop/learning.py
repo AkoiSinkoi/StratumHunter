@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import filter as predicate
 from .filter import normalise_atmosphere
 from .galaxy import Body
 from .model import (
@@ -53,6 +54,9 @@ from .schema import (
 from .settings import resource_path
 
 SEED_FILE = "data/seed_positives.jsonl"
+
+#: Genus-level labels mined from Spansh DSS results; see ADR-0003.
+CORPUS_FILE = "data/spansh_genus_labels.jsonl"
 
 
 @dataclass
@@ -193,6 +197,98 @@ class ObservationStore:
         if self.path.exists():
             self.path.unlink()
         self._preserved = []
+
+
+@dataclass(frozen=True, slots=True)
+class GenusLabel:
+    """One DSS genus label mined from Spansh (ADR-0003).
+
+    ``body`` carries only the fields known before FSS.  ``label`` is 1 when the
+    published genus list contains Stratum and 0 when a completed DSS lists
+    genera without it.  A body without a genus list never becomes a label, so
+    "no data" stays unknown rather than turning into a negative.
+    """
+
+    body: Body
+    label: int
+    observed_at: str = ""
+    region: str = ""
+
+
+def load_genus_corpus(path: Path | None = None) -> list[GenusLabel]:
+    """Read the mined genus corpus shipped next to the seed."""
+    target = path or resource_path(CORPUS_FILE)
+    if not target.is_file():
+        return []
+    labels: list[GenusLabel] = []
+    try:
+        with target.open("r", encoding="utf-8-sig") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    payload = json.loads(line)
+                except ValueError:
+                    # One damaged line must not cost the whole corpus.
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                body = Body.from_dict(payload)
+                if body.id64 <= 0 or body.system_id64 <= 0:
+                    continue
+                labels.append(
+                    GenusLabel(
+                        body=body,
+                        label=1 if int(payload.get("label") or 0) else 0,
+                        observed_at=str(payload.get("observed_at") or ""),
+                        region=str(payload.get("system_region") or ""),
+                    )
+                )
+    except OSError:
+        return []
+    return labels
+
+
+def corpus_training_rows(
+    labels: list[GenusLabel], *, inside_gate_only: bool = True
+) -> list[TrainingRow]:
+    """Turn mined genus labels into training rows with the frozen transform.
+
+    ``inside_gate_only`` defaults to true because the scorer never sees a body
+    outside the gate: both ``rank_systems`` and ``collect_candidates`` call
+    ``is_candidate`` first.  Training on out-of-gate bodies would teach the
+    model a distribution it can never be asked about -- measured on the Sol
+    corpus, those 100 rows are all negatives clustered just under 165 K and
+    they flip the holdout Brier from a win into a loss.  They stay in the file;
+    only the training view is restricted, so the decision is reversible and
+    testable.
+    """
+    rows: list[TrainingRow] = []
+    for item in labels:
+        if inside_gate_only and not _in_gate(item.body):
+            continue
+        rows.append(
+            TrainingRow(
+                features=extract_features(item.body),
+                label=item.label,
+                group=item.body.system_id64 or _group_from_name(item.body.name),
+                observed_at=item.observed_at,
+            )
+        )
+    return rows
+
+
+def _in_gate(body: Body) -> bool:
+    """The same gate the planner applies before it scores anything."""
+    return predicate.is_candidate(
+        atmosphere=body.atmosphere,
+        gravity=body.gravity,
+        temperature=body.temperature,
+        pressure=body.pressure,
+        subtype=body.subtype or predicate.HMC_SUBTYPE,
+        include_extended=True,
+    )
 
 
 def load_seed(path: Path | None = None) -> list[Body]:
@@ -391,10 +487,14 @@ def _rank(bodies: list[Body], probabilities: list[float]) -> list[Body]:
 
 
 def build_training_rows(
-    seed: list[Body], observations: list[SystemObservation]
+    seed: list[Body],
+    observations: list[SystemObservation],
+    corpus: list[GenusLabel] | None = None,
 ) -> tuple[list[TrainingRow], int]:
+    """Seed positives + mined genus labels + the commander's own counts."""
     observed_rows, systems_used = observation_training_rows(observations)
-    return seed_training_rows(seed) + observed_rows, systems_used
+    corpus_rows = corpus_training_rows(corpus or [])
+    return seed_training_rows(seed) + corpus_rows + observed_rows, systems_used
 
 
 def _observation_key(observation: SystemObservation) -> int:
@@ -501,10 +601,14 @@ def _as_names(value: Any) -> list[str]:
 
 
 __all__ = [
+    "CORPUS_FILE",
+    "GenusLabel",
     "ObservationStore",
     "SystemObservation",
     "build_training_rows",
     "confirmed_positives",
+    "corpus_training_rows",
+    "load_genus_corpus",
     "load_seed",
     "merge_observations",
     "observation_training_rows",
