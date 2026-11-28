@@ -185,15 +185,32 @@ def is_hmc_subtype(value: object) -> bool:
 def normalise_atmosphere(value: object) -> str:
     """Return the canonical atmosphere name, or the cleaned text if unknown.
 
-    Spansh spells the rich branches with a hyphen (``Thin Carbon dioxide-rich``,
-    ``Thin Water-rich``), while the rule pack and the journal write a space.
-    Collapsing both separators here keeps the gate from silently dropping every
-    rich-atmosphere body.
+    Three spellings of the same branch reach this function, and all three used
+    to miss the rule table:
+
+    * the rule pack writes ``Thin Sulphur dioxide``;
+    * the journal writes ``thin sulfur dioxide atmosphere`` -- lowercase, the
+      American ``sulfur``, and a trailing `` atmosphere``.  A journal-sourced
+      body therefore collapsed to ``atm_other`` in ``extract_features``, scored
+      0.01 from the prior instead of 0.89, and was told "атмосфера вне ветки"
+      after FSS.  Measured on 2026-11-28: 90 of 205 feedback rows were encoded
+      that way, 184 of them as ``atm_other``;
+    * Spansh writes the rich branches with a hyphen (``Thin Carbon dioxide-rich``,
+      ``Thin Water-rich``) while the rule pack uses a space.
+
+    Collapsing separators, the `` atmosphere`` suffix and the sulphur/sulfur
+    spelling here keeps the gate from silently dropping real candidates.
     """
     if value is None:
         return ""
     text = " ".join(str(value).replace("_", " ").replace("-", " ").split())
-    return _ATMOSPHERE_LOOKUP.get(text.casefold(), text)
+    folded = text.casefold()
+    # The journal appends " atmosphere" to every value ("thin ammonia
+    # atmosphere"); the rule table never carries it.
+    folded = folded.removesuffix(" atmosphere").strip()
+    # IUPAC spells it sulfur, the rule pack and Spansh use sulphur.
+    folded = folded.replace("sulfur", "sulphur")
+    return _ATMOSPHERE_LOOKUP.get(folded, text)
 
 
 def is_candidate_atmosphere(

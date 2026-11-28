@@ -75,6 +75,10 @@ class DatasetReport:
     skipped_missing_plan: int = 0
     skipped_missing_candidate: int = 0
     skipped_legacy_features: int = 0
+    #: Rows whose plan carried another feature version and were rebuilt from the
+    #: journal instead of being dropped.  Reported separately so a version bump
+    #: is visible in the composition lines rather than silently changing them.
+    rebuilt_from_journal: int = 0
     skipped_missing_features: int = 0
     skipped_reviewed: int = 0
     systems: int = 0
@@ -158,6 +162,11 @@ class DatasetReport:
             f"Версия признаков: {FEATURES_VERSION}; "
             f"версия меток: {self.label_version}.",
         ]
+        if self.rebuilt_from_journal:
+            lines.append(
+                f"Пересчитано из журнала после смены версии признаков: "
+                f"{self.rebuilt_from_journal}."
+            )
         if self.weighting_note:
             lines.append(self.weighting_note)
         else:
@@ -412,6 +421,7 @@ def build_feedback_dataset(
         "no_plan": 0,
         "no_candidate": 0,
         "legacy": 0,
+        "rebuilt": 0,
         "no_features": 0,
         "reviewed": 0,
         "from_journal": 0,
@@ -440,20 +450,22 @@ def build_feedback_dataset(
             plans_by_id=plans_by_id,
             plans_by_system=plans_by_system,
         )
-        if plan is not None and plan.features_version != FEATURES_VERSION:
-            counters["legacy"] += 1
-            continue
+        stale_features = plan is not None and plan.features_version != FEATURES_VERSION
         match = _candidate_for(plan, label.body_name) if plan is not None else None
         rank = 0
         features: tuple[float, ...] | None = None
         from_journal = False
-        if match is not None:
+        if match is not None and not stale_features:
             rank, _probability, frozen = match
             features = frozen
         else:
-            # No frozen vector: this body was never a candidate of the plan.
-            # Rebuilding it from the journal is what lets a scanned-and-empty
-            # world outside the gate become a negative at all.
+            # Either there is no frozen vector (this body was never a candidate
+            # of the plan), or the frozen one was built by another feature
+            # version.  Rebuilding from the journal is what lets a
+            # scanned-and-empty world outside the gate become a negative at all,
+            # and it is also what rescues a row whose plan predates a fix: the
+            # observation keeps the raw numbers, so the row survives a version
+            # bump instead of being thrown away.
             observation = _observation_for(label, visits_by_id)
             features = (
                 _features_from_observation(observation)
@@ -461,10 +473,15 @@ def build_feedback_dataset(
                 else None
             )
             if features is None:
-                counters["no_plan" if plan is None else "no_candidate"] += 1
+                if stale_features:
+                    counters["legacy"] += 1
+                else:
+                    counters["no_plan" if plan is None else "no_candidate"] += 1
                 continue
             from_journal = True
             counters["from_journal"] += 1
+            if stale_features:
+                counters["rebuilt"] += 1
         if not _valid_features(features):
             counters["no_features"] += 1
             continue
@@ -503,6 +520,7 @@ def build_feedback_dataset(
         skipped_missing_plan=counters["no_plan"],
         skipped_missing_candidate=counters["no_candidate"],
         skipped_legacy_features=counters["legacy"],
+        rebuilt_from_journal=counters["rebuilt"],
         skipped_missing_features=counters["no_features"],
         skipped_reviewed=counters["reviewed"],
         systems=len({row.group for row in rows}),

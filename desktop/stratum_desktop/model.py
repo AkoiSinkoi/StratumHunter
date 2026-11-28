@@ -64,7 +64,13 @@ FEATURE_NAMES: tuple[str, ...] = (
 #: Version of the frozen feature vector.  Bump it whenever ``FEATURE_NAMES``
 #: or ``extract_features`` changes meaning: plans and models from another
 #: version must not be silently mixed.
-FEATURES_VERSION = 1
+#:
+#: 2 (2026-11-28): ``normalise_atmosphere`` now strips the journal's
+#: " atmosphere" suffix and maps ``sulfur`` to ``sulphur``.  Before this, any
+#: body whose atmosphere came from the game journal carried ``atm_other=1``
+#: instead of its branch flag -- 175 of 206 live rows.  The numbers are the same
+#: physics; the encoding is not, so old vectors cannot be mixed with new ones.
+FEATURES_VERSION = 2
 
 # Samples below these floors are not enough to claim a fitted model: the app
 # keeps the prior instead of publishing numbers nobody should trust.
