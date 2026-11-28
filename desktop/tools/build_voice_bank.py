@@ -51,6 +51,15 @@ RATE = ""
 #: Slightly raised pitch reads as more alert without sounding synthetic.
 PITCH = "+0Hz"
 
+#: How many times one phrase is retried inside a single run.
+#:
+#: ``NoAudioReceived`` is not a property of the text: the same sentence fails
+#: ten times in a row and then succeeds on the eleventh, while a neighbouring
+#: one passes first time.  Measured on the shipped bank, two phrases needed 4
+#: and 9 rounds of the whole build to produce audio at all.  A build-time tool
+#: can afford to grind; the app never calls this.
+ATTEMPTS = 12
+
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -79,7 +88,7 @@ async def _speak(text: str, voice: str, target: Path) -> None:
     if PITCH:
         options["pitch"] = PITCH
     last: Exception | None = None
-    for attempt in range(4):
+    for attempt in range(ATTEMPTS):
         try:
             communicate = edge_tts.Communicate(text, voice, **options)
             await communicate.save(str(target))
@@ -118,6 +127,20 @@ async def _speak_all(
     return failures
 
 
+def _has_audio(path: Path) -> bool:
+    """A phrase counts as generated only when the file has bytes in it.
+
+    ``edge-tts`` can answer with an empty stream and still leave the file
+    behind: the run reports success, ``save()`` returns, and the phrase is
+    silent forever.  Size is the cheapest reliable signal, and it makes the
+    existing "skip what is already there" rule safe to keep.
+    """
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def build(
     *,
     voices: dict[str, str],
@@ -142,7 +165,9 @@ def build(
             directory.mkdir(parents=True, exist_ok=True)
         for phrase in phrases:
             path = directory / f"{phrase.stem}.mp3"
-            if not check and (overwrite or not path.is_file()):
+            # Retry empty files as well as absent ones: a previous run may have
+            # left a 0-byte file that would otherwise be skipped as "done".
+            if not check and (overwrite or not _has_audio(path)):
                 jobs.append((phrase.text, voice, path))
 
     if jobs:
@@ -166,7 +191,7 @@ def build(
         entries: dict[str, dict[str, object]] = {}
         for phrase in phrases:
             path = directory / f"{phrase.stem}.mp3"
-            if path.is_file():
+            if _has_audio(path):
                 size = path.stat().st_size
                 total_bytes += size
                 entries[phrase.key] = {
@@ -178,7 +203,10 @@ def build(
             else:
                 entries[phrase.key] = {"file": f"{phrase.stem}.mp3", "missing": True}
                 if check:
-                    print(f"  НЕТ ФАЙЛА {folder}/{phrase.stem}.mp3", file=sys.stderr)
+                    state = "ПУСТОЙ" if path.is_file() else "НЕТ ФАЙЛА"
+                    print(
+                        f"  {state} {folder}/{phrase.stem}.mp3", file=sys.stderr
+                    )
         manifest_voices[folder] = {"voice": voice, "phrases": entries}
 
     print(

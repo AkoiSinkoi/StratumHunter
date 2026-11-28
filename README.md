@@ -41,7 +41,7 @@ inject input, automate hotkeys or touch the game's files.
 | **Колонии** (Colonization) | Claimable systems inside the game's 15 ly rule: anchor system, result limit, branch extension (`Продолжить ветку` / `Новая ветка`), claim rules, anchor stations and candidates. A hop over 15 ly is refused by the domain object, not by the screen. |
 | **Статистика** (Stats) | Current session, credits earned (`За сессию`, `Первая находка ×5`, `За 30 дней`, `Лучший день`), the 30-day series from `observations.jsonl`, the per-stratum price and `Новая сессия`. |
 | **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply stays disabled because of a data gate (fewer than 20 labels, empty holdout), not because of a stub. |
-| **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, game journal and terraform sections. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`. |
+| **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, narration, game journal and terraform sections. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`. The narration card picks one of two pre-recorded voices (Дмитрий / Светлана); nothing is synthesised at runtime, so the game session never waits for a network call. |
 
 Application window title: `Stratum Hunter 0.1.0` (the version comes from
 `stratum_desktop.__version__`). There is one window, one runtime and one shared
@@ -166,8 +166,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **919 tests** across `desktop\tests` (39 files); expected result
-  `919 passed`, exit 0.
+* `pytest` — **922 tests** across `desktop\tests` (41 files); expected result
+  `922 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -225,7 +225,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (39 files, 919 tests)
+│   ├── tests/                       pytest suite (41 files, 922 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   └── route_accuracy_report.py build the route accuracy report

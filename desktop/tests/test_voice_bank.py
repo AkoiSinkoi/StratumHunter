@@ -163,6 +163,46 @@ def test_a_complete_bank_reports_no_gaps(tmp_path: Path) -> None:
     assert bank.has(phrase_for_verdict(ADVICE_STRATUM_BACTERIA))
 
 
+def test_an_empty_file_counts_as_missing(tmp_path: Path) -> None:
+    # edge-tts answers some requests with an empty stream and still leaves a
+    # file behind.  Measured on the shipped bank: six phrases were 0 bytes while
+    # the summary claimed "22 из 22".
+    keys = [phrase.key for phrase in all_phrases()]
+    _write_bank(tmp_path, "dmitry", keys)
+    silent = phrase_for_verdict(ADVICE_STRATUM_BACTERIA)
+    (tmp_path / "dmitry" / f"{silent.stem}.mp3").write_bytes(b"")
+
+    bank = load_voice_bank("dmitry", root=tmp_path)
+
+    assert bank.has(silent) is False
+    assert bank.path_for(silent) is None
+    assert bank.missing() == [silent.key]
+    assert bank.summary().endswith(f"{len(keys) - 1} из {len(all_phrases())} фраз")
+
+
+def test_a_voice_with_only_empty_files_is_not_offered(tmp_path: Path) -> None:
+    _write_bank(tmp_path, "dmitry", ["signals_1"])
+    (tmp_path / "svetlana").mkdir()
+    (tmp_path / "svetlana" / "signals_1.mp3").write_bytes(b"")
+
+    assert available_voices(root=tmp_path) == ["dmitry"]
+
+
+def test_the_shipped_bank_has_audio_for_every_phrase() -> None:
+    # The build tool is supposed to guarantee this; the test is what makes the
+    # guarantee visible when a generation run silently produces an empty file.
+    phrases = all_phrases()
+    for voice in available_voices():
+        bank = load_voice_bank(voice)
+        assert bank.missing() == [], (
+            f"{voice}: нет звука для {bank.missing()}"
+        )
+        for phrase in phrases:
+            path = bank.path_for(phrase)
+            assert path is not None
+            assert path.stat().st_size > 0
+
+
 def test_a_missing_file_is_reported_not_silently_skipped(tmp_path: Path) -> None:
     keys = [phrase.key for phrase in all_phrases()][:-1]
     _write_bank(tmp_path, "dmitry", keys)

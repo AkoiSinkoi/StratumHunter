@@ -66,12 +66,23 @@ class VoiceBank:
         return self.directory / self.voice
 
     def path_for(self, phrase: Phrase) -> Path | None:
-        """The file for one phrase, or ``None`` when it was not generated."""
+        """The file for one phrase, or ``None`` when it was not generated.
+
+        A zero-byte file counts as missing.  ``edge-tts`` answers some requests
+        with an empty stream, which leaves the file in place but silent; testing
+        only ``is_file()`` reported a bank as complete while six phrases played
+        nothing at all.  Size is the cheap signal that catches it.
+        """
         name = self.files.get(phrase.key)
         if not name:
             return None
         candidate = self.voice_dir / name
-        return candidate if candidate.is_file() else None
+        try:
+            if candidate.stat().st_size <= 0:
+                return None
+        except OSError:
+            return None
+        return candidate
 
     def has(self, phrase: Phrase) -> bool:
         return self.path_for(phrase) is not None
@@ -140,13 +151,21 @@ def load_voice_bank(
 
 
 def available_voices(root: Path | None = None) -> list[str]:
-    """Voice keys that actually have audio on disk."""
+    """Voice keys that actually have audio on disk.
+
+    A folder whose every file is empty is not offered: choosing it would give
+    the player a voice that never speaks.
+    """
     directory = root or resource_path(VOICE_DIR)
     return [
         key
         for key in VOICES
         if (directory / key).is_dir()
-        and any((directory / key).glob("*.mp3"))
+        and any(
+            path.stat().st_size > 0
+            for path in (directory / key).glob("*.mp3")
+            if path.is_file()
+        )
     ]
 
 
