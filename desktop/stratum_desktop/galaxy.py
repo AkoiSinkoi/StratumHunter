@@ -130,6 +130,25 @@ class Body:
     tidally_locked: bool | None = None
     terraformable: bool | None = None
     semi_major_axis: float | None = None
+    #: Genera a detailed surface scan already confirmed on this body, as Spansh
+    #: reports them (``$Codex_Ent_Stratum_Genus_Name;`` and friends).  Empty
+    #: means "the catalogue has no genuses", which is not the same as "nobody
+    #: scanned this": a body nobody DSS'd simply has no entry.
+    genuses: tuple[str, ...] = ()
+    #: Biological signal count from the last FSS, when the catalogue has it.
+    biological_signals: int | None = None
+
+    @property
+    def scanned_by_someone(self) -> bool:
+        """True when a DSS report exists, so the first footfall is not ours.
+
+        ``genuses`` is written by ``SAASignalsFound``, which the game emits
+        after a detailed surface scan.  A body carrying genuses has therefore
+        been scanned by somebody else -- 2026-11-28 showed four bodies offered
+        to the tour with five genuses each, Stratum among them, hours after
+        that scan was published.
+        """
+        return bool(self.genuses)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -160,6 +179,8 @@ class Body:
             tidally_locked=_as_bool(data.get("tidally_locked")),
             terraformable=_as_bool(data.get("terraformable")),
             semi_major_axis=_as_float(data.get("semi_major_axis")),
+            genuses=_genuses(data.get("genuses")),
+            biological_signals=_as_int(data.get("biological_signals")),
         )
 
     @classmethod
@@ -191,6 +212,8 @@ class Body:
             ),
             terraformable=_as_terraformable(payload.get("terraforming_state")),
             semi_major_axis=_as_float(payload.get("semi_major_axis")),
+            genuses=_genuses(payload.get("genuses")),
+            biological_signals=_biological_signals(payload.get("signals")),
         )
 
 
@@ -2046,3 +2069,71 @@ def _as_terraformable(value: Any) -> bool | None:
     if not text:
         return None
     return text.startswith("terraformable")
+
+
+def _genuses(value: Any) -> tuple[str, ...]:
+    """Genus names from a Spansh row, normalised and de-duplicated.
+
+    Spansh is not consistent about the shape: the search endpoint returns
+    ``[{"name": "Stratum"}, ...]`` while the dump returns plain codes such as
+    ``"$Codex_Ent_Stratum_Genus_Name;"``.  Both are accepted, and the finished
+    tuple is a plain name either way.  An unexpected shape becomes an empty
+    tuple: "no genuses" is the honest reading of a field the catalogue did not
+    give.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    seen: list[str] = []
+    for item in value:
+        raw = item.get("name") if isinstance(item, dict) else item
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if text.startswith("$") and text.endswith(";"):
+            text = text[1:-1]
+        text = text.removeprefix("Codex_Ent_").removesuffix("_Genus_Name")
+        text = text.replace("_", " ").strip()
+        if text and text not in seen:
+            seen.append(text)
+    return tuple(seen)
+
+
+def _biological_signals(value: Any) -> int | None:
+    """Biological count from a Spansh ``signals`` field, or ``None``.
+
+    Two shapes exist.  The search endpoint sends a flat
+    ``[{"name": ..., "count": ...}]``; the dump sends a nested
+    ``{"signals": {"$SAA_SignalType_Biological;": N}}``.  Both are counted, and
+    mining or geological entries are ignored by their code.
+    """
+    entries: Any = None
+    if isinstance(value, dict):
+        entries = value.get("signals")
+        if isinstance(entries, dict):
+            total = 0
+            found = False
+            for key, raw in entries.items():
+                if "Biological" not in str(key):
+                    continue
+                number = _as_int(raw)
+                if number is not None:
+                    total += number
+                    found = True
+            return total if found else None
+    else:
+        entries = value
+    if not isinstance(entries, list):
+        return None
+    total = 0
+    found = False
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("Name") or "")
+        if "Biological" not in name:
+            continue
+        number = _as_int(item.get("count") or item.get("Count"))
+        if number is not None:
+            total += number
+            found = True
+    return total if found else None

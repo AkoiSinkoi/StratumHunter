@@ -213,6 +213,7 @@ def latest_journal_file(directory: Path | str | None) -> Path | None:
         return None
     newest: Path | None = None
     newest_stamp = -1.0
+    newest_name = ""
     try:
         candidates = list(root.iterdir())
     except OSError:
@@ -225,10 +226,98 @@ def latest_journal_file(directory: Path | str | None) -> Path | None:
             stamp = candidate.stat().st_mtime
         except OSError:
             continue
-        if stamp > newest_stamp:
+        # Files written in the same clock tick share an mtime; the name carries
+        # the session timestamp, so it settles the tie instead of leaving the
+        # choice to directory order.
+        if stamp > newest_stamp or (stamp == newest_stamp and name > newest_name):
             newest = candidate
             newest_stamp = stamp
+            newest_name = name
     return newest
+
+
+def journal_files(directory: Path | str | None) -> list[Path]:
+    """Every ``Journal.*.log`` in the folder, oldest first.
+
+    The live readings -- ship, fuel, current system -- must come from the newest
+    file only, or the snapshot would describe a session that ended hours ago.
+    The *history*, though, is the opposite case: a body sampled last session is
+    still finished, and re-offering it wastes hours.  This is the list for that.
+    """
+    if directory is None:
+        return []
+    root = Path(directory)
+    if not root.is_dir():
+        return []
+    found: list[tuple[str, Path]] = []
+    try:
+        candidates = list(root.iterdir())
+    except OSError:
+        return []
+    for candidate in candidates:
+        name = candidate.name
+        if not (name.startswith(JOURNAL_PREFIX) and name.endswith(JOURNAL_SUFFIX)):
+            continue
+        if not candidate.is_file():
+            continue
+        found.append((name, candidate))
+    # Name order, not mtime: the journal name carries the session timestamp, and
+    # a copied or restored file keeps a misleading mtime while its name does not.
+    found.sort()
+    return [path for _name, path in found]
+
+
+@dataclass(frozen=True, slots=True)
+class JournalHistory:
+    """What earlier sessions already finished, across every journal file.
+
+    ``VisitObservation`` keys are ``(system_id64, body name)``, the same shape
+    the planner filters with.  A body appears in :attr:`analysed` when the
+    commander completed an ``Analyse`` on it and in :attr:`footfalled` when a
+    ``Scan`` reported ``WasFootfalled``.  Both mean "do not offer this again".
+    """
+
+    files: int = 0
+    analysed: frozenset[tuple[int, str]] = frozenset()
+    footfalled: frozenset[tuple[int, str]] = frozenset()
+    error: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.files)
+
+
+def read_journal_history(
+    directory: Path | str | None = None, *, limit: int = 200
+) -> JournalHistory:
+    """Scan every journal in the folder for finished targets and taken bodies.
+
+    ``limit`` caps how many files are parsed, newest first: a commander with
+    two thousand files should not wait for all of them when the last fifty
+    already contain the current tour.  The newest files are the relevant ones.
+    """
+    paths = journal_files(_journal_root(directory))
+    if not paths:
+        return JournalHistory()
+    if limit > 0 and len(paths) > limit:
+        paths = paths[-limit:]
+    state = _JournalState()
+    files = 0
+    for path in paths:
+        try:
+            with path.open("rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        files += 1
+        for raw in data.split(b"\n"):
+            if raw.strip():
+                state.apply_line(raw.decode("utf-8-sig", errors="replace"))
+    snapshot = state.snapshot()
+    return JournalHistory(
+        files=files,
+        analysed=frozenset(snapshot.analysed_keys),
+        footfalled=frozenset(snapshot.footfalled_keys),
+    )
 
 
 @dataclass(frozen=True, slots=True)

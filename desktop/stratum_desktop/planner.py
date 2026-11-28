@@ -309,6 +309,7 @@ def plan_system_tour(
     labelled_systems: Collection[int] = (),
     footfalled: Collection[tuple[int, str]] = (),
     analysed: Collection[tuple[int, str]] = (),
+    sampled_bodies: Collection[str] = (),
     time_budget: float = TOUR_TIME_BUDGET,
     ask_more: Callable[[int, int], bool] | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -395,10 +396,17 @@ def plan_system_tour(
     analysed_keys = {
         (system_id, name.casefold()) for system_id, name in analysed
     }
+    #: Bodies EDDN shows biology submitted on, by name.  This is a neighbour's
+    #: find, not the commander's: the first footfall there is somebody else's,
+    #: so the bonus is gone.  It is a name-keyed set because the EDDN lookup is
+    #: per body name, not per system address.
+    sampled_names = {name.casefold() for name in sampled_bodies}
     #: Counts for the report: why the list is shorter than the bubble suggests.
     doubtful = 0
     taken_bodies = 0
     analysed_bodies = 0
+    sampled_bodies_seen = 0
+    dss_bodies_seen = 0
     deadline = clock() + time_budget if time_budget > 0 else math.inf
     timed_out = False
     #: The route takes ``max_systems``; training mode searches one extra for
@@ -474,6 +482,12 @@ def plan_system_tour(
                 if key in analysed_keys:
                     analysed_bodies += 1
                     continue
+                if body.name.casefold() in sampled_names:
+                    sampled_bodies_seen += 1
+                    continue
+                if body.scanned_by_someone:
+                    dss_bodies_seen += 1
+                    continue
                 bucket.append(body)
                 known.add(body.id64)
         ranked = [
@@ -524,6 +538,16 @@ def plan_system_tour(
         notes.append(
             f"Отброшено планет: {analysed_bodies} — "
             "Stratum Tectonicas уже найден (журнал)"
+        )
+    if sampled_bodies_seen:
+        notes.append(
+            f"Отброшено планет: {sampled_bodies_seen} — "
+            "биологию здесь уже сдавали (EDDN)"
+        )
+    if dss_bodies_seen:
+        notes.append(
+            f"Отброшено планет: {dss_bodies_seen} — "
+            "DSS уже сделан кем-то (роды в каталоге)"
         )
     if timed_out:
         notes.append(

@@ -52,6 +52,7 @@ from stratum_desktop.connectivity import (
     check_services,
     default_statuses,
 )
+from stratum_desktop.eddn import EddnClient
 from stratum_desktop.feedback import (
     FeedbackError,
     FeedbackHistory,
@@ -75,6 +76,7 @@ from stratum_desktop.journal import (
     JournalSnapshot,
     default_journal_directory,
     probe_directory,
+    read_journal_history,
 )
 from stratum_desktop.labeling import (
     BodyLabel,
@@ -2303,10 +2305,11 @@ class StratumRuntime(QObject):
         snapshot = self.journal_snapshot
         scorer = self.scorer
         labels = self.label_report
+        directory = self.journal_directory()
 
         def work() -> RouteOutcome:
             return self._calculate_route(
-                settings, start_name, jump, scorer, snapshot, labels
+                settings, start_name, jump, scorer, snapshot, labels, directory
             )
 
         task = _Task(work)
@@ -2316,6 +2319,45 @@ class StratumRuntime(QObject):
         self._launch(task)
         return True
 
+    def _eddn_sampled(self, plan: object, results: object) -> set[str]:
+        """Bodies in the plan where EDDN shows somebody already submitted biology.
+
+        Returns an empty set when EDDN cannot be reached: an unreachable service
+        must never silently turn into "nobody sampled here", and it must not
+        block the route either.  The reason is reported through ``notified`` so
+        the commander sees why the check did not happen.
+        """
+        names: list[str] = []
+        seen: set[str] = set()
+        for group in results or ():
+            for body in getattr(group, "bodies", ()) or ():
+                name = str(getattr(body, "name", "") or "")
+                if name and name not in seen:
+                    seen.add(name)
+                    names.append(name)
+        if not names:
+            return set()
+
+        sampled: set[str] = set()
+        try:
+            with EddnClient() as client:
+                for name in names:
+                    if self._cancel.is_set():
+                        break
+                    self.route_progress.emit(
+                        None, f"EDDN: проверяю {name}"
+                    )
+                    history = client.body(name)
+                    if history.sampled:
+                        sampled.add(name)
+        except Exception as exc:  # noqa: BLE001 - never block a route
+            self.notified.emit(
+                f"EDDN недоступен, проверка сделанных находок пропущена: "
+                f"{type(exc).__name__}"
+            )
+            return set()
+        return sampled
+
     def _calculate_route(
         self,
         settings: Settings,
@@ -2324,6 +2366,7 @@ class StratumRuntime(QObject):
         scorer: Scorer,
         snapshot: JournalSnapshot | None,
         labels: LabelReport,
+        directory: Path | None = None,
     ) -> RouteOutcome:
         galaxy: Galaxy | None = None
         try:
@@ -2344,27 +2387,61 @@ class StratumRuntime(QObject):
             if warning:
                 raise PlannerError(warning)
 
-            if callable(getattr(galaxy, "search_bodies", None)):
-                plan, results, tour_notes = plan_system_tour(
-                    galaxy,
-                    start,
-                    jump,
-                    scorer,
-                    min_probability=settings.min_probability,
-                    min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
-                    extended_atmospheres=settings.extended_atmospheres,
-                    footfalled=(
-                        snapshot.footfalled_keys if snapshot is not None else ()
-                    ),
-                    analysed=(
-                        snapshot.analysed_keys if snapshot is not None else ()
-                    ),
-                    training_mode=settings.training_mode,
-                    labelled_systems=labelled_system_ids(labels),
-                    ask_more=self._ask_more_time,
-                    progress=self._emit_progress,
-                    cancel=self._cancel,
+            # The live snapshot carries this session only.  Everything the
+            # commander finished in earlier files is still finished, so the tour
+            # is filtered against the whole journal history: measured on
+            # 2026-11-28, the newest file alone knew 2 confirmed targets where
+            # the history knew 42, and the tour re-offered bodies already
+            # sampled or already footfalled.
+            history = read_journal_history(directory)
+            footfalled = set(
+                snapshot.footfalled_keys if snapshot is not None else ()
+            ) | set(history.footfalled)
+            analysed = set(
+                snapshot.analysed_keys if snapshot is not None else ()
+            ) | set(history.analysed)
+            if history.files:
+                notes.append(
+                    f"История журналов: {history.files} файл(ов), "
+                    f"подтверждено {len(analysed)} тел, занято {len(footfalled)}"
                 )
+
+            if callable(getattr(galaxy, "search_bodies", None)):
+                def plan_once(sampled: tuple[str, ...] = ()):
+                    return plan_system_tour(
+                        galaxy,
+                        start,
+                        jump,
+                        scorer,
+                        min_probability=settings.min_probability,
+                        min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
+                        extended_atmospheres=settings.extended_atmospheres,
+                        footfalled=tuple(footfalled),
+                        analysed=tuple(analysed),
+                        sampled_bodies=sampled,
+                        training_mode=settings.training_mode,
+                        labelled_systems=labelled_system_ids(labels),
+                        ask_more=self._ask_more_time,
+                        progress=self._emit_progress,
+                        cancel=self._cancel,
+                    )
+
+                plan, results, tour_notes = plan_once()
+
+                # EDDN is asked after the plan, not during the search: the
+                # search reads hundreds of bodies and only the offered ones
+                # matter.  A body whose biology was already submitted by
+                # somebody else has lost its first-footfall bonus, so the plan
+                # is rebuilt once with those bodies excluded.  One extra pass,
+                # only when something was actually found.
+                sampled = self._eddn_sampled(plan, results)
+                if sampled:
+                    notes.append(
+                        f"EDDN: биология уже сдана на {len(sampled)} тел(ах) — "
+                        "план пересчитан без них"
+                    )
+                    plan, results, tour_notes = plan_once(tuple(sorted(sampled)))
+
                 notes.extend(tour_notes)
                 self.route_progress.emit(
                     None,

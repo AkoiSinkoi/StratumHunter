@@ -9,6 +9,7 @@ and an unoptimised order looks like a long evening instead of a bug.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -741,6 +742,39 @@ def test_a_planet_with_a_completed_target_sample_is_not_a_candidate() -> None:
 
     assert [item.system.name for item in results] == ["S2"]
     assert any("Stratum Tectonicas уже найден" in note for note in notes)
+
+
+def test_a_body_the_catalogue_already_scanned_is_not_a_candidate() -> None:
+    # ``genuses`` in Spansh comes from a DSS somebody else made, so the first
+    # footfall there is not the commander's.  This is the check that would have
+    # saved ten bodies on 2026-11-28: the tour offered four bodies of
+    # Drojeae HK-P c22-13 that already had five genera each, Stratum among them.
+    systems = [system(index, 0.0, index * 9.0) for index in range(4)]
+    bodies = {
+        item.id64: [
+            replace(
+                body(item.id64 * 10, item.id64),
+                genuses=("Stratum", "Bacterial"),
+            )
+            if item.name == "S2"
+            else body(item.id64 * 10, item.id64)
+        ]
+        for item in systems
+    }
+    galaxy = SearchGalaxy(systems, bodies)
+    start = galaxy.find_system("S0")
+    assert start is not None
+
+    _plan, results, notes = plan_system_tour(
+        galaxy,
+        start,
+        10.0,
+        PriorScorer(),
+        max_systems=1,
+    )
+
+    assert [item.system.name for item in results] != ["S2"]
+    assert any("DSS уже сделан" in note for note in notes)
 
 
 def test_a_planet_missing_from_the_journal_is_kept() -> None:
