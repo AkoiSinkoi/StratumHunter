@@ -59,6 +59,13 @@ try {
     Set-Content -Path $stampFile -Value $stampText.Trim() -Encoding UTF8 -NoNewline
     Write-Host "  build stamp: $($stampText.Trim())" -ForegroundColor DarkGray
 
+    # PyInstaller names the bundled file after the source file, so the stamp has
+    # to be staged under the name version.py looks for: build.txt.
+    $stampDir = Join-Path $env:TEMP "stratum_stamp"
+    New-Item -ItemType Directory -Path $stampDir -Force | Out-Null
+    $stampTarget = Join-Path $stampDir "build.txt"
+    Copy-Item $stampFile $stampTarget -Force
+
     & $Python -m PyInstaller `
         --noconfirm `
         --clean `
@@ -66,7 +73,7 @@ try {
         --windowed `
         --name StratumHunter `
         --add-data "$data;stratum_desktop/data" `
-        --add-data "$stampFile;stratum_desktop" `
+        --add-data "$stampTarget;stratum_desktop" `
         --exclude-module tkinter `
         --exclude-module _tkinter `
         --distpath dist `
