@@ -31,7 +31,7 @@ inject input, automate hotkeys or touch the game's files.
   dash or a demo number. The offline demo adapters are used only when a page is
   opened without a live runtime.
 
-## The seven pages
+## The eight pages
 
 | Page | What it does |
 | --- | --- |
@@ -39,14 +39,31 @@ inject input, automate hotkeys or touch the game's files.
 | **Нейтрон** (Neutron) | Start and destination system, jump range, `Использовать нейтронные звёзды`. Totals and a jump table built from the Spansh generic plotter. Jump range is validated locally (1–200 ly) before a job is queued. |
 | **Терраформ** (Terraform) | Radius search over the game's own `terraforming_state` flag: start system, radius, result limit, body subtype, landing filter and a local arrival-distance ceiling. Body list with selection. |
 | **Колонии** (Colonization) | Claimable systems inside the game's 15 ly rule: anchor system, result limit, branch extension (`Продолжить ветку` / `Новая ветка`), claim rules, anchor stations and candidates. A hop over 15 ly is refused by the domain object, not by the screen. |
+| **Добыча** (Mining) | Two modes. *Rings* lists what Spansh says each ring holds, by mineral, so a `MetalRich` ring can be chosen for Monazite before the jump. *Surface* counts planetary mining locations per body and says plainly that the mineral inside is unknown until the commander lands — neither Spansh nor EDDN publishes it. |
 | **Статистика** (Stats) | Current session, credits earned (`За сессию`, `Первая находка ×5`, `За 30 дней`, `Лучший день`), the 30-day series from `observations.jsonl`, the per-stratum price and `Новая сессия`. |
-| **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply stays disabled because of a data gate (fewer than 20 labels, empty holdout), not because of a stub. |
-| **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, narration, game journal and terraform sections. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`. The narration card picks one of two pre-recorded voices (Дмитрий / Светлана); nothing is synthesised at runtime, so the game session never waits for a network call. |
+| **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply is disabled until a candidate passes the time holdout; it is not a stub. |
+| **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, game journal, terraform and updates. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`, plus `Проверить обновления` / `Скачать и установить`. |
 
-Application window title: `Stratum Hunter 0.1.0` (the version comes from
+Application window title: `Stratum Hunter 0.2.0` (the version comes from
 `stratum_desktop.__version__`). There is one window, one runtime and one shared
 `SettingsStore`; a theme change rebuilds the shell while keeping the current
 page, typed numbers and calculated results.
+
+## What does not work yet
+
+Named here rather than left to be discovered, because a public README should not
+promise what the build does not do:
+
+- **Narration is inert.** The settings card offers a voice and 44 recorded
+  phrases (two voices) ship inside the EXE, but nothing plays them:
+  `narrator.py` and `player.py` do not exist. The choice is saved and has no
+  effect.
+- **First-footfall detection is indirect.** EDDN does not publish
+  `WasFootfalled` — the field exists only in the local journal — so the tour
+  filters on what can be proven instead: a detailed scan already in the
+  catalogue, a biology sample submitted to the codex, and the commander's own
+  journal history. A body where somebody landed without scanning still looks
+  free.
 
 ## Requirements
 
@@ -88,7 +105,7 @@ packaged binary:
 .\dist\StratumHunter.exe --selftest --selftest-report .\selftest.txt
 ```
 
-Other flags: `--version` (prints `0.1.0`). A crash is appended with its full
+Other flags: `--version` (prints `0.2.0`). A crash is appended with its full
 traceback to `error.log` in the data directory before the error dialog appears.
 
 ## Build the EXE
@@ -105,12 +122,23 @@ fails the build on any non-zero exit. `-SkipTests` skips the pytest step only.
 
 `desktop\dist\` is in `.gitignore`, so the binary is rebuilt, never committed.
 
-> **The `dist\StratumHunter.exe` currently in this working tree is stale.**
-> It is 18.37 MB, dated 2026-11-18, SHA256
-> `624B548E09E6C19B2681035D1B263F1F3AAF257FE6DD87A2CA80FC8E67C403E5`, and the
-> `dist\selftest-final.txt` next to it reports `PASS (18/18)` — a pre-Qt (Tk)
-> build with 18 checks instead of the current 21. Rebuild it with
-> `build_exe.ps1` before handing it to anyone. See `HANDOFF.md` §1 and §4.
+The build stamps the commit it came from into the executable, and the settings
+card shows it (version and build). That is what the updater compares: a
+hand-written version number alone cannot tell two builds of `0.2.0` apart. A
+build made with uncommitted changes says `dirty`, so a stamped build is never
+mistaken for a released one.
+
+## Updating
+
+The repository is public, so the app needs no token. **Настройки → Обновления**
+offers `Проверить обновления` (reads the newest GitHub release) and
+`Скачать и установить` (downloads the released `.exe`, verifies its size and the
+SHA256 the release publishes, then replaces itself and restarts).
+
+The swap needs a frozen build: Windows locks a running executable, so a small
+detached helper waits for the process to exit, moves the new file over the old
+one and starts it again. Running from source refuses the swap instead of
+overwriting `python.exe`.
 
 ## Where the data lives
 
@@ -166,8 +194,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **922 tests** across `desktop\tests` (41 files); expected result
-  `922 passed`, exit 0.
+* `pytest` — **977 tests** across `desktop\tests` (46 files); expected result
+  `977 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -225,7 +253,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (41 files, 922 tests)
+│   ├── tests/                       pytest suite (46 files, 977 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   └── route_accuracy_report.py build the route accuracy report
@@ -241,20 +269,39 @@ StratumHunter/                       repository root
 │   ├── ui-composition.md            page composition and the Qt migration record
 │   ├── roadmap.md                   stage status
 │   ├── learning-loop.md             the feedback loop and label rules
-│   ├── live-analysis.md             findings of the live tour
+│   ├── external-data-sources.md     why each outside source exists
 │   ├── mode-stage1-plan.md          modes M-1..M-5
 │   ├── seed-provenance.md           where the 204 seed finds came from
-│   ├── center-route.md/.json        the route to Sagittarius A*
-│   ├── stage-1-route.md/.json       stage 2 route sheets
-│   ├── route-accuracy.html          static route accuracy report
-│   └── adr/                         0001-modular-monolith.md, 0002-multi-mode-workspaces.md
+│   ├── pretraining.md               the Spansh genus corpus
+│   ├── deploy.md, phase0.md         the legacy server tree
+│   └── adr/                         0001-modular-monolith.md, 0002-multi-mode-workspaces.md,
+│                                    0003-spansh-genus-labels.md, 0004-voice-narrator.md
 ├── server/                          legacy galaxy API (not used by the app)
 ├── client/                          placeholder from the server phase
 ├── shared/                          placeholder from the server phase
-├── sandbox/singularity/             unrelated research sandbox
-├── HANDOFF.md                       resume point, environment notes, file map
 └── README.md                        this file
 ```
+
+## What is not in this repository
+
+Working notes that used to live here were moved to the **private** repository
+`AkoiSinkoi/StratumHunter-private` on 2026-11-29 and cut from this repository's
+history with `git filter-repo`. They are not linked: from a public README a link
+to a private repository is a 404 for everyone.
+
+| Document | Why it is private |
+|---|---|
+| `HANDOFF.md` | machine state, drive layout, profile paths |
+| `docs/live-analysis.md` | the commander's own tours, with system coordinates |
+| `docs/center-route`, `docs/stage-1-route`, `docs/stage-2-route`, `docs/tour-*` | route sheets and tour results |
+| `docs/route-accuracy.html` and its `-facts`/`-status` scripts | built from those tours |
+| `docs/todo.md`, `docs/open-issues.md` | live work state |
+| `docs/edsm-traffic.md`, `docs/eddn-odyssey.md`, `docs/model-vs-prior.md`, `docs/signature-logic-review.md`, `docs/neutrondancer-review.md`, `docs/srvsurvey-review.md` | research notes tied to those tours |
+| `transfer/` | a setup pack containing absolute paths of the owner's machine |
+| `sandbox/singularity/` | unrelated research sandbox, not part of the product |
+
+`.gitignore` lists every one of them, so a stray copy cannot drift back in.
+
 
 ## Legacy / not active
 
@@ -267,24 +314,21 @@ where the project came from.
 | `server/` | An earlier server-side design: FastAPI app, PostgreSQL schema, a streaming loader for the Spansh `galaxy.json.gz` dump, a JWT/API-key layer, an Inara push endpoint and a `pretraining/` loop (`server/app/pretraining/`, v0.2.0 in `server/pyproject.toml`). It has its own `server/tests` and `server/scripts/phase0_gate.py`. | **Not used by the desktop app.** The app talks to Spansh directly and imports nothing from `server/`; its acceptance items (a real PostgreSQL load, `phase0_gate.py`, live Inara/EDSM) were never closed here. `docs/deploy.md`, `docs/phase0.md` and `docs/pretraining.md` document this tree, not the EXE. |
 | `client/` | A placeholder README left over from that design ("journal parser, local SQLite state, API client and the in-game overlay", "intentionally not implemented in phase 0"). | Stub. The journal parser, SQLite state and UI all shipped in `desktop/` instead. |
 | `shared/` | A single `__init__.py` whose docstring calls itself "shared constants and models used by server and client". | Empty stub; nothing imports it. |
-| `sandbox/singularity/` | A separate research sandbox about what the limit of applicability of a classical description means in GR. Its own README says it does not belong to Stratum Hunter. | Unrelated, self-contained, imports nothing from the other trees. |
 
 The old root README used to describe a "phase 0.2" with a PostgreSQL schema, a
 `galaxy.json.gz` loader and FastAPI endpoints, and claimed that "phases 1..6 are
 not implemented yet". That described the `server/` branch. The desktop app is
-what exists: the tour planner, the model, the journal loop and the seven pages
+what exists: the tour planner, the model, the journal loop and the eight pages
 all live in `desktop/`.
 
 ## Verification status of this document
 
 Everything above about the desktop app was checked on this working tree on
-2026-11-27: Python, PySide6, httpx, pytest and PyInstaller versions were read
+2026-11-29: Python, PySide6, httpx, pytest and PyInstaller versions were read
 from `desktop\.venv`; `python -m stratum_qt --version` and
 `python -m stratum_qt --selftest` were executed; the test count came from
-`pytest --collect-only`; the `dist\` binary was inspected with `Get-Item` and
-`Get-FileHash`; every path in the layout tree was listed on disk.
+`pytest --collect-only`; the `dist\` binary was rebuilt with `build_exe.ps1`,
+inspected with `Get-FileHash`, and its packaged `--selftest` was run.
 
-Two things are deliberately *not* claimed: the full test suite was **not run**
-for this documentation pass (other work was touching the tree at the same time),
-and the `dist\` binary was **not** run. `HANDOFF.md` tracks the remaining
-unverified item — starting the rebuilt EXE on a machine without Python.
+The one item still not verified: starting the built EXE on a machine **without**
+Python.

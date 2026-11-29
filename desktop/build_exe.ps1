@@ -36,6 +36,29 @@ try {
 
     Write-Host "Building EXE..." -ForegroundColor Cyan
     $data = Join-Path $root "stratum_desktop\data"
+
+    # Stamp the commit into the build.  A hand-written version number cannot
+    # answer "is my copy older": two builds of 0.2.0 can differ by a week of
+    # fixes.  The stamp is what the settings card shows and what the updater
+    # compares, so it has to come from git, not from a variable someone forgot
+    # to bump.
+    $stampFile = Join-Path $env:TEMP "stratum_build_stamp.txt"
+    $commit = (& git -C $root rev-parse HEAD 2>$null)
+    $commitDate = (& git -C $root log -1 --format=%cI 2>$null)
+    if (-not $commit) {
+        $commit = "unknown"
+        $commitDate = ""
+        Write-Host "  no git commit available; the build is stamped 'unknown'" -ForegroundColor Yellow
+    }
+    $dirty = (& git -C $root status --porcelain 2>$null)
+    $stampText = "$commit $commitDate"
+    if ($dirty) {
+        $stampText = "$stampText dirty"
+        Write-Host "  working tree has uncommitted changes; the stamp says 'dirty'" -ForegroundColor Yellow
+    }
+    Set-Content -Path $stampFile -Value $stampText.Trim() -Encoding UTF8 -NoNewline
+    Write-Host "  build stamp: $($stampText.Trim())" -ForegroundColor DarkGray
+
     & $Python -m PyInstaller `
         --noconfirm `
         --clean `
@@ -43,6 +66,7 @@ try {
         --windowed `
         --name StratumHunter `
         --add-data "$data;stratum_desktop/data" `
+        --add-data "$stampFile;stratum_desktop" `
         --exclude-module tkinter `
         --exclude-module _tkinter `
         --distpath dist `
