@@ -228,6 +228,11 @@ class StatTile(QWidget):
     def set_value(self, text: str) -> None:
         self.value.setText(text)
 
+    def set_caption(self, text: str) -> None:
+        """Relabel the tile: one tile can mean "rings" or "surface" by mode."""
+        self.caption.setText(text.upper())
+
+
 
 def _ring_stops() -> tuple[tuple[float, str], ...]:
     return (

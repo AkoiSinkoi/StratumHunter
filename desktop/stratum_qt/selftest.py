@@ -234,8 +234,8 @@ def run_selftest(report_path: str | None = None) -> int:
 
         window = MainWindow(runtime=runtime)
         check(
-            "window has all seven pages",
-            window._stack.count() == 7,
+            "window has all eight pages",
+            window._stack.count() == 8,
             f"pages={window._stack.count()}",
         )
 

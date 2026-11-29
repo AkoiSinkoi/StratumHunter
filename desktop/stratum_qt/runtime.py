@@ -96,6 +96,7 @@ from stratum_desktop.learning import (
     seed_envelope_summary,
     seed_training_rows,
 )
+from stratum_desktop.mining import MiningReport, find_rings_near, find_surface_near
 from stratum_desktop.model import LogisticScorer, PriorScorer, Scorer, report
 from stratum_desktop.modes import RouteOptions
 from stratum_desktop.neutron import (
@@ -177,6 +178,16 @@ class TerraformOutcome:
     """A completed terraform search."""
 
     result: TerraformResult
+
+
+@dataclass
+class MiningOutcome:
+    """A completed mining search: rings, surface deposits, or both."""
+
+    report: MiningReport
+    mode: str = "rings"
+    centre: str = ""
+
 
 
 @dataclass
@@ -330,6 +341,10 @@ class StratumRuntime(QObject):
     terraform_failed = Signal(str)
     terraform_cancelled = Signal()
     terraform_progress = Signal(object, str)
+    mining_ready = Signal(object)           # MiningOutcome
+    mining_failed = Signal(str)
+    mining_cancelled = Signal()
+    mining_progress = Signal(object, str)
     colonization_ready = Signal(object)     # ColonizationOutcome
     colonization_failed = Signal(str)
     colonization_cancelled = Signal()
@@ -2105,6 +2120,128 @@ class StratumRuntime(QObject):
     def _terraform_cancelled(self) -> None:
         self._set_busy(False)
         self.terraform_cancelled.emit()
+
+    # -- mining ----------------------------------------------------------- #
+
+    def start_mining(
+        self,
+        start_name: str,
+        radius_ly: float,
+        *,
+        mode: str = "rings",
+        ring_class: str = "",
+        minerals: tuple[str, ...] = (),
+        require_known: bool = True,
+        limit_systems: int = 40,
+    ) -> bool:
+        """Search for mineable rings or surface deposits around a system.
+
+        Two modes, because they answer different questions: ``rings`` reads the
+        mineral list Spansh publishes per ring, ``surface`` counts planetary
+        mining locations on bodies.  Neither invents a mineral the catalogue
+        does not name.
+        """
+        if self._busy:
+            return False
+        if not self._require_api(
+            "Добыча",
+            "поиск колец и точек добычи идёт только через Spansh API. "
+            "Локальная база хранит лишь landable HMC и не содержит колец.",
+        ):
+            return False
+        if not start_name:
+            self.notified.emit("Укажите начальную систему")
+            return False
+        if radius_ly <= 0:
+            self.notified.emit("Радиус поиска должен быть больше нуля")
+            return False
+
+        self._cancel.clear()
+        self._set_busy(True)
+        self._active_job = "mining"
+        self.mining_progress.emit(None, "Соединение со Spansh…")
+
+        def work() -> MiningOutcome:
+            return self._search_mining(
+                start_name,
+                radius_ly,
+                mode=mode,
+                ring_class=ring_class,
+                minerals=minerals,
+                require_known=require_known,
+                limit_systems=limit_systems,
+            )
+
+        task = _Task(work, cancelled_types=(PlanCancelled,))
+        task.signals.finished.connect(self._mining_finished)
+        task.signals.failed.connect(self._mining_failed)
+        task.signals.cancelled.connect(self._mining_cancelled)
+        self._launch(task)
+        return True
+
+    def _search_mining(
+        self,
+        start_name: str,
+        radius_ly: float,
+        *,
+        mode: str,
+        ring_class: str,
+        minerals: tuple[str, ...],
+        require_known: bool,
+        limit_systems: int,
+    ) -> MiningOutcome:
+        galaxy: ApiGalaxy | None = None
+        try:
+            galaxy = self._open_api(
+                self.settings,
+                "Поиск добычи идёт только через Spansh API.",
+            )
+            centre = galaxy.find_system(start_name)
+            if centre is None:
+                raise GalaxyError(f"Система «{start_name}» не найдена")
+
+            self.mining_progress.emit(
+                None,
+                f"Ищу кольца вокруг {centre.name} в радиусе {radius_ly:g} св. лет…",
+            )
+            if mode == "surface":
+                report = find_surface_near(
+                    galaxy,
+                    centre,
+                    radius_ly,
+                    limit_systems=limit_systems,
+                    cancel=self._cancel,
+                )
+            else:
+                report = find_rings_near(
+                    galaxy,
+                    centre,
+                    radius_ly,
+                    wanted_class=ring_class,
+                    wanted_minerals=minerals,
+                    require_known=require_known,
+                    limit_systems=limit_systems,
+                )
+            return MiningOutcome(report=report, mode=mode, centre=centre.name)
+        finally:
+            if galaxy is not None:
+                galaxy.close()
+
+    def _mining_finished(self, outcome: MiningOutcome) -> None:
+        self._set_busy(False)
+        if self._cancel.is_set():
+            self.mining_cancelled.emit()
+            return
+        self.mining_result = outcome.report
+        self.mining_ready.emit(outcome)
+
+    def _mining_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.mining_failed.emit(message)
+
+    def _mining_cancelled(self) -> None:
+        self._set_busy(False)
+        self.mining_cancelled.emit()
 
     # -- colonisation ----------------------------------------------------- #
 

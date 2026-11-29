@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,6 +25,7 @@ from .runtime import StratumRuntime
 from .services_dialog import ServicesDialog
 from .settings_page import SettingsPage
 from .stats_page import StatsPage
+from .mining_page import MiningPage
 from .terraform_page import TerraformPage
 from .theme import PALETTE
 from .training_page import TrainingPage
@@ -62,9 +63,10 @@ class MainWindow(QMainWindow):
         ("neutron", 1),
         ("terraform", 2),
         ("colonization", 3),
-        ("stats", 4),
-        ("training", 5),
-        ("settings", 6),
+        ("mining", 4),
+        ("stats", 5),
+        ("training", 6),
+        ("settings", 7),
     )
 
     def __init__(self, runtime: StratumRuntime | None = None) -> None:
@@ -127,6 +129,7 @@ class MainWindow(QMainWindow):
         self.neutron_page = NeutronPage(runtime=self.runtime)
         self.terraform_page = TerraformPage(runtime=self.runtime)
         self.colonization_page = ColonizationPage(runtime=self.runtime)
+        self.mining_page = MiningPage(runtime=self.runtime)
         self.stats_page = StatsPage(runtime=self.runtime)
         self.training_page = TrainingPage(runtime=self.runtime)
         self.settings_page = SettingsPage(runtime=self.runtime)
@@ -135,6 +138,7 @@ class MainWindow(QMainWindow):
             "neutron": self.neutron_page,
             "terraform": self.terraform_page,
             "colonization": self.colonization_page,
+            "mining": self.mining_page,
             "stats": self.stats_page,
             "training": self.training_page,
             "settings": self.settings_page,
@@ -145,6 +149,10 @@ class MainWindow(QMainWindow):
         self._rail.selected.connect(self._show_page)
         self.route_page.review_requested.connect(self._open_training_review)
         self.settings_page.saved.connect(self._settings_saved)
+        #: The updater must close the application for the swap helper to run:
+        #: Windows keeps the running EXE locked, so the file cannot be replaced
+        #: while this process is alive.
+        self.settings_page.graceful_quit = self._quit_for_update
         self.settings_page.services_requested.connect(self._open_services)
         self.top_bar.services_requested.connect(self._open_services)
         for page in self._pages.values():
@@ -240,6 +248,22 @@ class MainWindow(QMainWindow):
         """Apply a theme the settings page just persisted."""
         if settings.theme != theme.PALETTE.name:
             self._apply_theme(settings.theme)
+
+    def _quit_for_update(self) -> None:
+        """Let the pending swap helper replace this executable.
+
+        Deferred by a moment so the toast that says "closing for the update"
+        reaches the screen before the window disappears.  The helper is already
+        running and waits for this PID to exit.
+        """
+        QTimer.singleShot(600, self._quit_now)
+
+    def _quit_now(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+        else:  # pragma: no cover - only when the window runs without an app
+            self.close()
 
     def _capture_theme_state(self) -> dict[str, object]:
         pages: dict[str, object] = {}

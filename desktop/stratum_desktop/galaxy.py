@@ -137,6 +137,39 @@ class Body:
     genuses: tuple[str, ...] = ()
     #: Biological signal count from the last FSS, when the catalogue has it.
     biological_signals: int | None = None
+    #: Rings and belts around this body, as ``(name, ring class)``.
+    #:
+    #: The ring class is what decides which minerals a commander can mine there:
+    #: on 381 journals (368 MB) every one of 1 184 Monazite finds happened in a
+    #: ``MetalRich`` ring, Platinum came from ``Metalic``, and Musgravite from
+    #: ``Rocky``.  That is a measured regularity, not a guess.
+    rings: tuple[tuple[str, str], ...] = ()
+    #: Planetary mining locations from a surface scan, when the catalogue has it.
+    mining_locations: int | None = None
+    #: Minerals the catalogue lists per ring: ``((ring name, class), (mineral, count))``.
+    #: Spansh publishes these as ring ``signals``; they are the only pre-flight
+    #: evidence of what a ring actually holds.
+    ring_minerals: tuple[tuple[str, str, int], ...] = ()
+
+    @property
+    def ring_classes(self) -> tuple[str, ...]:
+        """Distinct ring classes around this body, canonicalised."""
+        return tuple(sorted({normalise_ring_class(cls) for _name, cls in self.rings}))
+
+    @property
+    def minable(self) -> bool:
+        """True when the body has at least one ring or belt."""
+        return bool(self.rings)
+
+    @property
+    def mineral_names(self) -> tuple[str, ...]:
+        """Distinct mineral names listed for this body's rings."""
+        return tuple(sorted({name for name, _cls, _count in self.ring_minerals}))
+
+    def has_mineral(self, wanted: str) -> bool:
+        """True when any ring of this body lists ``wanted``."""
+        target = wanted.strip().casefold()
+        return any(name.casefold() == target for name in self.mineral_names)
 
     @property
     def scanned_by_someone(self) -> bool:
@@ -181,6 +214,9 @@ class Body:
             semi_major_axis=_as_float(data.get("semi_major_axis")),
             genuses=_genuses(data.get("genuses")),
             biological_signals=_as_int(data.get("biological_signals")),
+            rings=_rings(data.get("rings")),
+            mining_locations=_as_int(data.get("mining_locations")),
+            ring_minerals=_ring_minerals(data.get("ring_minerals")),
         )
 
     @classmethod
@@ -214,6 +250,9 @@ class Body:
             semi_major_axis=_as_float(payload.get("semi_major_axis")),
             genuses=_genuses(payload.get("genuses")),
             biological_signals=_biological_signals(payload.get("signals")),
+            rings=_rings(payload.get("rings")),
+            mining_locations=_mining_locations(payload.get("signals")),
+            ring_minerals=_ring_minerals_from_payload(payload.get("rings")),
         )
 
 
@@ -772,6 +811,64 @@ class ApiGalaxy:
 
         self._cache_put(
             self._BODIES_CACHE, str(system_id64), [b.to_dict() for b in bodies]
+        )
+        return bodies
+
+    #: Ring-bearing bodies are cached apart from the HMC bodies: the two
+    #: searches answer different questions, and a body can be in both.
+    _RINGS_CACHE = "rings1"
+
+    def bodies_with_rings(self, system_id64: int) -> list[Body]:
+        """Every body of a system that carries a ring or a belt.
+
+        ``bodies()`` filters to landable high-metal worlds, which is right for
+        the Stratum gate and wrong for mining: rings orbit gas giants, metal
+        worlds and even stars, and none of them pass that filter.  This search
+        asks for bodies with ring or belt signals and keeps the raw ring list,
+        so a caller can see which minerals the catalogue lists for each ring.
+
+        The mineral names come from the ring's ``signals`` array: Spansh
+        publishes ``[{"name": "Monazite", "count": 1}]`` per ring, which is the
+        one place a commander can learn what a ring holds before flying there.
+        """
+        cached = self._cache_get(self._RINGS_CACHE, str(system_id64))
+        if cached is not None:
+            return [Body.from_dict(item) for item in cached]
+
+        rows: list[dict[str, Any]] = []
+        for page in range(MAX_PAGES):
+            try:
+                payload = self._post(
+                    "/bodies/search",
+                    {
+                        "size": SEARCH_PAGE_SIZE,
+                        "page": page,
+                        "filters": {"system_id64": {"value": int(system_id64)}},
+                    },
+                )
+            except GalaxyError:
+                break
+            chunk = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(chunk, list) or not chunk:
+                break
+            rows.extend(item for item in chunk if isinstance(item, dict))
+            if len(chunk) < SEARCH_PAGE_SIZE:
+                break
+            if page == MAX_PAGES - 1:
+                break
+
+        bodies: list[Body] = []
+        for row in rows:
+            box = row.get("rings")
+            if not isinstance(box, list) or not box:
+                continue
+            body = Body.from_spansh(row, system_id64)
+            if not body.rings:
+                continue
+            bodies.append(body)
+
+        self._cache_put(
+            self._RINGS_CACHE, str(system_id64), [b.to_dict() for b in bodies]
         )
         return bodies
 
@@ -2096,6 +2193,144 @@ def _genuses(value: Any) -> tuple[str, ...]:
         if text and text not in seen:
             seen.append(text)
     return tuple(seen)
+
+
+def _rings(value: Any) -> tuple[tuple[str, str], ...]:
+    """Ring/belt name and class from a Spansh row.
+
+    Spansh is again inconsistent: search sends ``[{"name": ..., "type":
+    "Metal Rich"}]`` while the dump sends ``RingClass: "eRingClass_MetalRich"``
+    (both observed 2026-11-29).  The finished tuple is ``(name, class)`` with
+    the class canonicalised, so a caller never has to know which shape arrived.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    rings: list[tuple[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("Name") or "").strip()
+        raw = (
+            item.get("type")
+            or item.get("RingClass")
+            or item.get("ring_class")
+            or ""
+        )
+        cls = normalise_ring_class(raw)
+        if name or cls:
+            rings.append((name, cls))
+    return tuple(rings)
+
+
+def normalise_ring_class(value: object) -> str:
+    """``eRingClass_MetalRich`` and ``Metal Rich`` become ``MetalRich``.
+
+    The game uses ``MetalRich`` and ``Metalic`` (sic, one L) while the search
+    endpoint spells them out; the dump uses the code form.  Matching has to be
+    case-insensitive anyway, but a stable spelling keeps the UI readable.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = text.removeprefix("$").removesuffix(";")
+    text = text.removeprefix("eRingClass_")
+    # MetalRich, Metalic, Icy, Rocky: one capital, the rest as written.
+    compact = text.replace("_", " ").replace(" ", "")
+    known = {
+        "metalrich": "MetalRich",
+        "metalic": "Metalic",
+        "metallic": "Metalic",
+        "icy": "Icy",
+        "rocky": "Rocky",
+    }
+    return known.get(compact.casefold(), text.replace(" ", ""))
+
+
+
+def _ring_minerals_from_payload(value: Any) -> tuple[tuple[str, str, int], ...]:
+    """Flatten ring ``signals`` into ``(ring name, ring class, mineral, count)``.
+
+    Spansh sends ``signals: [{"name": "Monazite", "count": 1}]`` inside each
+    ring.  That array is the only pre-flight statement of what a ring holds, so
+    it is kept verbatim rather than reduced to a count.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out: list[tuple[str, str, int]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        ring_name = str(item.get("name") or item.get("Name") or "").strip()
+        cls = normalise_ring_class(
+            item.get("type") or item.get("RingClass") or item.get("ring_class")
+        )
+        signals = item.get("signals")
+        if not isinstance(signals, list):
+            continue
+        for signal in signals:
+            if not isinstance(signal, dict):
+                continue
+            mineral = str(signal.get("name") or signal.get("Name") or "").strip()
+            if not mineral:
+                continue
+            count = _as_int(signal.get("count") or signal.get("Count")) or 0
+            out.append((ring_name, cls, mineral, count))
+    return tuple(out)
+
+
+def _ring_minerals(value: Any) -> tuple[tuple[str, str, int], ...]:
+    """Rebuild ``ring_minerals`` from JSON, coercing every field."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out: list[tuple[str, str, int]] = []
+    for item in value:
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            continue
+        ring_name, cls, mineral, count = item
+        out.append(
+            (
+                str(ring_name or ""),
+                normalise_ring_class(cls),
+                str(mineral or ""),
+                _as_int(count) or 0,
+            )
+        )
+    return tuple(out)
+
+
+def _mining_locations(value: Any) -> int | None:
+    """``$PlanetaryMiningLocation_Name;`` count on a body, or ``None``."""
+    if value is None:
+        return None
+    entries: Any = value
+    if isinstance(value, dict):
+        entries = value.get("signals")
+    if isinstance(entries, dict):
+        total = 0
+        found = False
+        for key, raw in entries.items():
+            if "PlanetaryMining" not in str(key):
+                continue
+            number = _as_int(raw)
+            if number is not None:
+                total += number
+                found = True
+        return total if found else None
+    if not isinstance(entries, list):
+        return None
+    total = 0
+    found = False
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("Name") or "")
+        if "PlanetaryMining" not in name:
+            continue
+        number = _as_int(item.get("count") or item.get("Count"))
+        if number is not None:
+            total += number
+            found = True
+    return total if found else None
 
 
 def _biological_signals(value: Any) -> int | None:

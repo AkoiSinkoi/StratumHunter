@@ -16,7 +16,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -49,9 +49,14 @@ from stratum_desktop.terraform import (
     MAX_RADIUS_LY,
     SUBTYPES,
 )
+from stratum_desktop import __version__
+from stratum_desktop import updater
+from stratum_desktop.updater import UpdateState
+from stratum_desktop.version import build_stamp
 
 from .forms import (
     action_row,
+    body_text,
     checkbox,
     field,
     ghost_button,
@@ -61,7 +66,33 @@ from .forms import (
 )
 from .page_shell import PageScroll
 from .runtime import StratumRuntime
-from .widgets import GlassCard, SelectField
+from .widgets import GlassCard, SelectField, ThinProgress
+
+
+class _UpdateWorker(QThread):
+    """Download and verify a release without freezing the window.
+
+    ``updater.download`` is a 52 MB HTTP read with two checks; doing it on the
+    window thread would freeze the interface for the whole download and make the
+    "cancel" reflex useless.
+    """
+
+    progressed = Signal(float)
+    finished = Signal(object)  # Path | None
+
+    def __init__(self, release, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._release = release
+
+    def run(self) -> None:  # noqa: D401 - QThread entry point
+        target = updater.download_target(self._release.asset_name or "StratumHunter.exe")
+        path = updater.download(
+            self._release,
+            target,
+            progress=lambda value: self.progressed.emit(value),
+        )
+        self.finished.emit(path)
+
 
 _SOURCE_API = "api"
 _SOURCE_DATABASE = "database"
@@ -137,6 +168,7 @@ class SettingsPage(QWidget):
         shell.add_right(self._build_narration())
         shell.add_right(self._build_journal())
         shell.add_right(self._build_terraform())
+        shell.add_right(self._build_updates())
         shell.seal()
 
         if runtime is not None:
@@ -457,6 +489,121 @@ class SettingsPage(QWidget):
             )
         )
         return card
+
+    def _build_updates(self) -> GlassCard:
+        """Version, build, and the two buttons that act on a release.
+
+        The check runs on the window thread: it is one HTTP request and the card
+        must stay usable while it answers.  The download is a 52 MB file, so it
+        runs off-thread through ``_UpdateWorker``.
+        """
+        card = GlassCard()
+        card.add_header("Обновления")
+
+        self.version_label = body_text("")
+        card.body.addWidget(self.version_label)
+
+        self.update_button = ghost_button("Проверить обновления")
+        self.download_button = ghost_button("Скачать и установить")
+        self.download_button.setEnabled(False)
+        card.body.addWidget(action_row(self.update_button, self.download_button))
+
+        self.update_status = note("Проверка ещё не выполнялась.")
+        card.body.addWidget(self.update_status)
+        self.update_progress = ThinProgress()
+        card.body.addWidget(self.update_progress)
+        card.body.addWidget(
+            note(
+                "Новая версия скачивается с GitHub Releases и проверяется по "
+                "размеру и SHA256. Приложение закроется, заменит свой файл и "
+                "запустится заново."
+            )
+        )
+
+        self._update_state = UpdateState()
+        self._update_worker: _UpdateWorker | None = None
+        self.update_button.clicked.connect(self._check_updates)
+        self.download_button.clicked.connect(self._download_update)
+        self._refresh_version_label()
+        return card
+
+    # --------------------------------------------------------------- updates
+
+    def _refresh_version_label(self) -> None:
+        build = build_stamp()
+        self.version_label.setText(
+            f"Версия: {__version__}" + (f" · сборка {build}" if build else "")
+        )
+
+    def _check_updates(self) -> None:
+        self.update_button.setEnabled(False)
+        self.update_status.setText("Спрашиваю GitHub…")
+        self._update_state = updater.check(__version__, build_stamp())
+        state = self._update_state
+        self.update_button.setEnabled(True)
+        self.download_button.setEnabled(state.available and state.latest.has_asset)
+        lines = [state.message]
+        if state.latest.published_at:
+            lines.append(f"опубликовано: {state.latest.published_at}")
+        if state.available and state.checked_at:
+            lines.append(f"проверено: {state.checked_at}")
+        self.update_status.setText(" · ".join(line for line in lines if line))
+        if state.available:
+            self.notified.emit(f"Доступна версия {state.latest.tag}")
+        else:
+            self.notified.emit(state.message)
+
+    def _download_update(self) -> None:
+        state = self._update_state
+        if not state.available or not state.latest.has_asset:
+            self.notified.emit("Сначала проверьте обновления")
+            return
+        target = updater.current_executable()
+        if target is None:
+            self.notified.emit(
+                "Замена возможна только из собранного EXE, не из исходников"
+            )
+            return
+        self.download_button.setEnabled(False)
+        self.update_status.setText("Скачиваю новую версию…")
+        self.update_progress.start("Загрузка")
+
+        worker = _UpdateWorker(state.latest, self)
+        worker.progressed.connect(self._update_progress)
+        worker.finished.connect(self._update_downloaded)
+        self._update_worker = worker
+        worker.start()
+
+    def _update_progress(self, fraction: float) -> None:
+        self.update_progress.set_progress(
+            max(0, min(100, int(fraction * 100))), "Загрузка"
+        )
+
+    def _update_downloaded(self, path) -> None:
+        self.update_progress.stop()
+        self._update_worker = None
+        if not path:
+            self.update_status.setText(
+                "Загрузка не удалась или файл не прошёл проверку. "
+                "Попробуйте ещё раз."
+            )
+            self.download_button.setEnabled(True)
+            self.notified.emit("Обновление не загружено")
+            return
+        self.update_status.setText("Файл проверен. Закрываю приложение для замены…")
+        helper = updater.schedule_replace(Path(path))
+        if helper is None:
+            self.update_status.setText(
+                "Не удалось запустить замену файла. Новая версия лежит: "
+                f"{path}"
+            )
+            self.notified.emit("Замена файла не запустилась")
+            return
+        self.graceful_quit()
+
+    def graceful_quit(self) -> None:
+        """Hook: the window closes the application so the swap can run."""
+        self.notified.emit("Приложение закроется для установки обновления")
 
     # ------------------------------------------------------------------ state
 

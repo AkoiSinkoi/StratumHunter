@@ -197,7 +197,7 @@ class _RouteRuntime(QObject):
         self.cancelled = True
 
 
-def test_the_window_holds_all_seven_pages(qt_app, isolated_runtime) -> None:
+def test_the_window_holds_all_eight_pages(qt_app, isolated_runtime) -> None:
     window = MainWindow(runtime=isolated_runtime)
     try:
         assert window.runtime is isolated_runtime
@@ -207,11 +207,12 @@ def test_the_window_holds_all_seven_pages(qt_app, isolated_runtime) -> None:
             "neutron",
             "terraform",
             "colonization",
+            "mining",
             "stats",
             "training",
             "settings",
         ]
-        assert window._stack.count() == 7
+        assert window._stack.count() == 8
     finally:
         window.close()
         window.deleteLater()
@@ -222,7 +223,7 @@ def test_the_rail_has_no_logo_tile(qt_app, isolated_runtime) -> None:
     try:
         rail = window._rail
         assert rail.findChildren(QLabel) == []
-        assert len(rail._buttons) == 7
+        assert len(rail._buttons) == 8
         assert rail._buttons["route"].isChecked() is True
     finally:
         window.close()
@@ -834,7 +835,7 @@ def test_theme_switch_works_before_a_route_is_calculated(
         assert theme.PALETTE.name == "light"
         assert window.route_page.snapshot is None
         assert window.route_page.results._systems.model().rowCount() == 0
-        assert window._stack.count() == 7
+        assert window._stack.count() == 8
     finally:
         theme.use_theme("dark")
         qt_app.setStyleSheet(theme.stylesheet())
@@ -873,7 +874,7 @@ def test_theme_switch_applies_live_and_keeps_state(
         assert window._current_page == "settings"
         assert window.route_page is not old_route
         assert window.settings_page is not old_settings
-        assert window._stack.count() == 7
+        assert window._stack.count() == 8
 
         assert window.route_page.route_card.start_edit.text() == "Sol"
         assert float(window.route_page.route_card.jump_edit.text()) == 22.0

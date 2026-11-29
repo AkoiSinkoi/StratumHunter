@@ -274,6 +274,7 @@ class IconRail(QFrame):
         NavEntry("neutron", "✦", "Нейтрон"),
         NavEntry("terraform", "◉", "Терраформ"),
         NavEntry("colonization", "⬡", "Колонии"),
+        NavEntry("mining", "⛏", "Добыча"),
         NavEntry("stats", "▤", "Статистика"),
         NavEntry("training", "◫", "Обучение"),
         NavEntry("settings", "⚙", "Настройки"),
