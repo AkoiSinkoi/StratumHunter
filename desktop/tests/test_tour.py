@@ -507,7 +507,8 @@ def test_the_tour_marks_the_jumps_to_each_stop() -> None:
 
 def test_a_thin_ring_moves_the_anchor_outward() -> None:
     # Two jumps of 10 ly make a 20 ly ring: the first ring holds S0 and S1, so
-    # the anchor has to walk outward to reach S2, S3 and S4.
+    # the anchor has to walk outward to reach S2, S3 and S4.  This is the fixed
+    # radius behaviour, kept for a catalogue source that reads by name.
     systems = [system(index, 0.0, index * 12.0) for index in range(6)]
     bodies = {item.id64: [body(item.id64 * 10, item.id64)] for item in systems}
     galaxy = SearchGalaxy(systems, bodies)
@@ -520,6 +521,7 @@ def test_a_thin_ring_moves_the_anchor_outward() -> None:
         10.0,
         PriorScorer(),
         max_systems=4,
+        adaptive_radius=False,
     free_bodies=all_free(galaxy),)
 
     # S4 is 48 ly away: only a moved anchor can reach it.
@@ -528,6 +530,31 @@ def test_a_thin_ring_moves_the_anchor_outward() -> None:
     assert len(plan.systems) == 4
     anchors = {name for name, _radius, _page in galaxy.search_calls}
     assert "S2" in anchors
+
+
+def test_adaptive_mode_keeps_the_anchor_on_the_commander() -> None:
+    # Growing the radius while also moving the anchor outward covers a cone away
+    # from the commander, not the space around them.  Measured on live data: a
+    # ring anchored 172 ly out at radius 250 found 11 systems, while the same
+    # radius around the commander held 41.  In adaptive mode the anchor stays.
+    systems = [system(index, 0.0, index * 12.0) for index in range(6)]
+    bodies = {item.id64: [body(item.id64 * 10, item.id64)] for item in systems}
+    galaxy = SearchGalaxy(systems, bodies)
+    start = galaxy.find_system("S0")
+    assert start is not None
+
+    plan_system_tour(
+        galaxy,
+        start,
+        10.0,
+        PriorScorer(),
+        max_systems=4,
+        adaptive_radius=True,
+        free_bodies=all_free(galaxy),
+    )
+
+    anchors = {name for name, _radius, _page in galaxy.search_calls}
+    assert anchors == {"S0"}
 
 
 def test_the_tour_reports_the_systems_it_could_not_find() -> None:
@@ -631,6 +658,7 @@ def test_the_anchor_only_walks_through_new_systems() -> None:
 
     plan, results, notes = plan_system_tour(
         galaxy, start, 10.0, PriorScorer(), max_systems=10,
+        adaptive_radius=False,
     free_bodies=all_free(galaxy),)
 
     anchors: list[str] = []

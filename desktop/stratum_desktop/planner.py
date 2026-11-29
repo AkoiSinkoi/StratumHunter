@@ -63,6 +63,18 @@ TOUR_SYSTEMS = 10
 _MAX_SEARCH_PAGES = SEARCH_MAX_PAGES
 _MAX_RINGS = 8
 
+#: How much the radius grows when a ring did not fill the tour.
+_RADIUS_GROWTH = 1.6
+
+#: Hard ceiling for the widened radius, in light years.
+#:
+#: The point of widening is to find the sparse systems just past the surveyed
+#: edge, not to sweep a quarter of the galaxy: a 250 ly ring already answers
+#: "is there anything within a reasonable flight of here", and anything wider
+#: buries the result in irrelevant systems and risks the paging ceiling.  The
+#: commander set this number.
+_MAX_RADIUS_LY = 250.0
+
 #: Wall-clock budget for the ring walk.  Quality is the point, so the budget is
 #: generous: a minute of searching is fine, and the walk normally finishes far
 #: sooner.  It exists so a pathological ring cannot turn the calculation into
@@ -301,6 +313,13 @@ def plan_system_tour(
     max_systems: int = TOUR_SYSTEMS,
     route_cost: RouteCost = RouteCost(),
     ring_jumps: float = RING_JUMPS,
+    #: Grow the ring radius when a ring comes back thin.
+    #:
+    #: On by default: past the surveyed edge `ring_jumps * jump_range` can hold
+    #: one system or none, and a fixed radius would spend the whole budget reading
+    #: empty space and then report "no systems in range" while a slightly wider
+    #: ring had candidates.
+    adaptive_radius: bool = True,
     max_rings: int = _MAX_RINGS,
     max_pages: int = _MAX_SEARCH_PAGES,
     min_sol_distance: float = 0.0,
@@ -553,6 +572,17 @@ def plan_system_tour(
         ]
         if len(ranked) >= wanted:
             break
+        #: Widen the next ring when this one did not fill the tour.
+        #:
+        #: The ring width is `ring_jumps * jump_range`, sized for the bubble,
+        #: where every ring holds hundreds of systems.  Measuring the ring by the
+        #: systems it found is the wrong test: at the commander's current spot
+        #: ring 1 found 17 systems -- above any "thin" threshold -- and only 2
+        #: candidates, because most of those systems hold nothing the gate
+        #: accepts.  What matters is how many stops the tour still lacks, so the
+        #: radius grows whenever the ranked list is short of `wanted`.
+        if adaptive_radius and len(ranked) < wanted:
+            radius = min(radius * _RADIUS_GROWTH, _MAX_RADIUS_LY)
         if not found.complete:
             notes.append(
                 f"Радиус {radius:.0f} св. лет от {anchor.name} прочитан не "
@@ -561,16 +591,31 @@ def plan_system_tour(
         # Only a system screened for the first time may move the anchor: a
         # re-centring on known ground would search the same space again and add
         # nothing but the systems already rejected here.
+        #
+        # Except when the radius is being widened.  Moving the anchor outward
+        # while also growing the radius covers a cone away from the commander,
+        # not the space around them: measured at the current position, ring 2
+        # anchored 172 ly out at radius 250 found 11 systems where the same
+        # radius around the commander holds 41.  In adaptive mode the anchor
+        # stays put and the growing radius does the work; `seen` already keeps
+        # the overlap from re-screening a system.
         outward = _outward(start, fresh)
-        if outward is None or _from_start(start, outward) <= (
-            _from_start(start, anchor) + 1e-9
-        ):
+        if not adaptive_radius:
+            if outward is None or _from_start(start, outward) <= (
+                _from_start(start, anchor) + 1e-9
+            ):
+                notes.append(
+                    f"В радиусе {radius:.0f} св. лет от {anchor.name} новых "
+                    "подходящих систем нет"
+                )
+                break
+            anchor = outward
+        elif outward is None:
             notes.append(
                 f"В радиусе {radius:.0f} св. лет от {anchor.name} новых "
                 "подходящих систем нет"
             )
             break
-        anchor = outward
 
     if doubtful:
         notes.append(
