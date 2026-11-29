@@ -437,6 +437,108 @@ def test_route_page_cancels_a_live_calculation(qt_app) -> None:
         _close(page)
 
 
+def _journal_update(system: str):
+    """A journal poll that reports ``system`` as the current one."""
+    from stratum_desktop.journal import JournalSnapshot
+    from stratum_qt.runtime import JournalUpdate
+    from stratum_desktop.journal import JournalReadResult
+
+    snapshot = JournalSnapshot(system=system)
+    return JournalUpdate(
+        result=JournalReadResult(snapshot=snapshot),
+        confirmations={},
+        status=f"Журнал: {system}",
+    )
+
+
+def test_a_jump_moves_the_tour_and_copies_the_next_system(qt_app) -> None:
+    # The point of the automation: the commander jumps, the page follows, and
+    # the system to type into the galaxy map is already on the clipboard.
+    from PySide6.QtGui import QGuiApplication
+
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        snapshot = build_snapshot()
+        runtime.route_ready.emit(
+            RouteOutcome(snapshot.plan, snapshot.results, snapshot.picks)
+        )
+        hops = snapshot.plan.hops
+        page._leg = 0
+        page.route_card.show_leg(0)
+
+        runtime.journal_ready.emit(_journal_update(hops[1].system.name))
+        qt_app.processEvents()
+
+        assert page._leg == 1
+        assert page.route_card.system_select.currentIndex() == 1
+        assert QGuiApplication.clipboard().text() == hops[2].system.name
+        assert hops[2].system.name in page.route_card.buffer.text()
+    finally:
+        _close(page)
+
+
+def test_a_journal_system_off_the_route_changes_nothing(qt_app) -> None:
+    # A jump somewhere else must not silently rewrite the tour.
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    messages = _messages(page)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        snapshot = build_snapshot()
+        runtime.route_ready.emit(
+            RouteOutcome(snapshot.plan, snapshot.results, snapshot.picks)
+        )
+        page._leg = 0
+        page.route_card.show_leg(0)
+
+        runtime.journal_ready.emit(_journal_update("Somewhere Else AA-A a1"))
+        qt_app.processEvents()
+
+        assert page._leg == 0
+        assert page.route_card.system_select.currentIndex() == 0
+        assert not any("переключено" in text for text in messages)
+    finally:
+        _close(page)
+
+
+def test_a_detour_reports_the_new_leg_without_copying(qt_app) -> None:
+    # On the route but not adjacent: move there, but do not claim the next
+    # system is the target -- the commander may still be flying a detour.
+    from PySide6.QtGui import QGuiApplication
+
+    runtime = _RouteRuntime()
+    page = RoutePage(runtime=runtime)
+    messages = _messages(page)
+    try:
+        page.route_card.start_edit.setText("Sol")
+        page.route_card.jump_edit.setText("50")
+        page._calculate()
+        snapshot = build_snapshot()
+        runtime.route_ready.emit(
+            RouteOutcome(snapshot.plan, snapshot.results, snapshot.picks)
+        )
+        hops = snapshot.plan.hops
+        assert len(hops) > 3
+        page._leg = 0
+        page.route_card.show_leg(0)
+        QGuiApplication.clipboard().setText("sentinel")
+
+        runtime.journal_ready.emit(_journal_update(hops[3].system.name))
+        qt_app.processEvents()
+
+        assert page._leg == 3
+        assert QGuiApplication.clipboard().text() == "sentinel"
+        assert any("переключено" in text for text in messages)
+    finally:
+        _close(page)
+
+
 def test_tables_show_headers_before_the_first_result(qt_app) -> None:
     route = RoutePage(runtime=_RouteRuntime())
     try:

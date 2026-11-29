@@ -528,10 +528,54 @@ class RoutePage(QWidget):
             if not typed or typed == self._journal_system:
                 self.route_card.start_edit.setText(journal.system)
             self._journal_system = journal.system
+            # The commander has just jumped: follow the plan instead of asking
+            # them to move the selector by hand.  The journal is the authority
+            # on where they are, so the leg comes from it, not from a guess.
+            self._follow_journal(journal.system)
         if update.jump_range:
             self.route_card.set_jump_range(update.jump_range)
         if update.ship is not None:
             self._on_ship_state(update.ship)
+
+    def _follow_journal(self, system_name: str) -> None:
+        """Move the tour to the leg the journal says we are on.
+
+        Three cases matter, and each is deliberately quiet:
+
+        * the system is the next stop and the leg is exactly one further --
+          advance and copy the following system, which is the whole point;
+        * the system is on the route but not adjacent (a manual detour, or a
+          stop skipped) -- move to it without announcing a copy, because the
+          buffer would then hold a system the commander never planned to jump
+          to next;
+        * the system is not on the route at all -- do nothing.  Recalculating
+          from a system the plan does not cover is the planner's job, not a
+          side effect of a jump.
+        """
+        if self._snapshot is None:
+            return
+        hops = self._snapshot.plan.hops
+        names = [hop.system.name for hop in hops]
+        wanted = (system_name or "").strip().casefold()
+        if not wanted:
+            return
+        index = next(
+            (position for position, name in enumerate(names) if name.casefold() == wanted),
+            None,
+        )
+        if index is None or index == self._leg:
+            return
+        previous = self._leg
+        self._leg = index
+        self.route_card.show_leg(index)
+        if index == previous + 1 and index + 1 < len(hops):
+            # The ordinary jump: the next stop is now the target.
+            self._copy_next(announce=True)
+            return
+        self.notified.emit(
+            f"Маршрут: переключено на {hops[index].system.name} "
+            f"({index} из {len(hops) - 1})"
+        )
 
     def _on_settings_changed(self, settings) -> None:  # noqa: ANN001 - Settings
         runtime = self._runtime

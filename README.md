@@ -35,7 +35,7 @@ inject input, automate hotkeys or touch the game's files.
 
 | Page | What it does |
 | --- | --- |
-| **Маршрут** (Route) | Start system with autocompletion and a jump-range field, `Рассчитать` / `Отмена`. A ring gauge shows tour progress: the number is always drawn as `N%` (so `0%` stays `0%`, never a dash), the status word under it is `В ПУТИ` for 1–99% and `ГОТОВО` at 100%, and there is no status word at 0%. The next system is copied to the clipboard. Cards: ship (hull, range, fuel), Seed envelopes (204 positives), Results with three tabs — `Системы`, `Топ-10 планет`, `Проверочная остановка` — plus sorting, `Экспорт CSV`, `Скопировать топ-10`, `Карточка тела` (button or double-click) and `Проверить дообучение`. An arrival card appears when the journal reports a new visit and offers `Разобрать` / `Не сейчас`. |
+| **Маршрут** (Route) | Start system with autocompletion and a jump-range field, `Рассчитать` / `Отмена`. A ring gauge shows tour progress: the number is always drawn as `N%` (so `0%` stays `0%`, never a dash), the status word under it is `В ПУТИ` for 1–99% and `ГОТОВО` at 100%, and there is no status word at 0%. The current stop follows the journal: when a jump lands on the next system of the route, the page advances by itself and copies the following system to the clipboard, so nothing has to be typed into the galaxy map. A jump to a route system that is not adjacent moves there without claiming the next stop, and a jump off the route changes nothing. Cards: ship (hull, range, fuel), Seed envelopes (204 positives), Results with three tabs — `Системы`, `Топ-10 планет`, `Проверочная остановка` — plus sorting, `Экспорт CSV`, `Скопировать топ-10`, `Карточка тела` (button or double-click) and `Проверить дообучение`. An arrival card appears when the journal reports a new visit and offers `Разобрать` / `Не сейчас`. |
 | **Нейтрон** (Neutron) | Start and destination system, jump range, `Использовать нейтронные звёзды`. Totals and a jump table built from the Spansh generic plotter. Jump range is validated locally (1–200 ly) before a job is queued. |
 | **Терраформ** (Terraform) | Radius search over the game's own `terraforming_state` flag: start system, radius, result limit, body subtype, landing filter and a local arrival-distance ceiling. Body list with selection. |
 | **Колонии** (Colonization) | Claimable systems inside the game's 15 ly rule: anchor system, result limit, branch extension (`Продолжить ветку` / `Новая ветка`), claim rules, anchor stations and candidates. A hop over 15 ly is refused by the domain object, not by the screen. |
@@ -194,8 +194,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **977 tests** across `desktop\tests` (46 files); expected result
-  `977 passed`, exit 0.
+* `pytest` — **980 tests** across `desktop\tests` (46 files); expected result
+  `980 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -253,7 +253,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (46 files, 977 tests)
+│   ├── tests/                       pytest suite (46 files, 980 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   └── route_accuracy_report.py build the route accuracy report
