@@ -18,3 +18,31 @@ desktop/dist/
 !desktop/stratum_desktop/data/
 !desktop/stratum_desktop/data/**
 
+
+# Personal working documents live in AkoiSinkoi/StratumHunter-private.
+# They are ignored here so a copy cannot drift back into the public tree.
+HANDOFF.md
+docs/open-issues.md
+docs/todo.md
+docs/live-analysis.md
+docs/edsm-traffic.md
+docs/eddn-odyssey.md
+docs/model-vs-prior.md
+docs/signature-logic-review.md
+docs/neutrondancer-review.md
+docs/srvsurvey-review.md
+docs/center-route.md
+docs/center-route.json
+docs/stage-1-route.md
+docs/stage-1-route.json
+docs/stage-2-route.md
+docs/stage-2-route.json
+docs/tour-plan-4.json
+docs/tour-4-results.json
+docs/tour-earnings.json
+docs/route-accuracy.html
+docs/route-accuracy-facts.js
+docs/route-accuracy-status.js
+transfer/
+sandbox/
+build.txt
