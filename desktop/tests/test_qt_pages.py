@@ -55,6 +55,7 @@ from stratum_qt.settings_page import SettingsPage
 from stratum_qt.stats_page import StatsPage
 from stratum_qt.terraform_page import BODY_COLUMNS, TerraformPage
 from stratum_qt.training_page import TrainingPage
+from stratum_qt.mining_page import CORE_COLUMNS, MiningPage
 from stratum_qt.widgets import NO_DATA
 from stratum_qt.window import MainWindow
 
@@ -119,6 +120,10 @@ class _StubRuntime(QObject):
     colonization_failed = Signal(str)
     colonization_cancelled = Signal()
     colonization_progress = Signal(object, str)
+    mining_ready = Signal(object)
+    mining_failed = Signal(str)
+    mining_cancelled = Signal()
+    mining_progress = Signal(object, str)
     stats_ready = Signal(object)
     busy_changed = Signal(bool)
 
@@ -127,6 +132,7 @@ class _StubRuntime(QObject):
         self.settings = Settings()
         self.started: list[tuple] = []
         self.cancelled = False
+        self.journal_snapshot = None
 
     def start_neutron(self, *args) -> bool:
         self.started.append(("neutron",) + args)
@@ -138,6 +144,10 @@ class _StubRuntime(QObject):
 
     def start_colonization(self, *args, **kwargs) -> bool:
         self.started.append(("colonization",) + args + (kwargs,))
+        return False
+
+    def start_mining(self, *args, **kwargs) -> bool:
+        self.started.append(("mining",) + args + (kwargs,))
         return False
 
     def refresh_stats(self) -> None:
@@ -1523,4 +1533,99 @@ def test_stats_keeps_a_focused_credits_edit(qt_app) -> None:
         assert any("777" in message for message in messages)
     finally:
         page.hide()
+        _close(page)
+
+
+# --------------------------------------------------------------------------- #
+# Mining page: the core card
+# --------------------------------------------------------------------------- #
+
+
+def _prospects_for_page() -> tuple:
+    """Eight readings in one ring, the seventh of them a core."""
+    from stratum_desktop.journal import ProspectedAsteroid
+
+    readings = []
+    for index in range(8):
+        readings.append(
+            ProspectedAsteroid(
+                system_id64=1,
+                body_name="Diso 4 A Ring",
+                materials=(("monazite", 20.0),),
+                content="medium",
+                remaining=100.0,
+                motherlode="Monazite" if index == 6 else "",
+            )
+        )
+    return tuple(readings)
+
+
+def test_mining_page_shows_the_core_card_from_the_journal(qt_app) -> None:
+    from stratum_desktop.journal import JournalSnapshot
+
+    runtime = _StubRuntime()
+    runtime.journal_snapshot = JournalSnapshot(prospects=_prospects_for_page())
+    page = MiningPage(runtime=runtime)
+    try:
+        page.refresh_cores()
+
+        assert page.core_tile.value.text() == "8"
+        assert page.cores_tile.value.text() == "1"
+        assert page.cost_tile.value.text() == "8.0"
+        assert "зоне кластера" in page.core_hint.text()
+        assert page.core_table.model().rowCount() == 1
+    finally:
+        _close(page)
+
+
+def test_mining_page_core_table_lists_the_ring_cost(qt_app) -> None:
+    from stratum_desktop.journal import JournalSnapshot
+
+    runtime = _StubRuntime()
+    runtime.journal_snapshot = JournalSnapshot(prospects=_prospects_for_page())
+    page = MiningPage(runtime=runtime)
+    try:
+        page.refresh_cores()
+        model = page.core_table.model()
+
+        assert model.rowCount() == 1
+        assert model.columnCount() == len(CORE_COLUMNS)
+        assert model.index(0, 0).data() == "Diso 4 A Ring"
+        assert model.index(0, 1).data() == "8"
+        assert model.index(0, 2).data() == "1"
+        assert model.index(0, 3).data() == "8"
+    finally:
+        _close(page)
+
+
+def test_mining_page_without_readings_says_so(qt_app) -> None:
+    runtime = _StubRuntime()
+    page = MiningPage(runtime=runtime)
+    try:
+        page.refresh_cores()
+
+        assert page.core_tile.value.text() == NO_DATA
+        assert page.cores_tile.value.text() == NO_DATA
+        assert "замеров мало" in page.core_hint.text()
+        assert page.core_table.model().rowCount() == 0
+    finally:
+        _close(page)
+
+
+def test_the_core_card_does_not_promise_what_the_game_hides(qt_app) -> None:
+    # The wording must stay a measurement, never a prediction: the game reveals
+    # a core only after the limpet lands, so "will be" would be a lie.
+    from stratum_desktop.journal import JournalSnapshot
+
+    runtime = _StubRuntime()
+    runtime.journal_snapshot = JournalSnapshot(prospects=_prospects_for_page())
+    page = MiningPage(runtime=runtime)
+    try:
+        page.refresh_cores()
+        text = page.core_hint.text().casefold()
+
+        assert "по вашим журналам" in text or "зоне кластера" in text
+        assert "гарант" not in text
+        assert "точно" not in text
+    finally:
         _close(page)

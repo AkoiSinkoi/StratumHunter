@@ -96,10 +96,67 @@ class OrganicScan:
         )
 
 
+#: A prospected asteroid, as the prospector limpet reported it.
+#:
+#: This is the **only** place the game names an asteroid's contents: the pulse
+#: wave analyser writes nothing at all, and ``MotherlodeMaterial`` appears in the
+#: same event as the composition, so "is it a core" is knowable only after the
+#: limpet is spent.  The record is kept because two useful things follow from it:
+#: the per-ring history ("this ring averaged 18 limpets per core") and the
+#: clustering rule below.
+@dataclass(frozen=True)
+class ProspectedAsteroid:
+    """One ``ProspectedAsteroid`` event."""
+
+    timestamp: str = ""
+    system_name: str = ""
+    system_id64: int = 0
+    body_name: str = ""
+    #: Materials the limpet reported, ``name`` folded to lower case.
+    materials: tuple[tuple[str, float], ...] = ()
+    #: ``low`` / ``medium`` / ``high``, or ``""`` when the game did not say.
+    content: str = ""
+    #: What is left in the asteroid, 0..100.  100 means untouched.
+    remaining: float | None = None
+    #: The core material; empty for an ordinary asteroid.
+    motherlode: str = ""
+
+    @property
+    def is_core(self) -> bool:
+        """True when the limpet found a motherlode."""
+        return bool(self.motherlode)
+
+    @property
+    def depleted(self) -> bool:
+        """True when the asteroid was already mined out."""
+        return self.remaining is not None and self.remaining <= 0.0
+
+    def material_percent(self, name: str) -> float:
+        wanted = name.casefold()
+        for mineral, proportion in self.materials:
+            if mineral.casefold() == wanted:
+                return proportion
+        return 0.0
+
+    @property
+    def key(self) -> str:
+        """Identity for de-duplication: system, body, contents and remaining.
+
+        The game gives an asteroid no id, so the composition is the identity --
+        the same rule the community tools use.  ``Remaining`` is part of it
+        because re-prospecting a half-mined rock must not look like a duplicate.
+        """
+        system = str(self.system_id64) if self.system_id64 else _fold(self.system_name)
+        body = _fold(self.body_name)
+        contents = ",".join(
+            f"{name}:{round(proportion, 4)}" for name, proportion in self.materials
+        )
+        return f"{system}|{body}|{contents}|{self.remaining}"
+
+
 @dataclass(frozen=True)
 class DssScan:
     """A completed detailed surface scan; used to name the scanned body."""
-
     system_name: str = ""
     system_id64: int = 0
     body_name: str = ""
@@ -157,6 +214,8 @@ class JournalSnapshot:
     organic: tuple[OrganicScan, ...] = ()
     dss_bodies: tuple[DssScan, ...] = ()
     footfalled: tuple[FootfalledBody, ...] = ()
+    #: Limpet readings from this journal, oldest first.
+    prospects: tuple[ProspectedAsteroid, ...] = ()
     journal_file: str = ""
     journal_size: int = 0
     journal_mtime: float = 0.0
@@ -430,6 +489,10 @@ class _JournalState:
     body_names: dict[tuple[str, str], str] = field(default_factory=dict)
     organic: dict[str, OrganicScan] = field(default_factory=dict)
     dss: dict[str, DssScan] = field(default_factory=dict)
+    #: Limpet readings, in the order the game wrote them.  A list, not a dict:
+    #: the order is the evidence for the clustering rule, and two different
+    #: asteroids with identical contents must both count.
+    prospects: list[ProspectedAsteroid] = field(default_factory=list)
     footfalled: dict[tuple[int, str], FootfalledBody] = field(
         default_factory=dict
     )
@@ -585,6 +648,20 @@ class _JournalState:
             footfall = _footfalled_body(record)
             if footfall is not None:
                 self.footfalled[footfall.key] = footfall
+        elif event == "ProspectedAsteroid":
+            prospect = _prospected_asteroid(
+                record,
+                system_name=record_system_name,
+                system_id64=record_system_id,
+                timestamp=timestamp,
+                # The event itself carries no ``Body``: verified on 422 live
+                # journals, its only fields are Content, Materials, Remaining and
+                # Localised.  The ring it belongs to is whatever cluster the
+                # commander is inside, which the surrounding events already set.
+                body_name=self.body_name,
+            )
+            if prospect is not None:
+                self.prospects.append(prospect)
         elif event == "SAAScanComplete":
             dss_scan = DssScan(
                 system_name=record_system_name,
@@ -628,6 +705,7 @@ class _JournalState:
             footfalled=tuple(
                 self.footfalled[key] for key in sorted(self.footfalled)
             ),
+            prospects=tuple(self.prospects),
         )
 
 
@@ -880,6 +958,52 @@ def is_target_species(species: str, species_name: str = "") -> bool:
     return "tectonicas" in name or "тектоникас" in name
 
 
+def _prospected_asteroid(
+    record: dict[str, Any],
+    *,
+    system_name: str,
+    system_id64: int,
+    timestamp: str,
+    body_name: str = "",
+) -> ProspectedAsteroid | None:
+    """One ``ProspectedAsteroid`` event, or ``None`` when it carries no reading.
+
+    The event names no body: its fields are ``Content``, ``Materials``,
+    ``Remaining`` and their localised twins, checked against 422 journals.  The
+    cluster the asteroid belongs to therefore has to come from the state the
+    surrounding ``SupercruiseExit`` / ``SAASignalsFound`` set, which is why
+    ``body_name`` is a parameter rather than a lookup.
+    """
+    raw_materials = record.get("Materials")
+    materials: list[tuple[str, float]] = []
+    if isinstance(raw_materials, list):
+        for item in raw_materials:
+            if not isinstance(item, dict):
+                continue
+            name = _as_text(item.get("Name"))
+            if not name:
+                continue
+            proportion = _as_float(item.get("Proportion"))
+            materials.append((name.casefold(), proportion or 0.0))
+    if not materials:
+        return None
+    content = _fold(_as_text(record.get("Content")))
+    for prefix in ("$asteroidmaterialcontent_", "$asteroidmaterialcontent"):
+        if content.startswith(prefix):
+            content = content[len(prefix):]
+    content = content.strip("$;").strip()
+    return ProspectedAsteroid(
+        timestamp=timestamp,
+        system_name=system_name,
+        system_id64=system_id64,
+        body_name=body_name,
+        materials=tuple(materials),
+        content=content,
+        remaining=_as_float(record.get("Remaining")),
+        motherlode=_as_text(record.get("MotherlodeMaterial")),
+    )
+
+
 def _footfalled_body(record: dict[str, Any]) -> FootfalledBody | None:
     """The body of a ``Scan`` event that someone already set foot on.
 
@@ -1050,6 +1174,7 @@ __all__ = [
     "JournalScan",
     "JournalSnapshot",
     "OrganicScan",
+    "ProspectedAsteroid",
     "default_journal_directory",
     "is_stratum_genus",
     "is_target_species",

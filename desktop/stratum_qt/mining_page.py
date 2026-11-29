@@ -14,7 +14,7 @@ does not pretend to predict what cannot be known.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from stratum_desktop.mining import (
     MINERAL_TITLES,
@@ -22,7 +22,9 @@ from stratum_desktop.mining import (
     TARGET_MINERALS,
     RingHit,
     SurfaceHit,
+    cluster_hint,
     mineral_title,
+    ring_yield,
 )
 
 from .chrome import SegmentedControl
@@ -62,6 +64,15 @@ SURFACE_COLUMNS: list[Column] = [
     Column("От старта, св. лет", 120, Qt.AlignCenter),
 ]
 
+#: Limpet cost per core, by ring.  The last column is what the commander is
+#: actually paying: readings spent for every core found.
+CORE_COLUMNS: list[Column] = [
+    Column("Кольцо", 300),
+    Column("Замеров", 100, Qt.AlignCenter),
+    Column("Ядер", 90, Qt.AlignCenter),
+    Column("Дронов на ядро", 130, Qt.AlignCenter),
+]
+
 
 def _number(value: float | None, digits: int = 0) -> str:
     return "—" if value is None else f"{value:.{digits}f}"
@@ -90,6 +101,17 @@ def _surface_row(hit: SurfaceHit) -> list[str]:
     ]
 
 
+def _core_row(row: tuple[str, int, int, int]) -> list[str]:
+    """One ring: readings spent and cores found, then the cost per core."""
+    name, readings, cores, cost = row
+    return [
+        name,
+        str(readings),
+        str(cores),
+        str(cost) if cost else "—",
+    ]
+
+
 class MiningPage(JobPage):
     """Поиск колец с известным составом и тел с точками добычи."""
 
@@ -113,6 +135,7 @@ class MiningPage(JobPage):
         shell.add_left(self._build_form())
         shell.add_right(self._build_totals())
         shell.add_right(self._build_detail())
+        shell.add_full(self._build_cores())
         shell.add_full(self._build_results())
         shell.seal()
 
@@ -128,6 +151,7 @@ class MiningPage(JobPage):
             busy=runtime.busy_changed,
         )
         self._apply_mode()
+        self.refresh_cores()
 
     # ----------------------------------------------------------------- build
 
@@ -203,6 +227,55 @@ class MiningPage(JobPage):
         card.body.addWidget(self.empty)
         self.table.clicked.connect(self._select_row)
         return card
+
+    def _build_cores(self) -> GlassCard:
+        """Cores: what the commander's own limpets already proved.
+
+        The game reveals a core only after the limpet lands, so this card does
+        not predict anything.  It reports two measurements: the rate at which
+        cores follow cores in the journals on record, and the limpet cost per
+        core for each ring.  The wording says "по вашим журналам" throughout,
+        because the number is this commander's, not a rule of the game.
+        """
+        card = GlassCard()
+        card.add_header("Ядра: по вашим журналам")
+        self.core_tile = StatTile("Замеров дроном", NO_DATA)
+        self.cores_tile = StatTile("Найдено ядер", NO_DATA)
+        self.cost_tile = StatTile("Дронов на ядро", NO_DATA)
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        for tile in (self.core_tile, self.cores_tile, self.cost_tile):
+            row.addWidget(tile)
+        card.body.addLayout(row)
+        self.core_hint = body_text("Замеров дроном ещё нет.")
+        card.body.addWidget(self.core_hint)
+        self.core_table = DataTable()
+        self.core_table.setMinimumHeight(150)
+        self.core_table.set_spec(CORE_COLUMNS, [])
+        card.body.addWidget(self.core_table)
+        self.core_empty = note(
+            "Пока нет замеров дроном: ядро и состав игра пишет только после "
+            "запуска геологоразведчика."
+        )
+        card.body.addWidget(self.core_empty)
+        return card
+
+    def refresh_cores(self) -> None:
+        """Rebuild the core card from the journal snapshot the runtime holds."""
+        snapshot = getattr(self._runtime, "journal_snapshot", None)
+        prospects = tuple(getattr(snapshot, "prospects", ()) or ())
+        hint = cluster_hint(prospects)
+        rows = ring_yield(prospects)
+
+        self.core_tile.set_value(str(hint.readings) if hint.readings else NO_DATA)
+        self.cores_tile.set_value(str(hint.cores) if hint.readings else NO_DATA)
+        cost = ""
+        if hint.cores:
+            cost = f"{hint.readings / hint.cores:.1f}"
+        self.cost_tile.set_value(cost or NO_DATA)
+        self.core_hint.setText(hint.text())
+        self.core_table.set_spec(CORE_COLUMNS, [_core_row(row) for row in rows])
+        self.core_empty.setVisible(not rows)
 
     # ----------------------------------------------------------------- mode
 
