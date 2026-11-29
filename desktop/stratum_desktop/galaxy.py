@@ -934,7 +934,21 @@ class ApiGalaxy:
         name = name.strip()
         first = max(0, int(page))
         size = max(1, int(size))
-        if not name:
+        #: Anchor the search by coordinates when they are known.
+        #:
+        #: ``reference_system`` asks Spansh to look the system up by name, and it
+        #: answers HTTP 400 for any system it has never heard of -- which is
+        #: every system on the frontier, where the commander actually flies.  The
+        #: coordinates are already in hand (the journal writes ``StarPos`` on
+        #: every jump), and a coordinate search works for unnamed space: measured
+        #: 2026-11-29, ``reference_system: "Foett KU-A c29-30"`` returned 400
+        #: while the same point as ``reference_coords`` returned 49 bodies.
+        coords: tuple[float, float, float] | None = None
+        if isinstance(reference, SystemRef):
+            candidate = reference.position
+            if any(abs(value) > 1e-9 for value in candidate):
+                coords = candidate
+        if not name and coords is None:
             return BodySearchPage(hits=(), total=None, page=first)
         radius = max(0.0, float(radius_ly))
         if search_page_clamped(first, size):
@@ -944,13 +958,18 @@ class ApiGalaxy:
             # candidates -- the ranking will never reach it, but the caller has
             # to know the ring was not read to its edge.
             return BodySearchPage(hits=(), total=None, page=first, clamped=True)
-        key = "|".join((name.casefold(), f"{radius:g}", str(first), str(size)))
+        anchor = (
+            "coords:"
+            + ",".join(f"{value:.4f}" for value in coords)
+            if coords is not None
+            else name.casefold()
+        )
+        key = "|".join((anchor, f"{radius:g}", str(first), str(size)))
         cached = self._cache_get(self._SEARCH_CACHE, key)
         if not isinstance(cached, list):
             query = {
                 "size": size,
                 "page": first,
-                "reference_system": name,
                 "filters": {
                     "distance": {"max": f"{radius:.2f}"},
                     "subtype": {
@@ -961,6 +980,16 @@ class ApiGalaxy:
                 },
                 "sort": [{"distance": {"direction": "asc"}}],
             }
+            if coords is not None:
+                # Coordinate anchor: works for a system name the catalogue has
+                # never seen, which is the normal case on the frontier.
+                query["reference_coords"] = {
+                    "x": coords[0],
+                    "y": coords[1],
+                    "z": coords[2],
+                }
+            else:
+                query["reference_system"] = name
             try:
                 payload = self._post("/bodies/search", query)
             except GalaxyError as exc:
