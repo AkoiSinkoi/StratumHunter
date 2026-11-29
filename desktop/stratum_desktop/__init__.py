@@ -12,4 +12,4 @@ It ships two data sources and one trainable scorer:
   counts of finds per system.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"

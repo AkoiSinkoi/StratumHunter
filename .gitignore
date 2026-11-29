@@ -46,3 +46,8 @@ docs/route-accuracy-status.js
 transfer/
 sandbox/
 build.txt
+
+# Code signing: the .pfx holds the private key and the password file opens it.
+# Neither may reach a public repository; only the public .cer is shareable.
+codesign/*.pfx
+codesign/*.txt

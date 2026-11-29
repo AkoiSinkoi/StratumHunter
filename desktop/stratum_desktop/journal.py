@@ -149,6 +149,11 @@ class JournalSnapshot:
     system_id64: int = 0
     body_name: str = ""
     body_id: int = 0
+    #: The commander is out of the pilot's seat: on foot, or in an SRV.  The
+    #: fuel figure then belongs to the suit or the buggy, not to the ship, so
+    #: the ship card says "На ногах" instead of a number that would be a lie.
+    on_foot: bool = False
+    vehicle: str = ""
     organic: tuple[OrganicScan, ...] = ()
     dss_bodies: tuple[DssScan, ...] = ()
     footfalled: tuple[FootfalledBody, ...] = ()
@@ -417,6 +422,10 @@ class _JournalState:
     updated_at: str = ""
     body_name: str = ""
     body_id: int = 0
+    #: True while the commander is out of the pilot's seat.
+    on_foot: bool = False
+    #: ``""``, ``"srv"`` or ``"foot"`` -- what they are out in.
+    vehicle: str = ""
     system_names: dict[int, str] = field(default_factory=dict)
     body_names: dict[tuple[str, str], str] = field(default_factory=dict)
     organic: dict[str, OrganicScan] = field(default_factory=dict)
@@ -470,19 +479,41 @@ class _JournalState:
             reported_ship = _as_text(record.get("Ship"))
             if reported_ship and _is_commander_ship(reported_ship):
                 self.ship = reported_ship
-            # An SRV or a suit reports its own tank/energy in ``FuelLevel``.
-            # Carrying that into the ship card would show a real 128-ton tank
-            # as "0.0 / 128.0" after loading the game on foot or in a buggy.
-            if self.ship and _is_commander_ship(self.ship):
+            # An SRV or a suit reports its own tank or energy in ``FuelLevel``.
+            # The test must look at the ship **in this event**, not at the one
+            # already stored: a commander who saved the game on foot afterwards
+            # loads with ``Ship="ExplorationSuit_Class1"`` and ``FuelLevel=1.0``,
+            # while ``self.ship`` still names the ship from the previous session.
+            # Reading the stored ship is how a full 128-ton tank became
+            # "1.0 / 128.0" -- reproduced 2026-11-29.
+            reported_is_ship = bool(reported_ship) and _is_commander_ship(
+                reported_ship
+            )
+            if reported_is_ship:
+                self.on_foot = False
+                self.vehicle = ""
                 self.fuel = _latest_float(
                     self.fuel, record.get("FuelLevel"), record.get("Fuel")
                 )
                 self.capacity = _latest_float(
                     self.capacity, _fuel_capacity(record.get("FuelCapacity"))
                 )
+            elif reported_ship:
+                # Loaded outside the pilot's seat: the fuel in this event belongs
+                # to the suit or the buggy, so the snapshot says "out of the
+                # ship" instead of carrying a number that means something else.
+                self.on_foot = True
+                self.vehicle = (
+                    "srv" if "buggy" in reported_ship.casefold() else "foot"
+                )
         elif event == "Loadout":
             self.ship = _as_text(record.get("Ship")) or self.ship
             self.ship_name = _as_text(record.get("ShipName")) or self.ship_name
+            # A Loadout is only written for a ship, so the commander is back in
+            # the seat even if the last LoadGame happened on foot.
+            if _is_commander_ship(self.ship):
+                self.on_foot = False
+                self.vehicle = ""
             self.jump_range = _latest_float(
                 self.jump_range, record.get("MaxJumpRange")
             )
@@ -499,9 +530,31 @@ class _JournalState:
             self.system_id = (
                 _as_int(record.get("SystemAddress")) or self.system_id
             )
+            # A jump or a location event is written from the pilot's seat even
+            # when the last LoadGame was on foot: boarding is not always logged
+            # before the next jump.
+            if _as_bool(record.get("OnFoot")) is not True:
+                self.on_foot = False
+                self.vehicle = ""
             self.fuel = _latest_float(
                 self.fuel, record.get("FuelLevel"), record.get("Fuel")
             )
+        elif event in ("Embark", "Disembark", "Docked", "Undocked"):
+            on_foot = _as_bool(record.get("OnFoot"))
+            if event == "Disembark" or on_foot is True:
+                self.on_foot = True
+                self.vehicle = "foot"
+            elif event == "Embark" or on_foot is False:
+                self.on_foot = False
+                self.vehicle = ""
+        elif event == "SRV":
+            pass
+        elif event == "LaunchSRV":
+            self.on_foot = True
+            self.vehicle = "srv"
+        elif event == "DockSRV":
+            self.on_foot = False
+            self.vehicle = ""
         elif event == "RefuelAll":
             # A station fills the main tank to capacity; the event itself only
             # carries how much was added, so the gauge needs the capacity.
@@ -566,6 +619,8 @@ class _JournalState:
             system_id64=self.system_id,
             body_name=self.body_name,
             body_id=self.body_id,
+            on_foot=self.on_foot,
+            vehicle=self.vehicle,
             organic=_resolve_organics(
                 self.organic, self.body_names, self.system_names
             ),
@@ -966,6 +1021,18 @@ def _as_text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _as_bool(value: Any) -> bool | None:
+    """True, False or None for "the journal did not say"."""
+    if value is None or isinstance(value, bool):
+        return value
+    text = str(value).strip().casefold()
+    if text in {"true", "yes", "1"}:
+        return True
+    if text in {"false", "no", "0"}:
+        return False
+    return None
 
 
 __all__ = [

@@ -90,6 +90,35 @@ try {
     }
     Write-Host "Built: $exe" -ForegroundColor Green
 
+    # Sign before the self-test: the self-test then runs the exact bytes that
+    # ship, and a broken signature cannot slip out unnoticed.  The certificate
+    # is self-signed, so the file is signed but SmartScreen still warns -- see
+    # codesign\README.md for what that does and does not buy.
+    $pfx = Join-Path (Split-Path -Parent $root) "codesign\StratumHunter.pfx"
+    $pfxPassword = Join-Path (Split-Path -Parent $root) "codesign\pfx-password.txt"
+    if (-not (Test-Path $pfx)) {
+        Write-Host "  no codesign\StratumHunter.pfx; the build ships unsigned" -ForegroundColor Yellow
+    } elseif (-not $script:SkipSign) {
+        $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" `
+            -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if (-not $signtool) {
+            Write-Host "  signtool.exe not found; the build ships unsigned" -ForegroundColor Yellow
+        } else {
+            Write-Host "Signing..." -ForegroundColor Cyan
+            $secret = (Get-Content $pfxPassword -Raw).Trim()
+            & $signtool.FullName sign /fd SHA256 /td SHA256 `
+                /tr http://timestamp.digicert.com /f $pfx /p $secret $exe
+            if ($LASTEXITCODE -ne 0) {
+                throw "Signing failed with code $LASTEXITCODE."
+            }
+            $signature = Get-AuthenticodeSignature $exe
+            Write-Host "  signature: $($signature.Status) - $($signature.SignerCertificate.Subject)" -ForegroundColor DarkGray
+        }
+    }
+
     Write-Host "Running packaged self-test..." -ForegroundColor Cyan
     $report = Join-Path $env:TEMP "stratum_selftest_exe.txt"
     if (Test-Path $report) {

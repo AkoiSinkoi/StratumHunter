@@ -1004,7 +1004,22 @@ def emblem_geometry(
     }
 
 
-def fuel_text(fuel: float | None, capacity: float | None) -> str:
+def fuel_text(
+    fuel: float | None,
+    capacity: float | None,
+    *,
+    on_foot: bool = False,
+    vehicle: str = "",
+) -> str:
+    """The fuel tile.
+
+    A commander on foot or in an SRV has no ship fuel reading at all: the
+    journal's ``FuelLevel`` then belongs to the suit or the buggy, and carrying
+    it here turned a full 128-ton tank into "1.0 / 128.0".  Saying where they are
+    is more useful than a number that means something else.
+    """
+    if on_foot:
+        return "На ногах" if vehicle != "srv" else "В SRV"
     if fuel is None:
         return "—"
     if capacity:

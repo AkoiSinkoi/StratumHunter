@@ -135,7 +135,14 @@ class ShipCard(GlassCard):
         self._name.setText(option.profile.name)
         self._role.setText(option.profile.role)
         self._jump.set_value(jump_text(option.jump_range))
-        self._fuel.set_value(fuel_text(option.fuel, option.fuel_capacity))
+        self._fuel.set_value(
+            fuel_text(
+                option.fuel,
+                option.fuel_capacity,
+                on_foot=getattr(option, "on_foot", False),
+                vehicle=getattr(option, "vehicle", ""),
+            )
+        )
         index = self._selector.findData(option.key)
         if index >= 0 and index != self._selector.currentIndex():
             self._selector.blockSignals(True)

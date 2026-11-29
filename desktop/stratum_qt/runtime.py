@@ -154,6 +154,9 @@ class ShipChoice:
     fuel: float | None = None
     fuel_capacity: float | None = None
     source: str = ""
+    #: The commander is out of the pilot's seat, so ``fuel`` is not the ship's.
+    on_foot: bool = False
+    vehicle: str = ""
 
 
 @dataclass
@@ -1187,6 +1190,10 @@ class StratumRuntime(QObject):
             jump_range = self.settings.jump_range
         fuel = snapshot.fuel if snapshot is not None else None
         capacity = snapshot.fuel_capacity if snapshot is not None else None
+        # Only the hull the commander is actually in can be "on foot"; the other
+        # entries in the dropdown are hypothetical hulls with no fuel reading.
+        on_foot = bool(snapshot is not None and snapshot.on_foot)
+        vehicle = snapshot.vehicle if snapshot is not None else ""
         choices: list[ShipChoice] = []
         seen: set[str] = set()
         for profile in self.ship_store.registry.ships:
@@ -1200,6 +1207,8 @@ class StratumRuntime(QObject):
                     jump_range=jump_range,
                     fuel=fuel,
                     fuel_capacity=capacity,
+                    on_foot=on_foot,
+                    vehicle=vehicle,
                 )
             )
         return choices
