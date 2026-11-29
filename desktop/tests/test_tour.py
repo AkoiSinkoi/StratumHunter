@@ -39,8 +39,9 @@ def body(
     gravity: float = 0.2,
     pressure: float = 0.03,
     arrival: float | None = 500.0,
-    #: Two genera is the owner's minimum, so a helper body is offerable.
-    biological_signals: int | None = 3,
+    #: Exactly two genera is the owner's requirement, so a helper body is
+    #: offerable by default.  Three is rejected, hence not the default.
+    biological_signals: int | None = 2,
 ) -> Body:
     return Body(
         id64=body_id,

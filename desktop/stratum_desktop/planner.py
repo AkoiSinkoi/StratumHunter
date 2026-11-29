@@ -509,7 +509,7 @@ def plan_system_tour(
                 if not proven_free(system_id, body.name):
                     unproven_bodies += 1
                     continue
-                if not has_enough_biology(body.biological_signals):
+                if not has_exact_biology(body.biological_signals):
                     thin_biology += 1
                     continue
                 bucket.append(body)
@@ -581,7 +581,7 @@ def plan_system_tour(
     if thin_biology:
         notes.append(
             f"Отброшено планет: {thin_biology} — "
-            f"меньше {MINIMUM_BIOLOGICAL_SIGNALS} биологических сигналов"
+            f"биологических сигналов не ровно {REQUIRED_BIOLOGICAL_SIGNALS}"
         )
     if timed_out:
         notes.append(
@@ -1754,18 +1754,26 @@ FOOTFALL_TITLES: dict[str, str] = {
     FOOTFALL_UNKNOWN: "шаг неизвестен",
 }
 
-#: Minimum biological signals a body must carry to be offered.
+#: The biological signal count a body must carry, exactly.
 #:
-#: One biological signal means the whole body holds a single genus, and a
-#: single-genus body is a one-sample stop: the landing costs more than the sample
-#: is worth.  ``None`` -- the catalogue did not say -- is not a reason to assume
-#: the best; it is a reason to skip.
-MINIMUM_BIOLOGICAL_SIGNALS = 2
+#: Not a floor: the owner wants bodies with **exactly** two genera.  One genus is
+#: a single-sample errand; more than two means the body carries species the tour
+#: is not built for, and the sample set is planned around a pair.  ``None`` -- the
+#: catalogue did not say -- is not a reason to assume anything: it is a skip.
+REQUIRED_BIOLOGICAL_SIGNALS = 2
+
+#: Kept as an alias because older call sites read this name.
+MINIMUM_BIOLOGICAL_SIGNALS = REQUIRED_BIOLOGICAL_SIGNALS
+
+
+def has_exact_biology(signals: int | None) -> bool:
+    """True only when the body carries **exactly** two biological genera."""
+    return signals == REQUIRED_BIOLOGICAL_SIGNALS
 
 
 def has_enough_biology(signals: int | None) -> bool:
-    """True only when the body is **known** to carry at least two genera."""
-    return signals is not None and signals >= MINIMUM_BIOLOGICAL_SIGNALS
+    """Alias of :func:`has_exact_biology`, kept for the older call sites."""
+    return has_exact_biology(signals)
 
 
 def footfall_status(
@@ -1811,16 +1819,15 @@ def body_is_offerable(status: str, biological_signals: int | None) -> bool:
     """Both conditions the owner requires, and neither is negotiable.
 
     * the first footfall is **proven** free, so the x5 bonus is still there;
-    * the body carries **at least two** biological genera, so the landing is not
-      a single-sample errand.
+    * the body carries **exactly two** biological genera -- not one, not three.
 
     Anything short of that is a half-measure: spending a stop on a body whose
-    bonus may be gone, or on a body with one genus to sample.  There is no
-    "probably" here -- if it cannot be shown, it is not offered.
+    bonus may be gone, or on a body whose sample plan does not match.  There is
+    no "probably" here -- if it cannot be shown, it is not offered.
     """
     return (
         status == FOOTFALL_FREE
-        and has_enough_biology(biological_signals)
+        and has_exact_biology(biological_signals)
     )
 
 
@@ -1886,6 +1893,7 @@ __all__ = [
     "FOOTFALL_TAKEN",
     "FOOTFALL_UNKNOWN",
     "MINIMUM_BIOLOGICAL_SIGNALS",
+    "REQUIRED_BIOLOGICAL_SIGNALS",
     "RING_JUMPS",
     "TOUR_SYSTEMS",
     "TOUR_TIME_BUDGET",
@@ -1905,6 +1913,7 @@ __all__ = [
     "footfall_status",
     "footfall_title",
     "has_enough_biology",
+    "has_exact_biology",
     "system_is_worth_a_stop",
     "plan_route",
     "plan_system_tour",
