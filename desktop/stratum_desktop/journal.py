@@ -789,7 +789,21 @@ class _JournalState:
                 self.footfalled[key] for key in sorted(self.footfalled)
             ),
             prospects=tuple(self.prospects),
-            scanned_bodies=tuple(self.scanned_bodies.values()),
+            # The neighbourhood rule needs exactly two genera, and the FSS count
+            # arrives in a separate event from the DSS scan.  Merging them here
+            # is what lets a body read from the journal carry both facts: the
+            # footfall flag from its scan and the genus count from its FSS.
+            scanned_bodies=tuple(
+                replace(
+                    body,
+                    biological_signals=self.biological_counts.get(
+                        f"{body.system_id64}|{_fold(body.body_name)}"
+                        if body.system_id64
+                        else _fold(body.body_name)
+                    ),
+                )
+                for body in self.scanned_bodies.values()
+            ),
             biological_counts=dict(self.biological_counts),
         )
 

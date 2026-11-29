@@ -1,14 +1,14 @@
-"""Строгое правило отбора: доказанная свобода и ровно две биологии.
+"""Строгое правило отбора: доказанная свобода и допустимое число биологий.
 
-Владелец сформулировал его однозначно: полумеры не нужны, и «две биологии» —
-это **ровно две**, а не «две и больше».  Останавливаться только там, где первый
-шаг доказанно свободен (бонус x5 на месте) и на теле ровно два биологических
-сигнала: одна проба не окупает посадку, а три и больше — это другой план отбора.
+Владелец сформулировал набор значений однозначно: **2, 5, 6 или 7** биологий.
+Не «минимум два», не «два и больше», а именно этот набор: пара — минимум,
+окупающий посадку, а пять-семь — полное тело, ради которого стоит остановка.
+Три и четыре попадают между двумя планами отбора и не предлагаются.
 
-Доказать «свободно» может только журнал: ``WasFootfalled=False`` — единственное
-поле во всей цепочке, которое утверждает отрицание.  Spansh не публикует признак
-первого шага вовсе (проверено по всем полям строки тела и детальному эндпоинту),
-а EDDN доказывает лишь то, что образец **сдан**.
+Первый шаг должен быть **доказанно** свободен.  Доказать это может только
+журнал: ``WasFootfalled=False`` — единственное поле всей цепочки, которое
+утверждает отрицание.  Spansh признака первого шага не публикует вовсе, а EDDN
+доказывает лишь то, что образец **сдан**.
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ import pytest
 
 from stratum_desktop.journal import ScannedBody, parse_journal
 from stratum_desktop.planner import (
+    ALLOWED_BIOLOGICAL_SIGNALS,
     FOOTFALL_FREE,
     FOOTFALL_TAKEN,
     FOOTFALL_UNKNOWN,
-    REQUIRED_BIOLOGICAL_SIGNALS,
     body_is_offerable,
     footfall_status,
     footfall_title,
@@ -39,17 +39,14 @@ def test_the_journal_proving_a_footfall_means_taken() -> None:
 
 
 def test_the_journal_proving_no_footfall_means_free() -> None:
-    # The only source that can state a negative, and the only proof accepted.
     assert footfall_status(journal_flag=False) == FOOTFALL_FREE
 
 
 def test_an_eddn_sample_means_taken() -> None:
-    # A submitted sample is proof somebody walked the body first.
     assert footfall_status(eddn_sampled=True) == FOOTFALL_TAKEN
 
 
 def test_silence_is_unknown_not_free() -> None:
-    # Spansh has no footfall field, so a body nobody scanned is unknown.
     assert footfall_status() == FOOTFALL_UNKNOWN
 
 
@@ -65,16 +62,16 @@ def test_every_status_has_a_title() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Exactly two genera -- not "at least two"
+# The allowed counts: 2, 5, 6, 7
 # --------------------------------------------------------------------------- #
 
 
-def test_the_required_count_is_two() -> None:
-    assert REQUIRED_BIOLOGICAL_SIGNALS == 2
+def test_the_allowed_set_is_two_five_six_seven() -> None:
+    assert ALLOWED_BIOLOGICAL_SIGNALS == frozenset({2, 5, 6, 7})
 
 
 @pytest.mark.parametrize(
-    ("signals", "exact"),
+    ("signals", "allowed"),
     (
         (None, False),
         (0, False),
@@ -82,17 +79,21 @@ def test_the_required_count_is_two() -> None:
         (2, True),
         (3, False),
         (4, False),
+        (5, True),
+        (6, True),
+        (7, True),
+        (8, False),
         (12, False),
     ),
 )
-def test_the_count_must_be_exactly_two(signals, exact) -> None:
-    assert has_exact_biology(signals) is exact
+def test_only_the_allowed_counts_pass(signals, allowed) -> None:
+    assert has_exact_biology(signals) is allowed
 
 
-def test_more_than_two_is_rejected() -> None:
-    # The owner was explicit: "не больше не меньше".
+def test_three_and_four_are_rejected() -> None:
+    # They fall between the pair plan and the full-body plan.
     assert has_exact_biology(3) is False
-    assert has_exact_biology(6) is False
+    assert has_exact_biology(4) is False
 
 
 def test_an_unreported_count_is_rejected() -> None:
@@ -108,11 +109,16 @@ def test_an_unreported_count_is_rejected() -> None:
     ("status", "signals", "offerable"),
     (
         (FOOTFALL_FREE, 2, True),
+        (FOOTFALL_FREE, 5, True),
+        (FOOTFALL_FREE, 6, True),
+        (FOOTFALL_FREE, 7, True),
         (FOOTFALL_FREE, 1, False),
         (FOOTFALL_FREE, 3, False),
+        (FOOTFALL_FREE, 4, False),
+        (FOOTFALL_FREE, 8, False),
         (FOOTFALL_FREE, None, False),
-        (FOOTFALL_TAKEN, 2, False),
-        (FOOTFALL_UNKNOWN, 2, False),
+        (FOOTFALL_TAKEN, 5, False),
+        (FOOTFALL_UNKNOWN, 5, False),
         (FOOTFALL_UNKNOWN, None, False),
     ),
 )
@@ -120,7 +126,7 @@ def test_a_body_is_offered_only_when_both_hold(status, signals, offerable) -> No
     assert body_is_offerable(status, signals) is offerable
 
 
-def test_a_system_needs_one_proven_free_body_with_exactly_two() -> None:
+def test_a_system_needs_one_proven_free_body() -> None:
     assert system_is_worth_a_stop([FOOTFALL_FREE]) is True
     assert system_is_worth_a_stop([FOOTFALL_TAKEN, FOOTFALL_FREE]) is True
 
@@ -136,7 +142,7 @@ def test_a_system_of_taken_bodies_is_not_worth_a_stop() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The journal carries both facts
+# The journal carries both facts, and they must be merged
 # --------------------------------------------------------------------------- #
 
 
@@ -164,6 +170,45 @@ def test_a_scan_without_the_flag_stays_unknown() -> None:
     assert footfall_status(journal_flag=body.footfalled) == FOOTFALL_UNKNOWN
 
 
+def test_the_fss_count_is_merged_into_the_scan() -> None:
+    # The two facts arrive in different events.  If they are not merged, every
+    # scanned body looks like "count not reported" and the rule rejects it.
+    scan = (
+        '{"event":"Scan","BodyName":"X 1","BodyID":1,"StarSystem":"X",'
+        '"SystemAddress":1,"PlanetClass":"High metal content body",'
+        '"WasFootfalled":false}'
+    )
+    fss = (
+        '{"event":"FSSBodySignals","BodyID":1,"BodyName":"X 1",'
+        '"SystemAddress":1,"Signals":['
+        '{"Type":"$SAA_SignalType_Biological;","Count":5}]}'
+    )
+
+    body = parse_journal([scan, fss]).scanned_bodies[0]
+
+    assert body.biological_signals == 5
+    assert body.footfalled is False
+    assert body_is_offerable(FOOTFALL_FREE, body.biological_signals) is True
+
+
+def test_the_merge_works_in_either_order() -> None:
+    scan = (
+        '{"event":"Scan","BodyName":"X 1","BodyID":1,"StarSystem":"X",'
+        '"SystemAddress":1,"PlanetClass":"High metal content body",'
+        '"WasFootfalled":false}'
+    )
+    fss = (
+        '{"event":"FSSBodySignals","BodyID":1,"BodyName":"X 1",'
+        '"SystemAddress":1,"Signals":['
+        '{"Type":"$SAA_SignalType_Biological;","Count":2}]}'
+    )
+
+    first = parse_journal([fss, scan]).scanned_bodies[0]
+    second = parse_journal([scan, fss]).scanned_bodies[0]
+
+    assert first.biological_signals == second.biological_signals == 2
+
+
 def test_the_fss_reports_the_biological_count() -> None:
     line = (
         '{"event":"FSSBodySignals","BodyID":1,"BodyName":"X 1",'
@@ -175,31 +220,6 @@ def test_the_fss_reports_the_biological_count() -> None:
     snapshot = parse_journal([line])
 
     assert snapshot.biological_counts == {"1|x 1": 2}
-
-
-def test_the_fss_count_matches_the_rule() -> None:
-    line = (
-        '{"event":"FSSBodySignals","BodyID":1,"BodyName":"X 1",'
-        '"SystemAddress":1,"Signals":['
-        '{"Type":"$SAA_SignalType_Biological;","Count":3}]}'
-    )
-
-    counts = parse_journal([line]).biological_counts
-
-    assert counts["1|x 1"] == 3
-    assert has_exact_biology(counts["1|x 1"]) is False
-
-
-def test_a_body_with_one_genus_is_rejected() -> None:
-    line = (
-        '{"event":"FSSBodySignals","BodyID":1,"BodyName":"X 1",'
-        '"SystemAddress":1,"Signals":['
-        '{"Type":"$SAA_SignalType_Biological;","Count":1}]}'
-    )
-
-    counts = parse_journal([line]).biological_counts
-
-    assert has_exact_biology(counts["1|x 1"]) is False
 
 
 def test_the_scan_record_keeps_what_the_rule_needs() -> None:

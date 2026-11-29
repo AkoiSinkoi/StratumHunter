@@ -581,7 +581,7 @@ def plan_system_tour(
     if thin_biology:
         notes.append(
             f"Отброшено планет: {thin_biology} — "
-            f"биологических сигналов не ровно {REQUIRED_BIOLOGICAL_SIGNALS}"
+            "биологических сигналов не 2, 5, 6 или 7"
         )
     if timed_out:
         notes.append(
@@ -1704,6 +1704,10 @@ def bodies_from_scans(
                 tidally_locked=getattr(item, "tidally_locked", None),
                 terraformable=getattr(item, "terraformable", None),
                 rings=tuple(getattr(item, "rings", ()) or ()),
+                # The tour requires exactly two genera, so the count has to
+                # survive the conversion: without it every scanned body looks
+                # like "not reported" and the strict rule rejects all of them.
+                biological_signals=getattr(item, "biological_signals", None),
             )
         )
     return bodies
@@ -1754,21 +1758,29 @@ FOOTFALL_TITLES: dict[str, str] = {
     FOOTFALL_UNKNOWN: "шаг неизвестен",
 }
 
-#: The biological signal count a body must carry, exactly.
+#: The biological signal counts a body must carry -- a set, not a threshold.
 #:
-#: Not a floor: the owner wants bodies with **exactly** two genera.  One genus is
-#: a single-sample errand; more than two means the body carries species the tour
-#: is not built for, and the sample set is planned around a pair.  ``None`` -- the
-#: catalogue did not say -- is not a reason to assume anything: it is a skip.
-REQUIRED_BIOLOGICAL_SIGNALS = 2
+#: The owner's rule: two genera, or five, six or seven.  Not three, not four,
+#: and not "at least two".  The numbers come from how a sample run is planned:
+#: a pair is the minimum that pays for a landing, and five to seven is a full
+#: body worth the stop.  Three and four fall between the two plans, so a body
+#: carrying them is not offered.  ``None`` -- nobody published the count -- is
+#: not a reason to assume anything: it is a skip.
+ALLOWED_BIOLOGICAL_SIGNALS: frozenset[int] = frozenset({2, 5, 6, 7})
 
 #: Kept as an alias because older call sites read this name.
-MINIMUM_BIOLOGICAL_SIGNALS = REQUIRED_BIOLOGICAL_SIGNALS
+REQUIRED_BIOLOGICAL_SIGNALS = 2
+MINIMUM_BIOLOGICAL_SIGNALS = 2
 
 
 def has_exact_biology(signals: int | None) -> bool:
-    """True only when the body carries **exactly** two biological genera."""
-    return signals == REQUIRED_BIOLOGICAL_SIGNALS
+    """True only when the body carries an allowed number of genera.
+
+    Allowed means 2, 5, 6 or 7 -- the counts a planned sample run covers.  Three
+    and four are rejected, so "exact" here means "in the set", not "equal to
+    two".
+    """
+    return signals is not None and signals in ALLOWED_BIOLOGICAL_SIGNALS
 
 
 def has_enough_biology(signals: int | None) -> bool:
@@ -1892,6 +1904,7 @@ __all__ = [
     "FOOTFALL_FREE",
     "FOOTFALL_TAKEN",
     "FOOTFALL_UNKNOWN",
+    "ALLOWED_BIOLOGICAL_SIGNALS",
     "MINIMUM_BIOLOGICAL_SIGNALS",
     "REQUIRED_BIOLOGICAL_SIGNALS",
     "RING_JUMPS",
