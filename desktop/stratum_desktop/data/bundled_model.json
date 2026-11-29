@@ -1,0 +1,121 @@
+{
+  "calibration": {
+    "bins": [
+      {
+        "count": 370,
+        "lower": 0.0,
+        "mean_predicted": 0.07800096937509629,
+        "observed": 0.11081081081081082,
+        "positives": 41,
+        "upper": 0.2
+      },
+      {
+        "count": 263,
+        "lower": 0.2,
+        "mean_predicted": 0.28189926711942687,
+        "observed": 0.25475285171102663,
+        "positives": 67,
+        "upper": 0.4
+      },
+      {
+        "count": 181,
+        "lower": 0.4,
+        "mean_predicted": 0.5096015952106399,
+        "observed": 0.425414364640884,
+        "positives": 77,
+        "upper": 0.6
+      },
+      {
+        "count": 298,
+        "lower": 0.6,
+        "mean_predicted": 0.7020856797517901,
+        "observed": 0.7248322147651006,
+        "positives": 216,
+        "upper": 0.8
+      },
+      {
+        "count": 464,
+        "lower": 0.8,
+        "mean_predicted": 0.8934067085771743,
+        "observed": 0.9008620689655172,
+        "positives": 418,
+        "upper": 1.0
+      }
+    ],
+    "brier_after": 0.14367008751083696,
+    "brier_before": 0.14384135416286178,
+    "ece_after": 0.02839771064143851,
+    "ece_before": 0.024281045248071842,
+    "fitted_at": "2026-11-29T12:57:42+00:00",
+    "intercept": -0.016847295903705574,
+    "positives": 819,
+    "rows": 1576,
+    "sample": "cbb51e0e20b7",
+    "slope": 1.0503295785831976,
+    "version": 1
+  },
+  "dataset_hash": "cbb51e0e20b7d047291b453677f962b0e344710e",
+  "feature_names": [
+    "bias",
+    "log_g",
+    "log_p",
+    "t_centre",
+    "t_hot",
+    "t_cold",
+    "atm_ammonia",
+    "atm_co2",
+    "atm_so2",
+    "atm_other",
+    "log_radius",
+    "has_radius",
+    "log_mass",
+    "has_mass",
+    "tidal_lock",
+    "has_volcanism",
+    "terraformed"
+  ],
+  "features_version": 2,
+  "holdout": {
+    "auc": 0.9435985192428581,
+    "baseline_auc": null,
+    "brier": 0.09755396101631517,
+    "calibration_note": "",
+    "ece": 0.0599645232067852,
+    "groups": 140,
+    "n_negatives": 206,
+    "n_positives": 139
+  },
+  "kind": "learned",
+  "metrics": {
+    "auc": 0.872235206449209,
+    "baseline_auc": 0.8090052469180606,
+    "brier": 0.14384135416286178,
+    "calibration_note": "применена v1: 1576 отложенных строк, Brier 0.144 -> 0.144, ECE 0.024 -> 0.028",
+    "ece": 0.024281045248071842,
+    "groups": 940,
+    "n_negatives": 757,
+    "n_positives": 819
+  },
+  "reason": "published: time holdout 345 rows / 140 systems, cutoff 2026-06-02T20:47:56Z; Brier 0.1935 -> 0.0976, AUC 0.8539 -> 0.9436, ECE 0.1997 -> 0.0600",
+  "trained_at": "2026-11-29T12:57:42+00:00",
+  "version": 0,
+  "weights": [
+    1.4989679200611299,
+    -0.0014662629667097497,
+    0.8094091872510079,
+    -1.347642493813098,
+    0.7747601538079222,
+    -2.595841691070127,
+    0.7766515191510928,
+    -0.3163430054327875,
+    0.4850768058567833,
+    -0.9453853195750931,
+    -0.2838510465558766,
+    1.3260379197375043e-16,
+    -0.5691774795239226,
+    1.3260379197375043e-16,
+    0.25350797143788334,
+    -0.2853639027011306,
+    -0.4377376577563141
+  ]
+}

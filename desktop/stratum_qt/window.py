@@ -69,6 +69,20 @@ class MainWindow(QMainWindow):
         ("settings", 7),
     )
 
+    #: Pages whose functionality is not finished.  They stay in the tree and in
+    #: ``PAGES`` so the code keeps compiling and the tests keep covering it, but
+    #: the release hides them from the rail: a page that half-works is worse than
+    #: a page that is not there, because the commander cannot tell which half.
+    #:
+    #: * ``mining`` — rings are exact (Spansh names the minerals), but the
+    #:   surface mode can only count locations, never the mineral inside;
+    #: * ``colonization`` — the claim rules and the branch work, but logistics
+    #:   cannot say a tonnage, because the market rows are empty in the data.
+    HIDDEN_PAGES: frozenset[str] = frozenset({"mining", "colonization"})
+
+    #: Set to False to show every page, for development and for the self-test.
+    HIDE_INCOMPLETE = True
+
     def __init__(self, runtime: StratumRuntime | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"Stratum Hunter {__version__}")
@@ -105,6 +119,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ shell
 
+    @classmethod
+    def hidden_pages(cls) -> frozenset[str]:
+        """Rail entries this build does not offer, or nothing when complete."""
+        return cls.HIDDEN_PAGES if cls.HIDE_INCOMPLETE else frozenset()
+
     def _build_shell(self, current_page: str) -> None:
         """Create the rail, top bar, pages and per-shell connections."""
         shell = QWidget(self._backdrop)
@@ -112,7 +131,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._rail = IconRail()
+        self._rail = IconRail(
+            hidden=self.hidden_pages() if self.HIDE_INCOMPLETE else frozenset()
+        )
         layout.addWidget(self._rail)
 
         main = QWidget()
@@ -329,6 +350,11 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _show_page(self, key: str) -> None:
+        #: A hidden page must not be reachable even through restored state or a
+        #: stale settings value: fall back to the route page instead of showing
+        #: a screen the rail does not offer.
+        if key in self.hidden_pages():
+            key = "route"
         for page_key, index in self.PAGES:
             if page_key == key:
                 self._stack.setCurrentIndex(index)

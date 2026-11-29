@@ -65,7 +65,11 @@ def test_paths_live_in_one_directory(tmp_path: Path) -> None:
 
 
 def test_store_without_a_model_returns_the_prior(tmp_path: Path) -> None:
-    assert isinstance(ModelStore(tmp_path / "model.json").load(), PriorScorer)
+    # ``bundled`` is what the ship carries; this test is about the store alone,
+    # so it points at a file that does not exist.
+    store = ModelStore(tmp_path / "model.json", bundled=tmp_path / "absent.json")
+
+    assert isinstance(store.load(), PriorScorer)
 
 
 def test_store_saves_and_loads_the_weights(tmp_path: Path) -> None:
@@ -156,7 +160,7 @@ def test_store_ignores_broken_json(tmp_path: Path) -> None:
 def test_store_clear_removes_the_model(tmp_path: Path) -> None:
     result = fit(rows())
     assert result.scorer is not None
-    store = ModelStore(tmp_path / "model.json")
+    store = ModelStore(tmp_path / "model.json", bundled=tmp_path / "absent.json")
     store.save(result.scorer)
 
     store.clear()

@@ -198,6 +198,8 @@ class _RouteRuntime(QObject):
 
 
 def test_the_window_holds_all_eight_pages(qt_app, isolated_runtime) -> None:
+    # The pages exist even when the rail hides two of them: the release offers
+    # six destinations, the tree still builds and tests all eight.
     window = MainWindow(runtime=isolated_runtime)
     try:
         assert window.runtime is isolated_runtime
@@ -223,11 +225,59 @@ def test_the_rail_has_no_logo_tile(qt_app, isolated_runtime) -> None:
     try:
         rail = window._rail
         assert rail.findChildren(QLabel) == []
-        assert len(rail._buttons) == 8
         assert rail._buttons["route"].isChecked() is True
     finally:
         window.close()
+
+
+def test_the_rail_hides_the_pages_that_are_not_finished(
+    qt_app, isolated_runtime
+) -> None:
+    window = MainWindow(runtime=isolated_runtime)
+    try:
+        rail = window._rail
+
+        assert MainWindow.HIDE_INCOMPLETE is True
+        assert MainWindow.HIDDEN_PAGES == frozenset({"mining", "colonization"})
+        assert "mining" not in rail._buttons
+        assert "colonization" not in rail._buttons
+        # The six finished destinations are all there, settings last.
+        assert rail.visible_keys() == [
+            "route",
+            "neutron",
+            "terraform",
+            "stats",
+            "training",
+            "settings",
+        ]
+    finally:
+        window.close()
         window.deleteLater()
+
+
+def test_a_hidden_page_cannot_be_reached_through_state(
+    qt_app, isolated_runtime
+) -> None:
+    # A saved theme state can name the page that was open before the switch; if
+    # that page is hidden, the window must land on the route instead of showing
+    # a screen the rail does not offer.
+    window = MainWindow(runtime=isolated_runtime)
+    try:
+        window._show_page("mining")
+        assert window._current_page == "route"
+
+        window._show_page("settings")
+        assert window._current_page == "settings"
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_every_hidden_page_is_a_real_page(qt_app, isolated_runtime) -> None:
+    # Hiding a key that is not in PAGES would be a silent no-op, and the page
+    # would stay visible under a typo'd name.
+    known = {key for key, _ in MainWindow.PAGES}
+    assert MainWindow.HIDDEN_PAGES <= known
 
 
 def test_the_shell_switches_to_one_column_below_the_breakpoint(

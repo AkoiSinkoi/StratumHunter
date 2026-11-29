@@ -25,6 +25,25 @@ from .settings import SettingsStore
 #: ``v0003.json`` is an archive, ``v0003.tmp`` a half-written one.
 _ARCHIVE_NAME = re.compile(r"^v(\d+)\.(?:json|tmp)$")
 
+#: The model shipped with the build, next to the seed data.
+BUNDLED_MODEL = "data/bundled_model.json"
+
+
+def resource_model() -> Path | None:
+    """Where the bundled model lives, from source or from inside the EXE.
+
+    ``resource_path`` resolves both cases, but importing it here would make
+    ``state`` depend on ``settings``; the import is local so the module graph
+    stays as it was.
+    """
+    try:
+        from .settings import resource_path
+
+        return resource_path(BUNDLED_MODEL)
+    except Exception:  # noqa: BLE001 - a missing bundle is not an error
+        return None
+
+
 
 @dataclass(frozen=True)
 class AppPaths:
@@ -112,11 +131,16 @@ class ModelStore:
         *,
         history_directory: Path | None = None,
         rollback_log: Path | None = None,
+        bundled: Path | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self.path = path
         self.history_directory = history_directory or path.parent / "models"
         self.rollback_log = rollback_log or path.parent / "model-rollbacks.jsonl"
+        #: The model shipped with the build.  Used only when the commander has
+        #: no model of their own, and never written over their file: a bundled
+        #: model is a starting point, not a decision made on their behalf.
+        self.bundled = bundled or resource_model()
         #: Injectable UTC clock, so a test can pin the audit-log timestamp.
         self._now = now or (lambda: datetime.now(UTC))
         #: Why a saved model was not used, for the caller to display.
@@ -125,30 +149,57 @@ class ModelStore:
     def load(self) -> Scorer:
         self.warnings = []
         if not self.path.is_file():
-            return PriorScorer()
+            return self._load_bundled()
+        scorer = self._read(self.path, migrate_schema=True)
+        return scorer if scorer is not None else PriorScorer()
+
+    def _read(self, path: Path, *, migrate_schema: bool) -> Scorer | None:
+        """One model file, or ``None`` when it cannot be trusted."""
         try:
-            with self.path.open("r", encoding="utf-8") as handle:
+            with path.open("r", encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, ValueError):
-            return PriorScorer()
+            return None
         if not isinstance(payload, dict):
-            return PriorScorer()
-        try:
-            payload = migrate(payload)
-        except UnsupportedSchema as exc:
-            self.warnings.append(refusal("файл модели", exc))
-            return PriorScorer()
+            return None
+        if migrate_schema:
+            try:
+                payload = migrate(payload)
+            except UnsupportedSchema as exc:
+                self.warnings.append(refusal("файл модели", exc))
+                return None
         if payload.get("kind") == "ensemble":
             try:
                 return EnsembleScorer.from_dict(payload)
             except (TypeError, ValueError):
-                return PriorScorer()
+                return None
         if payload.get("kind") != "learned":
-            return PriorScorer()
+            return None
         try:
             return LogisticScorer.from_dict(payload)
         except (TypeError, ValueError):
+            return None
+
+    def _load_bundled(self) -> Scorer:
+        """The model the build ships with, or the prior when there is none.
+
+        A commander who has not trained anything still gets the shipped model,
+        and the warning says so, because a probability that comes from somebody
+        else's data must never look like the commander's own.
+        """
+        candidate = self.bundled
+        if candidate is None or not candidate.is_file():
             return PriorScorer()
+        scorer = self._read(candidate, migrate_schema=False)
+        if scorer is None:
+            return PriorScorer()
+        built = getattr(scorer, "trained_at", "") or ""
+        self.warnings.append(
+            "Активна встроенная модель"
+            + (f" от {built[:10]}" if built else "")
+            + "; она обучена на данных автора, а не на ваших."
+        )
+        return scorer
 
     def save(self, scorer: Scorer) -> None:
         """Write the active model and keep an immutable versioned copy.

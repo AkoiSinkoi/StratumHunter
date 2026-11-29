@@ -31,15 +31,18 @@ inject input, automate hotkeys or touch the game's files.
   dash or a demo number. The offline demo adapters are used only when a page is
   opened without a live runtime.
 
-## The eight pages
+## The pages
+
+Six of the eight are offered by the rail; two are built and tested but hidden,
+because they are not finished (see below).
 
 | Page | What it does |
 | --- | --- |
 | **Маршрут** (Route) | Start system with autocompletion and a jump-range field, `Рассчитать` / `Отмена`. A ring gauge shows tour progress: the number is always drawn as `N%` (so `0%` stays `0%`, never a dash), the status word under it is `В ПУТИ` for 1–99% and `ГОТОВО` at 100%, and there is no status word at 0%. The current stop follows the journal: when a jump lands on the next system of the route, the page advances by itself and copies the following system to the clipboard, so nothing has to be typed into the galaxy map. A jump to a route system that is not adjacent moves there without claiming the next stop, and a jump off the route changes nothing. Cards: ship (hull, range, fuel), Seed envelopes (204 positives), Results with three tabs — `Системы`, `Топ-10 планет`, `Проверочная остановка` — plus sorting, `Экспорт CSV`, `Скопировать топ-10`, `Карточка тела` (button or double-click) and `Проверить дообучение`. An arrival card appears when the journal reports a new visit and offers `Разобрать` / `Не сейчас`. |
 | **Нейтрон** (Neutron) | Start and destination system, jump range, `Использовать нейтронные звёзды`. Totals and a jump table built from the Spansh generic plotter. Jump range is validated locally (1–200 ly) before a job is queued. |
 | **Терраформ** (Terraform) | Radius search over the game's own `terraforming_state` flag: start system, radius, result limit, body subtype, landing filter and a local arrival-distance ceiling. Body list with selection. |
-| **Колонии** (Colonization) | Claimable systems inside the game's 15 ly rule: anchor system, result limit, branch extension (`Продолжить ветку` / `Новая ветка`), claim rules, anchor stations and candidates. A hop over 15 ly is refused by the domain object, not by the screen. |
-| **Добыча** (Mining) | Two modes. *Rings* lists what Spansh says each ring holds, by mineral, so a `MetalRich` ring can be chosen for Monazite before the jump. *Surface* counts planetary mining locations per body and says plainly that the mineral inside is unknown until the commander lands — neither Spansh nor EDDN publishes it. |
+| **Колонии** (Colonization) — **hidden** | Claimable systems inside the game's 15 ly rule: anchor system, result limit, branch extension (`Продолжить ветку` / `Новая ветка`), claim rules, anchor stations and candidates. A hop over 15 ly is refused by the domain object, not by the screen. Hidden because the logistics block cannot state a tonnage: the market rows in the data carry no supply or demand, and inventing one would be worse than leaving the page out. |
+| **Добыча** (Mining) — **hidden** | Two modes. *Rings* lists what Spansh says each ring holds, by mineral, so a `MetalRich` ring can be chosen for Monazite before the jump. *Surface* counts planetary mining locations per body and says plainly that the mineral inside is unknown until the commander lands. Hidden because only the ring mode is exact; the surface mode reports a count and nothing more. |
 | **Статистика** (Stats) | Current session, credits earned (`За сессию`, `Первая находка ×5`, `За 30 дней`, `Лучший день`), the 30-day series from `observations.jsonl`, the per-stratum price and `Новая сессия`. |
 | **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply is disabled until a candidate passes the time holdout; it is not a stub. |
 | **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, game journal, terraform and updates. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`, plus `Проверить обновления` / `Скачать и установить`. |
@@ -54,6 +57,11 @@ page, typed numbers and calculated results.
 Named here rather than left to be discovered, because a public README should not
 promise what the build does not do:
 
+- **Two pages are hidden, not finished.** `Колонии` and `Добыча` exist, compile
+  and are covered by tests, but the rail does not offer them: the colonisation
+  logistics cannot state a tonnage and the mining surface mode cannot name a
+  mineral. Set `MainWindow.HIDE_INCOMPLETE = False` to see them while working on
+  them.
 - **Narration is inert.** The settings card offers a voice and 44 recorded
   phrases (two voices) ship inside the EXE, but nothing plays them:
   `narrator.py` and `player.py` do not exist. The choice is saved and has no
@@ -194,8 +202,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **980 tests** across `desktop\tests` (46 files); expected result
-  `980 passed`, exit 0.
+* `pytest` — **990 tests** across `desktop\tests` (47 files); expected result
+  `990 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -253,7 +261,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (46 files, 980 tests)
+│   ├── tests/                       pytest suite (47 files, 990 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   └── route_accuracy_report.py build the route accuracy report
@@ -319,7 +327,7 @@ The old root README used to describe a "phase 0.2" with a PostgreSQL schema, a
 `galaxy.json.gz` loader and FastAPI endpoints, and claimed that "phases 1..6 are
 not implemented yet". That described the `server/` branch. The desktop app is
 what exists: the tour planner, the model, the journal loop and the eight pages
-all live in `desktop/`.
+all live in `desktop/` — six of them offered, two hidden until they are finished.
 
 ## Verification status of this document
 

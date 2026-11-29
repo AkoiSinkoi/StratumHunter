@@ -280,7 +280,12 @@ class IconRail(QFrame):
         NavEntry("settings", "⚙", "Настройки"),
     )
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        hidden: frozenset[str] | set[str] = frozenset(),
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("Rail")
         self.setFixedWidth(64)
@@ -291,6 +296,9 @@ class IconRail(QFrame):
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._buttons: dict[str, RailButton] = {}
+        #: Entries this build does not offer.  Kept in ``ENTRIES`` so the icons
+        #: and labels stay declared next to each other; only the button is gone.
+        self.hidden = frozenset(hidden)
 
         def add_entry(entry: NavEntry) -> None:
             button = RailButton(entry)
@@ -302,12 +310,17 @@ class IconRail(QFrame):
             column.addWidget(button, alignment=Qt.AlignHCenter)
 
         for entry in self.ENTRIES:
-            if entry.key != "settings":
-                add_entry(entry)
+            if entry.key == "settings" or entry.key in self.hidden:
+                continue
+            add_entry(entry)
         column.addStretch(1)
         for entry in self.ENTRIES:
             if entry.key == "settings":
                 add_entry(entry)
+
+    def visible_keys(self) -> list[str]:
+        """Keys the rail actually offers, in display order."""
+        return [key for key in self._buttons]
 
     def set_active(self, key: str) -> None:
         button = self._buttons.get(key)
