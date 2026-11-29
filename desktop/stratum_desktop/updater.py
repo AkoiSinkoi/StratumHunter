@@ -78,7 +78,13 @@ class Release:
 
     @property
     def known(self) -> bool:
-        return bool(self.tag) and not self.error
+        """True when GitHub named a release, whether or not it carries a file.
+
+        Separate from :attr:`has_asset` on purpose: "there is no release" and
+        "there is a release but no executable attached" are different problems
+        with different fixes, and the settings card says which one it hit.
+        """
+        return bool(self.tag)
 
     @property
     def has_asset(self) -> bool:
@@ -99,7 +105,17 @@ class UpdateState:
 
     @property
     def available(self) -> bool:
-        return self.latest.known and is_newer(self.latest.tag, self.current_version)
+        """A newer release **with a file to install**.
+
+        A release whose asset upload failed must not light up the download
+        button: the button would then do nothing, which is exactly the sort of
+        silent dead end this updater exists to avoid.
+        """
+        return (
+            self.latest.known
+            and self.latest.has_asset
+            and is_newer(self.latest.tag, self.current_version)
+        )
 
 
 def parse_release(payload: object) -> Release:
@@ -221,35 +237,67 @@ def current_executable() -> Path | None:
     return None
 
 
-#: Batch helper: wait for this process, swap the file, start the new one.
-#: Written in ASCII on purpose -- the console code page is not ours to choose.
-_SWAP_SCRIPT = """@echo off
-setlocal
-set TARGET=__TARGET__
-set SOURCE=__SOURCE__
-set PID=__PID__
-:wait
-tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
-if not errorlevel 1 (
-    timeout /t 1 /nobreak >nul
-    goto wait
-)
-move /y "%SOURCE%" "%TARGET%" >nul 2>&1
-if errorlevel 1 (
-    del "%SOURCE%" >nul 2>&1
-    exit /b 1
-)
-start "" "%TARGET%"
-exit /b 0
+#: PowerShell helper: wait for this process, swap the file, start the new one.
+#:
+#: The first version of this was a .bat that polled ``tasklist | find`` and slept
+#: with ``timeout``.  It hung forever on a Russian Windows: ``timeout`` reads the
+#: console and a detached process has none, so the loop never advanced and the
+#: swap never happened -- measured 2026-11-29, two stuck ``cmd.exe`` processes
+#: and an application that closed without being replaced.  PowerShell cmdlets are
+#: locale-independent and ``Wait-Process`` has a timeout, so a stuck wait fails
+#: loudly instead of hanging.
+#:
+#: ``__PID__`` is the process to wait for; ``__LOG__`` receives one line per step
+#: so a failed swap leaves evidence instead of silence.
+#:
+#: ``Move-Item -Force`` does **not** overwrite an existing file on PowerShell
+#: 5.1: it fails with "file already exists", which the first PowerShell version
+#: of this script did -- measured 2026-11-29, the swap logged FAILED and the
+#: application stayed closed.  Removing the target first is what actually
+#: replaces it; the rename that follows is same-volume, so it is atomic enough
+#: for an executable that is not running.
+_SWAP_SCRIPT = """$ErrorActionPreference = 'Stop'
+$target = '__TARGET__'
+$source = '__SOURCE__'
+$pidToWait = __PID__
+$log = '__LOG__'
+function Note([string]$text) {
+    Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $text)
+}
+try {
+    Note "waiting for pid $pidToWait"
+    $waited = 0
+    while ($true) {
+        $alive = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
+        if (-not $alive) { break }
+        Start-Sleep -Milliseconds 400
+        $waited += 400
+        if ($waited -ge 60000) { throw "process $pidToWait still running after 60s" }
+    }
+    Note 'process exited, replacing file'
+    if (Test-Path -LiteralPath $target) {
+        Remove-Item -LiteralPath $target -Force
+        Note 'old file removed'
+    }
+    Move-Item -LiteralPath $source -Destination $target
+    Note 'moved'
+    Start-Process -FilePath $target
+    Note 'restarted'
+} catch {
+    Note ("FAILED: " + $_.Exception.Message)
+    exit 1
+}
 """
 
 
-def build_swap_script(target: Path, source: Path, pid: int) -> str:
-    """The batch text that replaces ``target`` once ``pid`` is gone."""
+def build_swap_script(target: Path, source: Path, pid: int, log: Path | None = None) -> str:
+    """The PowerShell text that replaces ``target`` once ``pid`` is gone."""
+    log_path = log or Path(tempfile.gettempdir()) / "stratum-update.log"
     return (
         _SWAP_SCRIPT.replace("__TARGET__", str(target))
         .replace("__SOURCE__", str(source))
-        .replace("__PID__", str(pid))
+        .replace("__LOG__", str(log_path))
+        .replace("__PID__", str(int(pid)))
     )
 
 
@@ -258,27 +306,44 @@ def schedule_replace(
 ) -> Path | None:
     """Write the helper, start it detached and return its path.
 
-    The helper must not inherit this process's console, or closing the app would
-    kill it before the move happens; ``DETACHED_PROCESS`` plus a hidden window is
-    what keeps it alive for the second it needs.
+    The helper must survive this process exiting, which is the point: the running
+    executable is locked on Windows and can only be replaced once it is gone.
+    ``CREATE_NO_WINDOW`` keeps a console from flashing up; it still gets its own
+    process, so closing the application does not take it down.
+
+    ``powershell.exe`` is used rather than ``pwsh.exe`` because the former is
+    present on every supported Windows, while PowerShell 7 is an extra install.
     """
     destination = target or current_executable()
     if destination is None or not new_file.is_file():
         return None
-    script = Path(tempfile.gettempdir()) / f"stratum-update-{os.getpid()}.bat"
-    script.write_text(
-        build_swap_script(destination, new_file, pid or os.getpid()),
-        encoding="ascii",
-        errors="replace",
-    )
+    folder = Path(tempfile.gettempdir())
+    log = folder / "stratum-update.log"
+    script = folder / f"stratum-update-{os.getpid()}.ps1"
+    try:
+        script.write_text(
+            build_swap_script(destination, new_file, pid or os.getpid(), log),
+            encoding="utf-8-sig",
+            errors="replace",
+        )
+    except OSError:
+        return None
     flags = 0
-    if hasattr(subprocess, "DETACHED_PROCESS"):
-        flags |= subprocess.DETACHED_PROCESS
-    if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
-        flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+    for name in ("CREATE_NO_WINDOW", "CREATE_NEW_PROCESS_GROUP"):
+        flags |= getattr(subprocess, name, 0)
     try:
         subprocess.Popen(
-            ["cmd.exe", "/c", str(script)],
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(script),
+            ],
             creationflags=flags,
             close_fds=True,
             stdin=subprocess.DEVNULL,
