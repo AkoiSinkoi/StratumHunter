@@ -2584,6 +2584,7 @@ class StratumRuntime(QObject):
                         sampled_bodies=sampled,
                         training_mode=settings.training_mode,
                         require_free_footfall=settings.require_free_footfall,
+                        require_biology=settings.require_biology,
                         labelled_systems=labelled_system_ids(labels),
                         ask_more=self._ask_more_time,
                         progress=self._emit_progress,
@@ -2671,6 +2672,7 @@ class StratumRuntime(QObject):
                         start=start,
                         radius_ly=tour_radius,
                         require_free_footfall=settings.require_free_footfall,
+                        require_biology=settings.require_biology,
                     )
                     if local:
                         results, extra_local = local
@@ -2703,6 +2705,7 @@ class StratumRuntime(QObject):
         start: SystemRef | None = None,
         radius_ly: float = 0.0,
         require_free_footfall: bool = True,
+        require_biology: bool = True,
     ) -> tuple[list[SystemCandidates], list[str]] | None:
         """Candidates from the commander's own scans, when the catalogue is empty.
 
@@ -2747,6 +2750,8 @@ class StratumRuntime(QObject):
                     getattr(item, "biological_signals", None)
                 ):
                     continue
+            if require_biology and getattr(item, "biological_signals", None) == 0:
+                continue
             by_system.setdefault(key, []).append(item)
 
         results: list[SystemCandidates] = []

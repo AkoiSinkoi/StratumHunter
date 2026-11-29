@@ -86,6 +86,13 @@ class Settings:
     #: the last surveyed systems; there nobody has landed, so every footfall is
     #: unknown by definition and the strict rule would return nothing at all.
     require_free_footfall: bool = True
+    #: Drop bodies the FSS proved have no biology at all.
+    #:
+    #: On by default.  The model ranks on physics alone, and physics does not say
+    #: whether anything grows there: the top pick in `Byua Aim KT-F d12-119` was
+    #: 172 K thin sulphur dioxide at p=0.846 with zero biological signals.  A body
+    #: whose count is unknown is kept -- silence is not zero.
+    require_biology: bool = True
     #: P2: allow rank-bucket IPS weights in the fit.  Off by default; the bias
     #: report still refuses them below 20 labels or an unstable effective
     #: sample, so switching this on cannot reweight a thin dataset.
@@ -287,6 +294,7 @@ class Settings:
             extended_atmospheres=boolean("extended_atmospheres"),
             training_mode=boolean("training_mode"),
             require_free_footfall=boolean("require_free_footfall"),
+            require_biology=boolean("require_biology"),
             ips_weighting=boolean("ips_weighting"),
             base_url=text("base_url").strip() or defaults.base_url,
             start_system=text("start_system"),

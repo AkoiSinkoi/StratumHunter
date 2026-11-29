@@ -337,6 +337,13 @@ def plan_system_tour(
     #: own figures, for the frontier where nobody has scanned anything and every
     #: footfall is unknown by definition.
     require_free_footfall: bool = True,
+    #: Drop bodies the FSS proved have no biology at all.
+    #:
+    #: On by default.  The model ranks on physics, and physics does not say
+    #: whether anything grows there: the top pick in `Byua Aim KT-F d12-119` was
+    #: 172 K thin sulphur dioxide at p=0.846 with zero biological signals.  A body
+    #: whose count is unknown is kept -- silence is not zero.
+    require_biology: bool = True,
     analysed: Collection[tuple[int, str]] = (),
     sampled_bodies: Collection[str] = (),
     time_budget: float = TOUR_TIME_BUDGET,
@@ -565,6 +572,7 @@ def plan_system_tour(
                 scorer,
                 min_probability=min_probability,
                 extended_atmospheres=extended_atmospheres,
+                require_biology=require_biology,
                 cost=route_cost,
                 jump_range=jump_range,
             )
@@ -754,15 +762,25 @@ def _score_bodies(
     *,
     min_probability: float,
     extended_atmospheres: bool,
+    require_biology: bool = False,
 ) -> list[BodyScore]:
     """Gate, score and rank the bodies of one system, most likely first.
 
     The tour planner and the corridor collector used to carry the same
     twenty-six lines each.  Every change to the gate or to the tiering had to be
     made twice, and the two copies could drift apart silently.
+
+    ``require_biology`` drops a body whose biological signal count is known to be
+    zero.  Without it the model ranks on physics alone, and physics does not say
+    whether anything grows there: measured 2026-11-29, the top pick in
+    ``Byua Aim KT-F d12-119`` was a 172 K thin-sulphur-dioxide world at p=0.846
+    with **no biological signals at all** -- ideal temperature, nothing to sample.
+    A body whose count is merely *unknown* is kept, because silence is not zero.
     """
     scored: list[BodyScore] = []
     for body in bodies:
+        if require_biology and body.biological_signals == 0:
+            continue
         if not predicate.is_candidate(
             atmosphere=body.atmosphere,
             gravity=body.gravity,
@@ -800,6 +818,7 @@ def rank_systems(
     *,
     min_probability: float = 0.0,
     extended_atmospheres: bool = False,
+    require_biology: bool = False,
     cost: RouteCost | None = None,
     jump_range: float = 20.0,
 ) -> list[SystemCandidates]:
@@ -819,6 +838,7 @@ def rank_systems(
             scorer,
             min_probability=min_probability,
             extended_atmospheres=extended_atmospheres,
+            require_biology=require_biology,
         )
         if not scored:
             continue
