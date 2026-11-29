@@ -189,6 +189,10 @@ class ScannedBody:
     timestamp: str = ""
     #: True when the scan reported someone already set foot here.
     footfalled: bool | None = None
+    #: Biological signal count from ``FSSBodySignals`` for this body, when the
+    #: commander ran the FSS.  ``None`` means "not reported", which the tour
+    #: treats as insufficient: a landing costs more than a one-genus sample.
+    biological_signals: int | None = None
 
     @property
     def key(self) -> str:
@@ -262,6 +266,10 @@ class JournalSnapshot:
     #: Planets this journal scanned, with the figures the gate needs.  On the
     #: frontier the catalogue holds nothing, so this is the only body source.
     scanned_bodies: tuple[ScannedBody, ...] = ()
+    #: Biological signals per body from ``FSSBodySignals``, keyed
+    #: ``<system id>|<body name folded>``.  The tour needs at least two genera
+    #: to consider a landing worthwhile.
+    biological_counts: dict[str, int] = field(default_factory=dict)
     journal_file: str = ""
     journal_size: int = 0
     journal_mtime: float = 0.0
@@ -538,6 +546,12 @@ class _JournalState:
     #: Planet scans by body key.  The journal is the only source of a body's
     #: figures on the frontier, where the catalogue holds nothing.
     scanned_bodies: dict[str, ScannedBody] = field(default_factory=dict)
+    #: Biological signal counts from ``FSSBodySignals``, keyed by
+    #: ``<system id>|<body name>``.  The catalogue publishes the same number in
+    #: ``signals``; the journal has it as soon as the commander runs the FSS, so
+    #: a body can be judged before Spansh is asked.  ``None`` is never stored:
+    #: absence means "not reported".
+    biological_counts: dict[str, int] = field(default_factory=dict)
     #: Limpet readings, in the order the game wrote them.  A list, not a dict:
     #: the order is the evidence for the clustering rule, and two different
     #: asteroids with identical contents must both count.
@@ -705,6 +719,18 @@ class _JournalState:
             )
             if scanned is not None:
                 self.scanned_bodies[scanned.key] = scanned
+        elif event == "FSSBodySignals":
+            count = _biological_signal_count(record)
+            if count is not None:
+                body = _as_text(record.get("BodyName"))
+                system_id = _as_int(record.get("SystemAddress"))
+                if body:
+                    key = (
+                        f"{system_id}|{_fold(body)}"
+                        if system_id
+                        else _fold(body)
+                    )
+                    self.biological_counts[key] = count
         elif event == "ProspectedAsteroid":
             prospect = _prospected_asteroid(
                 record,
@@ -764,6 +790,7 @@ class _JournalState:
             ),
             prospects=tuple(self.prospects),
             scanned_bodies=tuple(self.scanned_bodies.values()),
+            biological_counts=dict(self.biological_counts),
         )
 
 
@@ -1078,6 +1105,30 @@ PASCAL_PER_ATMOSPHERE = 101325.0
 #: fell outside every window -- measured 2026-11-29, 186 high-metal worlds
 #: rejected for that reason alone.
 MPS2_PER_G = 9.80665
+
+
+def _biological_signal_count(record: dict[str, Any]) -> int | None:
+    """Biological signals of an ``FSSBodySignals`` event, or ``None``.
+
+    The event lists every signal type on a body; only the biological one counts
+    here, and its ``Count`` is the number of genera the FSS found.  A body with
+    one biological signal has a single genus, which is the case the tour now
+    refuses: one sample does not pay for a landing.
+    """
+    signals = record.get("Signals")
+    if not isinstance(signals, list):
+        return None
+    total: int | None = None
+    for signal in signals:
+        if not isinstance(signal, dict):
+            continue
+        if "Biological" not in str(signal.get("Type") or ""):
+            continue
+        count = _as_int(signal.get("Count"))
+        if count is None:
+            continue
+        total = (total or 0) + count
+    return total
 
 
 def _scanned_body(

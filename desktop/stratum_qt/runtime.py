@@ -2547,6 +2547,18 @@ class StratumRuntime(QObject):
             analysed = set(
                 snapshot.analysed_keys if snapshot is not None else ()
             ) | set(history.analysed)
+            #: Bodies the journal proves the first footfall is still free.
+            #: ``WasFootfalled=False`` is the only field in the whole pipeline
+            #: that states a negative, so it is the only evidence the tour
+            #: accepts: an unknown bonus is not worth a landing.
+            free_bodies: set[tuple[int, str]] = set()
+            if snapshot is not None:
+                for scanned in getattr(snapshot, "scanned_bodies", ()):
+                    if getattr(scanned, "footfalled", None) is False:
+                        name = str(getattr(scanned, "body_name", "") or "")
+                        system_id = int(getattr(scanned, "system_id64", 0) or 0)
+                        if name and system_id:
+                            free_bodies.add((system_id, name.casefold()))
             if history.files:
                 notes.append(
                     f"История журналов: {history.files} файл(ов), "
@@ -2564,6 +2576,7 @@ class StratumRuntime(QObject):
                         min_sol_distance=MIN_TARGET_DISTANCE_FROM_SOL,
                         extended_atmospheres=settings.extended_atmospheres,
                         footfalled=tuple(footfalled),
+                        free_bodies=tuple(free_bodies),
                         analysed=tuple(analysed),
                         sampled_bodies=sampled,
                         training_mode=settings.training_mode,

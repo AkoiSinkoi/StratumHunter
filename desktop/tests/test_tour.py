@@ -39,6 +39,8 @@ def body(
     gravity: float = 0.2,
     pressure: float = 0.03,
     arrival: float | None = 500.0,
+    #: Two genera is the owner's minimum, so a helper body is offerable.
+    biological_signals: int | None = 3,
 ) -> Body:
     return Body(
         id64=body_id,
@@ -51,7 +53,31 @@ def body(
         pressure=pressure,
         is_landable=True,
         distance_to_arrival=arrival,
+        biological_signals=biological_signals,
     )
+
+
+def all_free(galaxy) -> list[tuple[int, str]]:
+    """Every body the fake galaxy holds, marked as provably free.
+
+    The tour now offers a body only when the journal *proves* its first-footfall
+    bonus is still there, so a test that intends a body to be a candidate has to
+    say so.  This helper derives the proof from the galaxy itself instead of
+    repeating it at each call site.
+    """
+    proof: list[tuple[int, str]] = []
+    bodies = getattr(galaxy, "_bodies", None)
+    if not isinstance(bodies, dict):
+        return proof
+    for system_id, items in bodies.items():
+        for item in items:
+            proof.append((system_id, item.name))
+    return proof
+
+
+def free_only(*bodies: Body) -> list[tuple[int, str]]:
+    """Proof set for an explicit list of bodies."""
+    return [(item.system_id64, item.name) for item in bodies]
 
 
 class SearchGalaxy:
@@ -415,7 +441,8 @@ def test_the_tour_collects_a_full_set_of_stops() -> None:
     start = galaxy.find_system("S0")
     assert start is not None
 
-    plan, results, notes = plan_system_tour(galaxy, start, 10.0, PriorScorer())
+    plan, results, notes = plan_system_tour(galaxy, start, 10.0, PriorScorer(),
+    free_bodies=all_free(galaxy),)
 
     assert plan.tour is True
     assert plan.hops[0].system.id64 == start.id64
@@ -446,7 +473,8 @@ def test_the_tour_hides_extended_atmospheres_until_asked() -> None:
     assert start is not None
 
     with pytest.raises(PlannerError):
-        plan_system_tour(galaxy, start, 10.0, PriorScorer(), max_systems=2)
+        plan_system_tour(galaxy, start, 10.0, PriorScorer(), max_systems=2,
+    free_bodies=all_free(galaxy),)
 
     shown_plan, shown, _notes = plan_system_tour(
         galaxy,
@@ -455,7 +483,7 @@ def test_the_tour_hides_extended_atmospheres_until_asked() -> None:
         PriorScorer(),
         max_systems=2,
         extended_atmospheres=True,
-    )
+    free_bodies=all_free(galaxy),)
     assert shown
     assert shown_plan.systems
 
@@ -465,7 +493,8 @@ def test_the_tour_marks_the_jumps_to_each_stop() -> None:
     start = galaxy.find_system("S0")
     assert start is not None
 
-    plan, results, _notes = plan_system_tour(galaxy, start, 10.0, PriorScorer())
+    plan, results, _notes = plan_system_tour(galaxy, start, 10.0, PriorScorer(),
+    free_bodies=all_free(galaxy),)
 
     running = 0
     for hop, item in zip(plan.hops[1:], results):
@@ -490,7 +519,7 @@ def test_a_thin_ring_moves_the_anchor_outward() -> None:
         10.0,
         PriorScorer(),
         max_systems=4,
-    )
+    free_bodies=all_free(galaxy),)
 
     # S4 is 48 ly away: only a moved anchor can reach it.
     farthest = max(item.distance_from_start for item in results)
@@ -507,8 +536,8 @@ def test_the_tour_reports_the_systems_it_could_not_find() -> None:
     assert start is not None
 
     plan, results, notes = plan_system_tour(
-        galaxy, start, 10.0, PriorScorer(), max_systems=10
-    )
+        galaxy, start, 10.0, PriorScorer(), max_systems=10,
+    free_bodies=all_free(galaxy),)
 
     assert len(results) == 4
     assert plan.systems
@@ -523,7 +552,8 @@ def test_no_system_is_a_stop_twice() -> None:
     start = galaxy.find_system("S0")
     assert start is not None
 
-    plan, results, _notes = plan_system_tour(galaxy, start, 10.0, PriorScorer())
+    plan, results, _notes = plan_system_tour(galaxy, start, 10.0, PriorScorer(),
+    free_bodies=all_free(galaxy),)
 
     ids = [item.id64 for item in plan.systems]
     assert len(ids) == len(set(ids)) == 10
@@ -546,8 +576,8 @@ def test_a_system_found_with_two_planets_is_still_one_stop() -> None:
     assert start is not None
 
     plan, _results, _notes = plan_system_tour(
-        galaxy, start, 10.0, PriorScorer(), max_systems=5
-    )
+        galaxy, start, 10.0, PriorScorer(), max_systems=5,
+    free_bodies=all_free(galaxy),)
 
     ids = [item.id64 for item in plan.systems]
     assert len(ids) == len(set(ids))
@@ -575,8 +605,8 @@ def test_a_screened_system_keeps_the_planets_it_was_screened_with() -> None:
     assert start is not None
 
     plan, results, _notes = plan_system_tour(
-        galaxy, start, 10.0, PriorScorer(), max_systems=2
-    )
+        galaxy, start, 10.0, PriorScorer(), max_systems=2,
+    free_bodies=all_free(galaxy),)
 
     by_name = {item.system.name: item for item in results}
     assert len(by_name["S1"].bodies) == 1
@@ -599,8 +629,8 @@ def test_the_anchor_only_walks_through_new_systems() -> None:
     assert start is not None
 
     plan, results, notes = plan_system_tour(
-        galaxy, start, 10.0, PriorScorer(), max_systems=10
-    )
+        galaxy, start, 10.0, PriorScorer(), max_systems=10,
+    free_bodies=all_free(galaxy),)
 
     anchors: list[str] = []
     for name, _radius, _page in galaxy.search_calls:
@@ -677,7 +707,7 @@ def test_a_doubtful_system_is_dropped_even_when_it_is_the_best() -> None:
         PriorScorer(),
         max_systems=2,
         min_sol_distance=3000.0,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert [item.system.id64 for item in results] == [sure.id64]
     assert doubtful.id64 not in {item.id64 for item in plan.systems}
@@ -697,7 +727,7 @@ def test_without_a_sure_system_the_walk_says_to_move_out() -> None:
             10.0,
             PriorScorer(),
             min_sol_distance=3000.0,
-        )
+    free_bodies=all_free(galaxy),)
 
     message = str(caught.value)
     assert "первый шаг гарантирован" in message
@@ -718,7 +748,7 @@ def test_a_planet_the_journal_calls_footfalled_is_not_a_candidate() -> None:
         PriorScorer(),
         max_systems=1,
         footfalled=taken,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert [item.system.name for item in results] == ["S2"]
     assert any("Отброшено планет: 1" in note for note in notes)
@@ -738,7 +768,7 @@ def test_a_planet_with_a_completed_target_sample_is_not_a_candidate() -> None:
         PriorScorer(),
         max_systems=1,
         analysed=analysed,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert [item.system.name for item in results] == ["S2"]
     assert any("Stratum Tectonicas уже найден" in note for note in notes)
@@ -771,7 +801,7 @@ def test_a_body_the_catalogue_already_scanned_is_not_a_candidate() -> None:
         10.0,
         PriorScorer(),
         max_systems=1,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert [item.system.name for item in results] != ["S2"]
     assert any("DSS уже сделан" in note for note in notes)
@@ -791,7 +821,7 @@ def test_a_planet_missing_from_the_journal_is_kept() -> None:
         PriorScorer(),
         max_systems=2,
         footfalled={(2, "body 21")},
-    )
+    free_bodies=all_free(galaxy),)
 
     assert [item.system.name for item in results] == ["S1", "S2"]
     assert not any("Отброшено планет" in note for note in notes)
@@ -821,8 +851,8 @@ def test_training_mode_adds_a_spare_without_changing_the_route() -> None:
     assert start is not None
 
     plain, plain_results, _plain_notes = plan_system_tour(
-        galaxy, start, 10.0, PriorScorer(), max_systems=10
-    )
+        galaxy, start, 10.0, PriorScorer(), max_systems=10,
+    free_bodies=all_free(galaxy),)
     trained, trained_results, notes = plan_system_tour(
         galaxy,
         start,
@@ -830,7 +860,7 @@ def test_training_mode_adds_a_spare_without_changing_the_route() -> None:
         PriorScorer(),
         max_systems=10,
         training_mode=True,
-    )
+    free_bodies=all_free(galaxy),)
 
     # The verification system is real, but it is not part of the route.
     assert plain.verification is None
@@ -901,7 +931,7 @@ def test_running_out_of_time_asks_for_another_minute() -> None:
         time_budget=60.0,
         clock=lambda: galaxy.seconds,
         ask_more=ask_more,
-    )
+    free_bodies=all_free(galaxy),)
 
     # The question carries the numbers the commander needs, and a "yes" buys
     # another stretch of ground instead of ending the walk on a short list.
@@ -926,7 +956,7 @@ def test_a_refused_minute_ends_the_walk_with_what_was_found() -> None:
         time_budget=60.0,
         clock=lambda: galaxy.seconds,
         ask_more=lambda _found, _wanted: False,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert plan.systems
     assert results
@@ -945,7 +975,7 @@ def test_without_a_question_the_budget_still_stops_the_walk() -> None:
         PriorScorer(),
         time_budget=60.0,
         clock=lambda: galaxy.seconds,
-    )
+    free_bodies=all_free(galaxy),)
 
     assert len(plan.systems) < 10
     assert any("лимиту времени" in note for note in notes)

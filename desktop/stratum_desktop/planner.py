@@ -308,6 +308,9 @@ def plan_system_tour(
     training_mode: bool = False,
     labelled_systems: Collection[int] = (),
     footfalled: Collection[tuple[int, str]] = (),
+    #: Bodies the journal **proved free** (``WasFootfalled=False``).  The only
+    #: evidence that still carries the x5 first-footfall bonus.
+    free_bodies: Collection[tuple[int, str]] = (),
     analysed: Collection[tuple[int, str]] = (),
     sampled_bodies: Collection[str] = (),
     time_budget: float = TOUR_TIME_BUDGET,
@@ -401,12 +404,23 @@ def plan_system_tour(
     #: so the bonus is gone.  It is a name-keyed set because the EDDN lookup is
     #: per body name, not per system address.
     sampled_names = {name.casefold() for name in sampled_bodies}
+    #: Bodies the journal proved free.  Only the commander's own scan can state
+    #: a negative, so this is the sole evidence that the x5 bonus is still there.
+    proven_free_keys = {
+        (system_id, name.casefold()) for system_id, name in free_bodies
+    }
+
+    def proven_free(system_id: int, name: str) -> bool:
+        return (system_id, name.casefold()) in proven_free_keys
+
     #: Counts for the report: why the list is shorter than the bubble suggests.
     doubtful = 0
     taken_bodies = 0
     analysed_bodies = 0
     sampled_bodies_seen = 0
     dss_bodies_seen = 0
+    unproven_bodies = 0
+    thin_biology = 0
     deadline = clock() + time_budget if time_budget > 0 else math.inf
     timed_out = False
     #: The route takes ``max_systems``; training mode searches one extra for
@@ -488,6 +502,16 @@ def plan_system_tour(
                 if body.scanned_by_someone:
                     dss_bodies_seen += 1
                     continue
+                # The owner's rule, and it is absolute: offer a body only when
+                # the x5 bonus is proven to still be there AND the body carries
+                # at least two genera.  "Probably" is not enough -- a stop costs
+                # fuel, time and a landing.
+                if not proven_free(system_id, body.name):
+                    unproven_bodies += 1
+                    continue
+                if not has_enough_biology(body.biological_signals):
+                    thin_biology += 1
+                    continue
                 bucket.append(body)
                 known.add(body.id64)
         ranked = [
@@ -548,6 +572,16 @@ def plan_system_tour(
         notes.append(
             f"Отброшено планет: {dss_bodies_seen} — "
             "DSS уже сделан кем-то (роды в каталоге)"
+        )
+    if unproven_bodies:
+        notes.append(
+            f"Отброшено планет: {unproven_bodies} — "
+            "первый шаг не доказан свободным"
+        )
+    if thin_biology:
+        notes.append(
+            f"Отброшено планет: {thin_biology} — "
+            f"меньше {MINIMUM_BIOLOGICAL_SIGNALS} биологических сигналов"
         )
     if timed_out:
         notes.append(
@@ -1702,6 +1736,94 @@ def score_scanned_bodies(
     )
 
 
+#: What the app can say about the first-footfall bonus of one body.
+#:
+#: The bonus multiplies a find by five, and none of the three sources is
+#: complete.  Spansh publishes no footfall field at all (checked across every
+#: field of a body row and the detail endpoint, 2026-11-29); the journal knows
+#: only the commander's own landings; EDDN publishes ``CodexEntry``, which proves
+#: a sample was *sold*, not that nobody else landed.  So the answer is
+#: three-valued, and only ``free`` is good enough to spend a landing on.
+FOOTFALL_FREE = "free"
+FOOTFALL_TAKEN = "taken"
+FOOTFALL_UNKNOWN = "unknown"
+
+FOOTFALL_TITLES: dict[str, str] = {
+    FOOTFALL_FREE: "шаг свободен",
+    FOOTFALL_TAKEN: "шаг занят",
+    FOOTFALL_UNKNOWN: "шаг неизвестен",
+}
+
+#: Minimum biological signals a body must carry to be offered.
+#:
+#: One biological signal means the whole body holds a single genus, and a
+#: single-genus body is a one-sample stop: the landing costs more than the sample
+#: is worth.  ``None`` -- the catalogue did not say -- is not a reason to assume
+#: the best; it is a reason to skip.
+MINIMUM_BIOLOGICAL_SIGNALS = 2
+
+
+def has_enough_biology(signals: int | None) -> bool:
+    """True only when the body is **known** to carry at least two genera."""
+    return signals is not None and signals >= MINIMUM_BIOLOGICAL_SIGNALS
+
+
+def footfall_status(
+    *,
+    journal_flag: bool | None = None,
+    eddn_sampled: bool = False,
+) -> str:
+    """Combine the sources into one answer about the first footfall.
+
+    Order is the order of certainty:
+
+    * the journal saying ``WasFootfalled=True`` is proof the bonus is gone;
+    * an EDDN ``CodexEntry`` proves a sample was submitted there, which also
+      means somebody walked the body first;
+    * the journal saying ``WasFootfalled=False`` is the **only** source that
+      states a negative, so it is the only one that can say "free";
+    * anything else is ``unknown``: silence is not evidence.
+    """
+    if journal_flag is True:
+        return FOOTFALL_TAKEN
+    if eddn_sampled:
+        return FOOTFALL_TAKEN
+    if journal_flag is False:
+        return FOOTFALL_FREE
+    return FOOTFALL_UNKNOWN
+
+
+def footfall_title(status: str) -> str:
+    return FOOTFALL_TITLES.get(status, FOOTFALL_TITLES[FOOTFALL_UNKNOWN])
+
+
+def system_is_worth_a_stop(statuses: Sequence[str]) -> bool:
+    """True only when a body in the system is **proven** free.
+
+    This is the owner's rule, and it is absolute: a tour stop costs fuel, time
+    and a landing, and the whole point of the stop is the x5 bonus.  A system
+    where every candidate is unknown is skipped, not offered as a gamble.
+    """
+    return any(status == FOOTFALL_FREE for status in statuses)
+
+
+def body_is_offerable(status: str, biological_signals: int | None) -> bool:
+    """Both conditions the owner requires, and neither is negotiable.
+
+    * the first footfall is **proven** free, so the x5 bonus is still there;
+    * the body carries **at least two** biological genera, so the landing is not
+      a single-sample errand.
+
+    Anything short of that is a half-measure: spending a stop on a body whose
+    bonus may be gone, or on a body with one genus to sample.  There is no
+    "probably" here -- if it cannot be shown, it is not offered.
+    """
+    return (
+        status == FOOTFALL_FREE
+        and has_enough_biology(biological_signals)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PlanetPick:
     """One body in the route-wide top ten."""
@@ -1760,6 +1882,10 @@ def top_planets(
 
 
 __all__ = [
+    "FOOTFALL_FREE",
+    "FOOTFALL_TAKEN",
+    "FOOTFALL_UNKNOWN",
+    "MINIMUM_BIOLOGICAL_SIGNALS",
     "RING_JUMPS",
     "TOUR_SYSTEMS",
     "TOUR_TIME_BUDGET",
@@ -1774,7 +1900,12 @@ __all__ = [
     "RouteProgress",
     "SystemCandidates",
     "bodies_from_scans",
+    "body_is_offerable",
     "collect_candidates",
+    "footfall_status",
+    "footfall_title",
+    "has_enough_biology",
+    "system_is_worth_a_stop",
     "plan_route",
     "plan_system_tour",
     "rank_systems",
