@@ -1624,6 +1624,84 @@ def _check_cancel(cancel: object | None) -> None:
         raise PlanCancelled("Расчёт отменён")
 
 
+def bodies_from_scans(
+    scanned: Sequence[object],
+    *,
+    system_id64: int = 0,
+    system_name: str = "",
+) -> list[Body]:
+    """Turn journal scans into the bodies the gate and the scorer understand.
+
+    On the frontier the catalogue holds nothing: the commander scans 35 bodies
+    and Spansh has no entry for any of them, so a route built from the catalogue
+    finds no candidates at all.  The journal already carries everything the gate
+    needs -- atmosphere, gravity, temperature, pressure, subtype -- so those
+    bodies are scored from the scan instead.
+
+    ``system_id64`` and ``system_name`` filter to one system when given; without
+    them every scan in the journal is kept, which is what the caller wants when
+    the journal covers a single system.
+    """
+    wanted_id = int(system_id64 or 0)
+    wanted_name = str(system_name or "").strip().casefold()
+    bodies: list[Body] = []
+    for item in scanned:
+        item_id = int(getattr(item, "system_id64", 0) or 0)
+        item_name = str(getattr(item, "system_name", "") or "").strip().casefold()
+        if wanted_id and item_id and item_id != wanted_id:
+            continue
+        if wanted_name and item_name and item_name != wanted_name:
+            continue
+        bodies.append(
+            Body(
+                id64=int(getattr(item, "body_id", 0) or 0),
+                system_id64=item_id,
+                name=str(getattr(item, "body_name", "") or ""),
+                subtype=str(getattr(item, "subtype", "") or ""),
+                atmosphere=str(getattr(item, "atmosphere", "") or ""),
+                gravity=getattr(item, "gravity", None),
+                temperature=getattr(item, "temperature", None),
+                pressure=getattr(item, "pressure", None),
+                is_landable=bool(getattr(item, "is_landable", False)),
+                distance_to_arrival=getattr(item, "distance_to_arrival", None),
+                radius=getattr(item, "radius", None),
+                earth_masses=getattr(item, "earth_masses", None),
+                volcanism=str(getattr(item, "volcanism", "") or ""),
+                tidally_locked=getattr(item, "tidally_locked", None),
+                terraformable=getattr(item, "terraformable", None),
+                rings=tuple(getattr(item, "rings", ()) or ()),
+            )
+        )
+    return bodies
+
+
+def score_scanned_bodies(
+    scanned: Sequence[object],
+    scorer: Scorer,
+    *,
+    system: SystemRef | None = None,
+    min_probability: float = 0.0,
+    extended_atmospheres: bool = False,
+) -> list[BodyScore]:
+    """Score bodies the commander scanned, without asking the catalogue.
+
+    This is the fallback that makes the tour usable on the frontier: same gate,
+    same scorer, same tiers as a catalogue plan, but the figures come from the
+    journal because nothing else has them.
+    """
+    bodies = bodies_from_scans(
+        scanned,
+        system_id64=system.id64 if system else 0,
+        system_name=system.name if system else "",
+    )
+    return _score_bodies(
+        bodies,
+        scorer,
+        min_probability=min_probability,
+        extended_atmospheres=extended_atmospheres,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PlanetPick:
     """One body in the route-wide top ten."""
@@ -1695,11 +1773,13 @@ __all__ = [
     "RoutePlan",
     "RouteProgress",
     "SystemCandidates",
+    "bodies_from_scans",
     "collect_candidates",
     "plan_route",
     "plan_system_tour",
     "rank_systems",
     "route_progress",
+    "score_scanned_bodies",
     "top_planets",
     "tour_order",
 ]

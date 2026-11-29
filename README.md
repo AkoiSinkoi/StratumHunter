@@ -47,7 +47,7 @@ because they are not finished (see below).
 | **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply is disabled until a candidate passes the time holdout; it is not a stub. |
 | **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, game journal, terraform and updates. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`, plus `Проверить обновления` / `Скачать и установить`. |
 
-Application window title: `Stratum Hunter 0.2.3` (the version comes from
+Application window title: `Stratum Hunter 0.2.4` (the version comes from
 `stratum_desktop.__version__`). There is one window, one runtime and one shared
 `SettingsStore`; a theme change rebuilds the shell while keeping the current
 page, typed numbers and calculated results.
@@ -57,6 +57,15 @@ page, typed numbers and calculated results.
 Named here rather than left to be discovered, because a public README should not
 promise what the build does not do:
 
+- **The tour falls back to the commander's own scans.** On the frontier the
+  catalogue holds no bodies at all: a system where the commander scanned 35
+  worlds answers `/bodies/search` with zero rows, so a route built from Spansh
+  finds no candidates and reports nothing. The journal already carries every
+  figure the gate needs, so when the catalogue comes back empty the tour scores
+  the scanned bodies instead and says so. Two unit bugs surfaced when this was
+  first wired up and are fixed: the journal writes `High metal content body`
+  where the catalogue writes `world`, and `SurfaceGravity` arrives in m/s² while
+  every window is in g.
 - **A core asteroid cannot be predicted before the limpet.** The game writes
   `MotherlodeMaterial` only in `ProspectedAsteroid`, the event the prospector
   limpet produces; the pulse wave analyser writes nothing at all. Checked against
@@ -123,7 +132,7 @@ packaged binary:
 .\dist\StratumHunter.exe --selftest --selftest-report .\selftest.txt
 ```
 
-Other flags: `--version` (prints `0.2.3`). A crash is appended with its full
+Other flags: `--version` (prints `0.2.4`). A crash is appended with its full
 traceback to `error.log` in the data directory before the error dialog appears.
 
 ## Build the EXE
@@ -212,8 +221,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **1045 tests** across `desktop\tests` (50 files); expected result
-  `1045 passed`, exit 0.
+* `pytest` — **1058 tests** across `desktop\tests` (51 files); expected result
+  `1058 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -271,7 +280,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (50 files, 1045 tests)
+│   ├── tests/                       pytest suite (51 files, 1058 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   ├── route_accuracy_report.py build the route accuracy report

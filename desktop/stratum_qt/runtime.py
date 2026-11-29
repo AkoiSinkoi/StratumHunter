@@ -116,6 +116,7 @@ from stratum_desktop.planner import (
     plan_from_waypoints,
     plan_route,
     plan_system_tour,
+    score_scanned_bodies,
     top_planets,
 )
 from stratum_desktop.publication import (
@@ -2637,6 +2638,20 @@ class StratumRuntime(QObject):
                 )
                 notes.extend(extra)
                 if not results:
+                    # The catalogue has nothing here, which is normal on the
+                    # frontier: the commander is exploring systems no one has
+                    # published yet.  The journal already carries every figure
+                    # the gate needs for the bodies they scanned, so the tour
+                    # falls back to those instead of returning an empty plan.
+                    local = self._score_journal_scans(
+                        scorer,
+                        min_probability=settings.min_probability,
+                        extended_atmospheres=settings.extended_atmospheres,
+                    )
+                    if local:
+                        results, extra_local = local
+                        notes.extend(extra_local)
+                if not results:
                     notes.append(
                         "Кандидатов не найдено. Попробуйте расширить коридор, "
                         "увеличить дистанцию прыжка, снизить минимальную "
@@ -2654,6 +2669,68 @@ class StratumRuntime(QObject):
         finally:
             if galaxy is not None:
                 galaxy.close()
+
+    def _score_journal_scans(
+        self,
+        scorer: Scorer,
+        *,
+        min_probability: float,
+        extended_atmospheres: bool,
+    ) -> tuple[list[SystemCandidates], list[str]] | None:
+        """Candidates from the commander's own scans, when the catalogue is empty.
+
+        Every body the journal scanned is a body the game already described:
+        atmosphere, gravity, temperature, pressure, subtype.  On the frontier
+        nobody has published them to EDDN, so the catalogue answers with nothing
+        and the tour would otherwise report an empty plan in a system full of
+        candidates.  This builds the same ``SystemCandidates`` rows from those
+        scans, so the results table, the top ten and the model all work
+        unchanged.
+        """
+        snapshot = self.journal_snapshot
+        scanned = tuple(getattr(snapshot, "scanned_bodies", ()) or ())
+        if not scanned:
+            return None
+
+        by_system: dict[int, list[object]] = {}
+        for item in scanned:
+            key = int(getattr(item, "system_id64", 0) or 0)
+            if not key:
+                continue
+            by_system.setdefault(key, []).append(item)
+
+        results: list[SystemCandidates] = []
+        for system_id, items in by_system.items():
+            name = str(getattr(items[0], "system_name", "") or "")
+            system = SystemRef(
+                id64=system_id,
+                name=name,
+                x=0.0,
+                y=0.0,
+                z=0.0,
+            )
+            scored = score_scanned_bodies(
+                items,
+                scorer,
+                min_probability=min_probability,
+                extended_atmospheres=extended_atmospheres,
+            )
+            if scored:
+                results.append(
+                    SystemCandidates(
+                        system=system,
+                        bodies=scored,
+                        distance_from_start=0.0,
+                        jumps=0,
+                    )
+                )
+        if not results:
+            return None
+        total = sum(len(item.bodies) for item in results)
+        return results, [
+            f"Каталог не знает тел в этих системах: кандидаты взяты из "
+            f"журнала — {total} тел в {len(results)} системах"
+        ]
 
     def _build_plan(
         self,

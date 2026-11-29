@@ -155,6 +155,49 @@ class ProspectedAsteroid:
 
 
 @dataclass(frozen=True)
+class ScannedBody:
+    """A body the commander scanned in this session, with what the scan said.
+
+    The scan is the only source of a body's physical figures when the catalogue
+    has none: on the frontier EDDN holds nothing, so a route built from Spansh
+    finds no candidates at all while the journal already carries everything the
+    gate needs -- gravity, temperature, pressure, atmosphere, subtype.  Reading
+    it is what lets the tour work where the commander actually is, instead of
+    only in systems someone else already surveyed.
+    """
+
+    system_name: str = ""
+    system_id64: int = 0
+    body_name: str = ""
+    body_id: int = 0
+    #: ``PlanetClass`` as the journal writes it ("High metal content body").
+    subtype: str = ""
+    atmosphere: str = ""
+    gravity: float | None = None
+    temperature: float | None = None
+    #: Pascal.  The journal reports surface pressure in Pa; the gate wants atm.
+    pressure: float | None = None
+    is_landable: bool = False
+    radius: float | None = None
+    earth_masses: float | None = None
+    volcanism: str = ""
+    tidally_locked: bool | None = None
+    terraformable: bool | None = None
+    distance_to_arrival: float | None = None
+    #: Rings as ``(name, ring class)``; empty for a body without rings.
+    rings: tuple[tuple[str, str], ...] = ()
+    timestamp: str = ""
+    #: True when the scan reported someone already set foot here.
+    footfalled: bool | None = None
+
+    @property
+    def key(self) -> str:
+        system = str(self.system_id64) if self.system_id64 else _fold(self.system_name)
+        body = str(self.body_id) if self.body_id else _fold(self.body_name)
+        return f"{system}|{body}"
+
+
+@dataclass(frozen=True)
 class DssScan:
     """A completed detailed surface scan; used to name the scanned body."""
     system_name: str = ""
@@ -216,6 +259,9 @@ class JournalSnapshot:
     footfalled: tuple[FootfalledBody, ...] = ()
     #: Limpet readings from this journal, oldest first.
     prospects: tuple[ProspectedAsteroid, ...] = ()
+    #: Planets this journal scanned, with the figures the gate needs.  On the
+    #: frontier the catalogue holds nothing, so this is the only body source.
+    scanned_bodies: tuple[ScannedBody, ...] = ()
     journal_file: str = ""
     journal_size: int = 0
     journal_mtime: float = 0.0
@@ -489,6 +535,9 @@ class _JournalState:
     body_names: dict[tuple[str, str], str] = field(default_factory=dict)
     organic: dict[str, OrganicScan] = field(default_factory=dict)
     dss: dict[str, DssScan] = field(default_factory=dict)
+    #: Planet scans by body key.  The journal is the only source of a body's
+    #: figures on the frontier, where the catalogue holds nothing.
+    scanned_bodies: dict[str, ScannedBody] = field(default_factory=dict)
     #: Limpet readings, in the order the game wrote them.  A list, not a dict:
     #: the order is the evidence for the clustering rule, and two different
     #: asteroids with identical contents must both count.
@@ -648,6 +697,14 @@ class _JournalState:
             footfall = _footfalled_body(record)
             if footfall is not None:
                 self.footfalled[footfall.key] = footfall
+            scanned = _scanned_body(
+                record,
+                system_name=record_system_name,
+                system_id64=record_system_id,
+                timestamp=timestamp,
+            )
+            if scanned is not None:
+                self.scanned_bodies[scanned.key] = scanned
         elif event == "ProspectedAsteroid":
             prospect = _prospected_asteroid(
                 record,
@@ -706,6 +763,7 @@ class _JournalState:
                 self.footfalled[key] for key in sorted(self.footfalled)
             ),
             prospects=tuple(self.prospects),
+            scanned_bodies=tuple(self.scanned_bodies.values()),
         )
 
 
@@ -1004,6 +1062,95 @@ def _prospected_asteroid(
     )
 
 
+#: Standard atmosphere in pascals, for converting journal pressure to atmospheres.
+#:
+#: The journal reports ``SurfacePressure`` in Pa (``33121628.0`` for 327 atm),
+#: while every threshold in the gate, the scorer and the seed is in atm.  The
+#: two must not be mixed: a thin-sulphur-dioxide window is about 0.004 atm, which
+#: is 400 Pa, so reading the Pa figure directly would reject everything.
+PASCAL_PER_ATMOSPHERE = 101325.0
+
+#: Standard gravity in m/s², for converting journal gravity to g.
+#:
+#: ``SurfaceGravity`` is metres per second squared: a 0.37 g world reports
+#: ``3.63``.  The gate, the scorer and the seed all speak in g, so the raw figure
+#: has to be divided.  Read straight, every body looked 9.8 times too heavy and
+#: fell outside every window -- measured 2026-11-29, 186 high-metal worlds
+#: rejected for that reason alone.
+MPS2_PER_G = 9.80665
+
+
+def _scanned_body(
+    record: dict[str, Any],
+    *,
+    system_name: str,
+    system_id64: int,
+    timestamp: str,
+) -> ScannedBody | None:
+    """One planet ``Scan``, or ``None`` for a star, belt or half-reported body.
+
+    A planet scan is the only place the journal carries a body's figures, and on
+    the frontier it is the only place they exist at all.  Stars are skipped: the
+    gate screens planets, and a star has neither gravity nor a surface window.
+    """
+    if record.get("StarType"):
+        return None
+    subtype = _as_text(record.get("PlanetClass"))
+    if not subtype:
+        return None
+    body_id = _as_int(record.get("BodyID"))
+    body_name = _as_text(record.get("BodyName"))
+    if not body_name:
+        return None
+    pressure_pa = _as_float(record.get("SurfacePressure"))
+    gravity_mps2 = _as_float(record.get("SurfaceGravity"))
+    rings: list[tuple[str, str]] = []
+    raw_rings = record.get("Rings")
+    if isinstance(raw_rings, list):
+        for ring in raw_rings:
+            if not isinstance(ring, dict):
+                continue
+            name = _as_text(ring.get("Name"))
+            if not name:
+                continue
+            rings.append((name, _as_text(ring.get("RingClass"))))
+    return ScannedBody(
+        system_name=system_name,
+        system_id64=system_id64,
+        body_name=body_name,
+        body_id=body_id,
+        subtype=subtype,
+        atmosphere=_as_text(record.get("Atmosphere")),
+        gravity=(
+            gravity_mps2 / MPS2_PER_G if gravity_mps2 is not None else None
+        ),
+        temperature=_as_float(record.get("SurfaceTemperature")),
+        pressure=(
+            pressure_pa / PASCAL_PER_ATMOSPHERE if pressure_pa is not None else None
+        ),
+        is_landable=record.get("Landable") is True,
+        radius=_as_float(record.get("Radius")),
+        earth_masses=_as_float(record.get("MassEM")),
+        volcanism=_as_text(record.get("Volcanism")),
+        tidally_locked=(
+            record.get("TidalLock") if isinstance(record.get("TidalLock"), bool) else None
+        ),
+        terraformable=(
+            bool(_as_text(record.get("TerraformState")))
+            if record.get("TerraformState") is not None
+            else None
+        ),
+        distance_to_arrival=_as_float(record.get("DistanceFromArrivalLS")),
+        rings=tuple(rings),
+        timestamp=timestamp,
+        footfalled=(
+            record.get("WasFootfalled")
+            if isinstance(record.get("WasFootfalled"), bool)
+            else None
+        ),
+    )
+
+
 def _footfalled_body(record: dict[str, Any]) -> FootfalledBody | None:
     """The body of a ``Scan`` event that someone already set foot on.
 
@@ -1175,6 +1322,7 @@ __all__ = [
     "JournalSnapshot",
     "OrganicScan",
     "ProspectedAsteroid",
+    "ScannedBody",
     "default_journal_directory",
     "is_stratum_genus",
     "is_target_species",

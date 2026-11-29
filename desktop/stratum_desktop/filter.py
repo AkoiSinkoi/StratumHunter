@@ -28,6 +28,21 @@ from dataclasses import dataclass
 
 HMC_SUBTYPE = "High metal content world"
 
+#: Every spelling of the same subtype that reaches this module.
+#:
+#: Spansh writes "High metal content world"; the journal writes "High metal
+#: content body" (its ``PlanetClass``).  Matching only the catalogue spelling
+#: silently dropped every body read from a journal -- verified 2026-11-29, when
+#: a system with 45 scanned high-metal worlds produced zero candidates.
+_HMC_SPELLINGS: frozenset[str] = frozenset(
+    {
+        "high metal content world",
+        "high metal content body",
+        "hmc",
+        "high metal content",
+    }
+)
+
 #: The three branches every route screens by default.
 CANDIDATE_ATMOSPHERES: tuple[str, ...] = (
     "Thin Ammonia",
@@ -168,18 +183,20 @@ _EXTENDED_LOOKUP: frozenset[str] = frozenset(
     name.casefold() for name in EXTENDED_ATMOSPHERES
 )
 
-#: Same problem for the subtype: the dump, the API and older exports disagree
-#: on capitalisation, so an exact string comparison would silently turn every
-#: route into "no candidates found" the day Spansh changes a word's case.
-_HMC_LOOKUP = HMC_SUBTYPE.casefold()
+#: Same problem for the subtype: the dump, the API and the journal disagree --
+#: the journal writes "body" where the catalogue writes "world" -- so the check
+#: goes through :data:`_HMC_SPELLINGS` rather than one exact string.
 
 
 def is_hmc_subtype(value: object) -> bool:
-    """True when ``value`` names a high metal content world, in any casing."""
+    """True when ``value`` names a high metal content world, in any casing.
+
+    Both spellings count: the catalogue says "world", the journal says "body".
+    """
     if value is None:
         return False
     text = " ".join(str(value).replace("_", " ").split())
-    return text.casefold() == _HMC_LOOKUP
+    return text.casefold() in _HMC_SPELLINGS
 
 
 def normalise_atmosphere(value: object) -> str:
