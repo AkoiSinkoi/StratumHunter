@@ -239,6 +239,11 @@ class SettingsPage(QWidget):
         self.max_systems_edit = QLineEdit("")
         self.max_systems_edit.setAlignment(Qt.AlignRight)
         self.extended_check = checkbox("Расширенные атмосферы", False)
+        #: Which question the tour answers.  Ticked (default): a body must have a
+        #: proven free first footfall and an allowed genus count.  Cleared:
+        #: survey mode, for flying beyond the surveyed edge, where nothing is
+        #: known and the strict rule can only return an empty plan.
+        self.footfall_check = checkbox("Только с доказанным первым шагом", True)
 
         card.body.addWidget(
             pair(
@@ -253,6 +258,7 @@ class SettingsPage(QWidget):
             )
         )
         card.body.addWidget(self.extended_check)
+        card.body.addWidget(self.footfall_check)
         card.body.addWidget(
             note(
                 "Коридор 0 означает «как дистанция прыжка». Расширенные "
@@ -618,6 +624,7 @@ class SettingsPage(QWidget):
         self.probability_edit.setText(f"{settings.min_probability:g}")
         self.max_systems_edit.setText(str(settings.max_systems))
         self.extended_check.setChecked(settings.extended_atmospheres)
+        self.footfall_check.setChecked(settings.require_free_footfall)
         index = self.mode_select.findData(settings.mode)
         self.mode_select.setCurrentIndex(index if index >= 0 else 0)
         self.neutron_start_edit.setText(settings.neutron_start_system)
@@ -928,6 +935,7 @@ class SettingsPage(QWidget):
             min_probability=probability,
             max_systems=max_systems,
             extended_atmospheres=self.extended_check.isChecked(),
+            require_free_footfall=self.footfall_check.isChecked(),
             theme=theme,
             mode=str(mode or "stratum"),
             neutron_start_system=self.neutron_start_edit.text().strip(),

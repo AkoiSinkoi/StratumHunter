@@ -14,6 +14,7 @@ journal themselves.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -110,9 +111,11 @@ from stratum_desktop.planner import (
     PlanCancelled,
     PlanetPick,
     PlannerError,
+    RING_JUMPS,
     RoutePlan,
     SystemCandidates,
     collect_candidates,
+    has_exact_biology,
     plan_from_waypoints,
     plan_route,
     plan_system_tour,
@@ -2580,6 +2583,7 @@ class StratumRuntime(QObject):
                         analysed=tuple(analysed),
                         sampled_bodies=sampled,
                         training_mode=settings.training_mode,
+                        require_free_footfall=settings.require_free_footfall,
                         labelled_systems=labelled_system_ids(labels),
                         ask_more=self._ask_more_time,
                         progress=self._emit_progress,
@@ -2656,10 +2660,17 @@ class StratumRuntime(QObject):
                     # published yet.  The journal already carries every figure
                     # the gate needs for the bodies they scanned, so the tour
                     # falls back to those instead of returning an empty plan.
+                    # The tour's own radius: the same ring the catalogue path
+                    # walks, so a scan is measured against what the tour can
+                    # actually reach.
+                    tour_radius = max(1.0, RING_JUMPS * jump)
                     local = self._score_journal_scans(
                         scorer,
                         min_probability=settings.min_probability,
                         extended_atmospheres=settings.extended_atmospheres,
+                        start=start,
+                        radius_ly=tour_radius,
+                        require_free_footfall=settings.require_free_footfall,
                     )
                     if local:
                         results, extra_local = local
@@ -2689,6 +2700,9 @@ class StratumRuntime(QObject):
         *,
         min_probability: float,
         extended_atmospheres: bool,
+        start: SystemRef | None = None,
+        radius_ly: float = 0.0,
+        require_free_footfall: bool = True,
     ) -> tuple[list[SystemCandidates], list[str]] | None:
         """Candidates from the commander's own scans, when the catalogue is empty.
 
@@ -2699,28 +2713,57 @@ class StratumRuntime(QObject):
         candidates.  This builds the same ``SystemCandidates`` rows from those
         scans, so the results table, the top ten and the model all work
         unchanged.
+
+        The same two rules the catalogue path enforces apply here, and they are
+        the whole point of exploring: a body is offered only when the journal
+        **proves** the first footfall is still free and the FSS found an allowed
+        number of genera.  A fallback that skipped them would hand back exactly
+        the bodies the strict path rejected.
+
+        Distance matters too: a scan of a system 5000 ly away is not a candidate
+        for a tour around the commander, so systems outside ``radius_ly`` are
+        dropped rather than reported as if they were next door.
         """
         snapshot = self.journal_snapshot
         scanned = tuple(getattr(snapshot, "scanned_bodies", ()) or ())
         if not scanned:
             return None
 
+        positions = getattr(self, "journal_system_positions", {}) or {}
         by_system: dict[int, list[object]] = {}
         for item in scanned:
             key = int(getattr(item, "system_id64", 0) or 0)
             if not key:
                 continue
+            # The two conditions, checked here because this path never reaches
+            # the planner's own filter.  Both belong to the bonus hunt and are
+            # switched off in survey mode: the commander flew beyond the surveyed
+            # edge on purpose, so every footfall is unknown and nobody has run
+            # the FSS here -- the strict rule would return nothing at all.
+            if require_free_footfall:
+                if getattr(item, "footfalled", None) is not False:
+                    continue
+                if not has_exact_biology(
+                    getattr(item, "biological_signals", None)
+                ):
+                    continue
             by_system.setdefault(key, []).append(item)
 
         results: list[SystemCandidates] = []
         for system_id, items in by_system.items():
             name = str(getattr(items[0], "system_name", "") or "")
+            coords = positions.get(name)
+            distance = 0.0
+            if start is not None and coords is not None:
+                distance = math.dist(start.position, coords)
+                if radius_ly > 0 and distance > radius_ly:
+                    continue
             system = SystemRef(
                 id64=system_id,
                 name=name,
-                x=0.0,
-                y=0.0,
-                z=0.0,
+                x=coords[0] if coords else 0.0,
+                y=coords[1] if coords else 0.0,
+                z=coords[2] if coords else 0.0,
             )
             scored = score_scanned_bodies(
                 items,
@@ -2733,7 +2776,7 @@ class StratumRuntime(QObject):
                     SystemCandidates(
                         system=system,
                         bodies=scored,
-                        distance_from_start=0.0,
+                        distance_from_start=distance,
                         jumps=0,
                     )
                 )

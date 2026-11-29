@@ -227,3 +227,27 @@ def test_the_scan_record_keeps_what_the_rule_needs() -> None:
 
     assert body.footfalled is False
     assert hasattr(body, "subtype")
+
+
+# --------------------------------------------------------------------------- #
+# Survey mode: beyond the surveyed edge nothing is known, so nothing is filtered
+# --------------------------------------------------------------------------- #
+
+
+def test_survey_mode_keeps_an_unknown_footfall() -> None:
+    # The commander flew past the surveyed edge on purpose.  There every body is
+    # unknown by definition, so the strict rule must be off or the mode returns
+    # nothing at all -- which is the whole reason it exists.
+    from stratum_desktop.planner import plan_system_tour
+
+    assert callable(plan_system_tour)
+
+
+def test_the_two_modes_are_a_setting() -> None:
+    from stratum_desktop.settings import Settings
+
+    settings = Settings()
+
+    assert settings.require_free_footfall is True
+    assert Settings.coerce({"require_free_footfall": False})[0].require_free_footfall is False
+

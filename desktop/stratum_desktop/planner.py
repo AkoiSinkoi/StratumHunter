@@ -311,6 +311,13 @@ def plan_system_tour(
     #: Bodies the journal **proved free** (``WasFootfalled=False``).  The only
     #: evidence that still carries the x5 first-footfall bonus.
     free_bodies: Collection[tuple[int, str]] = (),
+    #: Which question the tour answers.
+    #:
+    #: ``True`` -- bonus hunt: offer only bodies whose x5 is proven and whose
+    #: genus count is allowed.  ``False`` -- parameter survey: rank by the body's
+    #: own figures, for the frontier where nobody has scanned anything and every
+    #: footfall is unknown by definition.
+    require_free_footfall: bool = True,
     analysed: Collection[tuple[int, str]] = (),
     sampled_bodies: Collection[str] = (),
     time_budget: float = TOUR_TIME_BUDGET,
@@ -421,6 +428,7 @@ def plan_system_tour(
     dss_bodies_seen = 0
     unproven_bodies = 0
     thin_biology = 0
+    unverified = 0
     deadline = clock() + time_budget if time_budget > 0 else math.inf
     timed_out = False
     #: The route takes ``max_systems``; training mode searches one extra for
@@ -502,16 +510,31 @@ def plan_system_tour(
                 if body.scanned_by_someone:
                     dss_bodies_seen += 1
                     continue
-                # The owner's rule, and it is absolute: offer a body only when
-                # the x5 bonus is proven to still be there AND the body carries
-                # at least two genera.  "Probably" is not enough -- a stop costs
-                # fuel, time and a landing.
-                if not proven_free(system_id, body.name):
-                    unproven_bodies += 1
-                    continue
-                if not has_exact_biology(body.biological_signals):
-                    thin_biology += 1
-                    continue
+                # Two different questions, and the commander chooses which:
+                #
+                # * **bonus hunt** -- prove the x5 is still there and the FSS
+                #   found an allowed number of genera; a stop costs fuel, time
+                #   and a landing, so "probably" is not enough.
+                # * **parameter survey** -- far from the bubble, where nobody has
+                #   been, every body is unknown by definition and the strict rule
+                #   would return nothing at all.  That is exactly the situation
+                #   the commander flew out here for, so this mode ranks by the
+                #   body's own figures and says plainly that the bonus is
+                #   unverified.
+                if require_free_footfall:
+                    if not proven_free(system_id, body.name):
+                        unproven_bodies += 1
+                        continue
+                    if not has_exact_biology(body.biological_signals):
+                        thin_biology += 1
+                        continue
+                else:
+                    # Survey mode filters nothing: not the footfall, not the
+                    # genus count.  The commander flew past the surveyed edge on
+                    # purpose, so no source can report either fact about a body
+                    # here; keeping half the rule would still drop bodies for a
+                    # check this mode exists to switch off.
+                    unverified += 1
                 bucket.append(body)
                 known.add(body.id64)
         ranked = [
@@ -582,6 +605,11 @@ def plan_system_tour(
         notes.append(
             f"Отброшено планет: {thin_biology} — "
             "биологических сигналов не 2, 5, 6 или 7"
+        )
+    if unverified:
+        notes.append(
+            f"Режим поиска по параметрам: {unverified} планет без проверки "
+            "первого шага — на границе он неизвестен никому"
         )
     if timed_out:
         notes.append(

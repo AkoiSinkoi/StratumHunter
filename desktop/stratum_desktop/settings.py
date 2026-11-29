@@ -75,6 +75,17 @@ class Settings:
     #: L-5: offer one clearly marked verification stop outside the route.  Off
     #: by default; the training tab owns the switch.
     training_mode: bool = False
+    #: Which question the tour answers.
+    #:
+    #: ``True`` -- bonus hunt: a body is offered only when the journal proves its
+    #: x5 first-footfall bonus is still there and the FSS found an allowed number
+    #: of genera (2, 5, 6 or 7).
+    #:
+    #: ``False`` -- parameter survey: rank bodies by their own figures.  This is
+    #: the mode for the frontier, where the commander flies deliberately beyond
+    #: the last surveyed systems; there nobody has landed, so every footfall is
+    #: unknown by definition and the strict rule would return nothing at all.
+    require_free_footfall: bool = True
     #: P2: allow rank-bucket IPS weights in the fit.  Off by default; the bias
     #: report still refuses them below 20 labels or an unstable effective
     #: sample, so switching this on cannot reweight a thin dataset.
@@ -275,6 +286,7 @@ class Settings:
             max_systems=max_systems_value,
             extended_atmospheres=boolean("extended_atmospheres"),
             training_mode=boolean("training_mode"),
+            require_free_footfall=boolean("require_free_footfall"),
             ips_weighting=boolean("ips_weighting"),
             base_url=text("base_url").strip() or defaults.base_url,
             start_system=text("start_system"),

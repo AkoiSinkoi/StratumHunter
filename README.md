@@ -47,7 +47,7 @@ because they are not finished (see below).
 | **Обучение** (Training) | Model mode and readiness, three tabs — `Дообучение`, `Смещение`, `Противоречия`. `Пересчитать отчёт`, `Сбросить модель`, `Откатить модель`, `Файл наблюдений…`, the `IPS-веса (P2)` switch and the gated `Применить` button. Apply is disabled until a candidate passes the time holdout; it is not a stub. |
 | **Настройки** (Settings) | The real persisted `settings.json`: source (Spansh API or local SQLite), search defaults, workspace mode, neutron, colonization, data, interface/theme, game journal, terraform and updates. `Сохранить настройки`, `Статусы сервисов…`, `Найти автоматически`, `Перечитать`, plus `Проверить обновления` / `Скачать и установить`. |
 
-Application window title: `Stratum Hunter 0.2.7` (the version comes from
+Application window title: `Stratum Hunter 0.2.8` (the version comes from
 `stratum_desktop.__version__`). There is one window, one runtime and one shared
 `SettingsStore`; a theme change rebuilds the shell while keeping the current
 page, typed numbers and calculated results.
@@ -132,7 +132,7 @@ packaged binary:
 .\dist\StratumHunter.exe --selftest --selftest-report .\selftest.txt
 ```
 
-Other flags: `--version` (prints `0.2.7`). A crash is appended with its full
+Other flags: `--version` (prints `0.2.8`). A crash is appended with its full
 traceback to `error.log` in the data directory before the error dialog appears.
 
 ## Build the EXE
@@ -221,8 +221,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest tests\test_qt_pages.py
 ```
 
-* `pytest` — **1099 tests** across `desktop\tests` (52 files); expected result
-  `1099 passed`, exit 0.
+* `pytest` — **1101 tests** across `desktop\tests` (52 files); expected result
+  `1101 passed`, exit 0.
 * `python -m stratum_qt --selftest` — **PASS (21/21)**, exit 0.
 * `tests\test_qt_pages.py` — 39 of those tests; window tests get a temporary
   `STRATUM_DATA_DIR`, a temporary `SettingsStore` and an empty journal reader,
@@ -280,7 +280,7 @@ StratumHunter/                       repository root
 │   │   ├── page_shell.py            PageScroll: two columns above 1100 px
 │   │   ├── theme.py                 palette and QSS
 │   │   └── selftest.py              21 checks, bundled into the EXE
-│   ├── tests/                       pytest suite (52 files, 1099 tests)
+│   ├── tests/                       pytest suite (52 files, 1101 tests)
 │   ├── tools/
 │   │   ├── make_seed.py             build the seed from the finds dataset
 │   │   ├── route_accuracy_report.py build the route accuracy report
