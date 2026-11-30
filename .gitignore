@@ -14,6 +14,11 @@ data/
 desktop/build/
 desktop/dist/
 
+# desktop: the core-detector collector writes screen frames here.  A real
+# dataset is thousands of PNGs of the commander's screen, so it must never be
+# committed; the self-test writes here too and is equally not source.
+desktop/core-dataset/
+
 # desktop: the bundled seed file is source data, not a downloaded dump
 !desktop/stratum_desktop/data/
 !desktop/stratum_desktop/data/**
