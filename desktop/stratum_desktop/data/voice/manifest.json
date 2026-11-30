@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-11-27T20:57:50+00:00",
+  "generated_at": "2026-11-30T08:42:16+00:00",
   "engine": "edge-tts",
   "rate": "",
   "pitch": "+0Hz",
@@ -25,6 +25,16 @@
           "text": "Подтверждён Стратум Тектоникас.",
           "bytes": 18000,
           "sha256": "000eca3166ab10dd062dd3d7f366486d4bc1c9d0e19a8b897df154c3fe07b068"
+        },
+        "dss_confirmed": {
+          "file": "dss_confirmed.mp3",
+          "missing": true
+        },
+        "dss_confirmed_other": {
+          "file": "dss_confirmed_other.mp3",
+          "text": "Сканирование DSS завершено. Стратума нет.",
+          "bytes": 31824,
+          "sha256": "403d01e3224fdbdd5ce007bc5700b6562383bbc360500525f503a40f02a7139c"
         },
         "dss_no_stratum": {
           "file": "dss_no_stratum.mp3",
@@ -85,6 +95,26 @@
           "text": "Восемь биологических сигналов.",
           "bytes": 18288,
           "sha256": "2f2212924e9b00bad1d0c2a4a2150fef9ecebc9c34a8b4bfd7768e17723433bb"
+        },
+        "system_found_none": {
+          "file": "system_found_none.mp3",
+          "missing": true
+        },
+        "system_found_one": {
+          "file": "system_found_one.mp3",
+          "text": "Обнаружено одно тело с рекомендуемыми сигнатурами.",
+          "bytes": 25920,
+          "sha256": "c276777e30172e1a53a2fd457a614d19e9f87ffb7682f9d490b8612f0c2d521a"
+        },
+        "system_found_several": {
+          "file": "system_found_several.mp3",
+          "missing": true
+        },
+        "system_scan_done": {
+          "file": "system_scan_done.mp3",
+          "text": "Сканирование системы завершено.",
+          "bytes": 19008,
+          "sha256": "84f101484ccda7eb99cdc5f073e1ffa33c3aa15c9aaa99ab644f0c8aef1cb32e"
         },
         "verdict_bacteria": {
           "file": "verdict_bacteria.mp3",
@@ -163,6 +193,18 @@
           "bytes": 18720,
           "sha256": "d932803c4cdd2f9b0410285c23114bdf82336a106406d666f3c2979440143a20"
         },
+        "dss_confirmed": {
+          "file": "dss_confirmed.mp3",
+          "text": "Сканирование DSS завершено. Стратум подтверждён!",
+          "bytes": 33840,
+          "sha256": "23ae852a98452238235077df3aca2f82b6513ea858367e6b1af1644bb448e393"
+        },
+        "dss_confirmed_other": {
+          "file": "dss_confirmed_other.mp3",
+          "text": "Сканирование DSS завершено. Стратума нет.",
+          "bytes": 32400,
+          "sha256": "6a0f5bcb3fd2d119d2a9f99be7d513d2df632e233225860b4826966a2c319de2"
+        },
         "dss_no_stratum": {
           "file": "dss_no_stratum.mp3",
           "text": "Стратума в списке нет.",
@@ -222,6 +264,30 @@
           "text": "Восемь биологических сигналов.",
           "bytes": 19008,
           "sha256": "f361ebe4f541d44d604850d82f3eac664fa72d45be30b5c30be82502a703a89f"
+        },
+        "system_found_none": {
+          "file": "system_found_none.mp3",
+          "text": "Тел с рекомендуемыми сигнатурами нет.",
+          "bytes": 19872,
+          "sha256": "202862e974eed34d645378b69978f179215043d7352bf7f5cb0f04ab5b5bb56f"
+        },
+        "system_found_one": {
+          "file": "system_found_one.mp3",
+          "text": "Обнаружено одно тело с рекомендуемыми сигнатурами.",
+          "bytes": 26064,
+          "sha256": "8cc8523bae18c2a1fb9fc3f9e8181f6c346d27a83d94c3e502eb49edebaf30a3"
+        },
+        "system_found_several": {
+          "file": "system_found_several.mp3",
+          "text": "Обнаружено несколько тел с рекомендуемыми сигнатурами!",
+          "bytes": 26352,
+          "sha256": "0cd9edf6a2f60799f87ef5ef7a75a4fff29115285da075cd52af151cf1e72810"
+        },
+        "system_scan_done": {
+          "file": "system_scan_done.mp3",
+          "text": "Сканирование системы завершено.",
+          "bytes": 18288,
+          "sha256": "8ea43134a14e2a25003341c491f288f1831f268d2d6fa2f4a09626fb4781043d"
         },
         "verdict_bacteria": {
           "file": "verdict_bacteria.mp3",

@@ -122,6 +122,7 @@ from stratum_desktop.planner import (
     score_scanned_bodies,
     top_planets,
 )
+from stratum_desktop.narrator import narrator_for
 from stratum_desktop.publication import (
     DatasetReport,
     PublicationOutcome,
@@ -430,6 +431,10 @@ class StratumRuntime(QObject):
         self.journal_error = ""
         self.arrival_summary: ArrivalSummary | None = None
         self._arrival_dismissed = ""
+        #: Speaks the FSS advice (ADR-0004).  Built even when narration is off,
+        #: so toggling the setting needs no restart; ``enabled`` gates it.
+        self.narrator = narrator_for(self.settings)
+        self._narration_warned = False
         self._journal_reading = False
         self._journal_force_pending = False
         self.manual_ship: str | None = None
@@ -1172,7 +1177,33 @@ class StratumRuntime(QObject):
 
     def _publish_arrival(self, summary: ArrivalSummary | None) -> None:
         self.arrival_summary = summary
+        self._narrate(summary)
         self.arrival_ready.emit(summary)
+
+    def _narrate(self, summary: ArrivalSummary | None) -> None:
+        """Speak the advice for a fresh arrival, if narration is on.
+
+        Runs only on the window thread and never blocks it: the player is asked
+        for a background line, and a slow or missing audio device cannot hold
+        up the card.  A failure is reported once per phrase inside the narrator
+        so a broken bank does not flood the toast area.
+        """
+        if summary is None or not self.narrator.enabled:
+            return
+        for advice in summary.advice:
+            if self._cancel.is_set():
+                return
+            self.narrator.announce(advice, blocking=False)
+        missing = self.narrator.missing
+        if missing and not self._narration_warned:
+            # Say it once: a silent narrator is indistinguishable from a broken
+            # setting, and this is the only place that knows the file is gone.
+            self._narration_warned = True
+            self.notified.emit(
+                "Озвучка: нет аудио для "
+                + ", ".join(missing[:3])
+                + ("…" if len(missing) > 3 else "")
+            )
 
     # ----------------------------------------------------------------- ships
 

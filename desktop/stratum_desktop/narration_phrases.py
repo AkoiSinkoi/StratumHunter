@@ -150,6 +150,43 @@ BATCH_PHRASES: dict[str, Phrase] = {
     "batch_many": _line("batch_many", "Несколько тел с биологией."),
 }
 
+#: Spoken once per system, not once per body.
+#:
+#: A single FSS sweep emits every ``FSSBodySignals`` record within a second or
+#: two.  Announcing each body separately is what made the narrator unusable in
+#: a busy system, so the sweep gets one summary line and the details go to the
+#: overlay instead of the speaker.
+SYSTEM_PHRASES: dict[str, Phrase] = {
+    "system_scan_done": _line(
+        "system_scan_done", "Сканирование системы завершено."
+    ),
+    "system_found_one": _line(
+        "system_found_one", "Обнаружено одно тело с рекомендуемыми сигнатурами."
+    ),
+    "system_found_several": _line(
+        "system_found_several",
+        "Обнаружено несколько тел с рекомендуемыми сигнатурами!",
+    ),
+    "system_found_none": _line(
+        "system_found_none", "Тел с рекомендуемыми сигнатурами нет."
+    ),
+}
+
+#: Spoken when a DSS confirms the target genus on the body being scanned.
+#:
+#: This is the strongest statement the app can make before a sample is taken:
+#: the genus list comes from the detailed surface scan, not from a guess.  The
+#: wording still says "подтверждён" about the *scan*, never about a find the
+#: commander has not made yet.
+DSS_CONFIRM_PHRASES: dict[str, Phrase] = {
+    "dss_confirmed": _line(
+        "dss_confirmed", "Сканирование DSS завершено. Стратум подтверждён!"
+    ),
+    "dss_confirmed_other": _line(
+        "dss_confirmed_other", "Сканирование DSS завершено. Стратума нет."
+    ),
+}
+
 
 def all_phrases() -> list[Phrase]:
     """Every line the build tool has to generate, without duplicates."""
@@ -160,6 +197,8 @@ def all_phrases() -> list[Phrase]:
         DSS_PHRASES,
         CONFIRM_PHRASES,
         BATCH_PHRASES,
+        SYSTEM_PHRASES,
+        DSS_CONFIRM_PHRASES,
     ):
         for phrase in group.values():
             seen.setdefault(phrase.key, phrase)
@@ -173,8 +212,10 @@ def phrase_for_verdict(verdict: str) -> Phrase | None:
 
 __all__ = [
     "DSS_PHRASES",
+    "DSS_CONFIRM_PHRASES",
     "CONFIRM_PHRASES",
     "BATCH_PHRASES",
+    "SYSTEM_PHRASES",
     "Phrase",
     "SIGNAL_PHRASES",
     "SIGNAL_WORDS",
