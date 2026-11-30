@@ -198,15 +198,46 @@ def test_the_swap_script_uses_powershell_not_a_console_loop() -> None:
     assert "tasklist" not in script
 
 
-def test_the_swap_script_removes_the_target_before_moving() -> None:
-    # ``Move-Item -Force`` does not overwrite on PowerShell 5.1: it fails with
-    # "file already exists", so the first PowerShell version of this script
-    # logged FAILED and left the application closed.  The target has to be
-    # removed first.
+def test_the_swap_script_replaces_atomically_and_keeps_a_backup() -> None:
+    # The old script deleted the target and then moved the new file in.  When
+    # the move failed the user had no executable at all and no backup, so the
+    # swap is now one File.Replace with a kept previous binary.
     script = _script()
 
-    assert "Remove-Item -LiteralPath $target -Force" in script
+    assert "[IO.File]::Replace($source, $target, $backup, $true)" in script
+    assert "$backup = '" in script
+    # The destructive remove-then-move pair must be gone.
+    assert "Remove-Item -LiteralPath $target -Force" not in script
+
+
+def test_the_swap_script_restores_the_previous_binary_on_failure() -> None:
+    script = _script()
+
+    assert "function Restore" in script
+    assert "restored the previous binary from backup" in script
+    # Every failure path must run the restore before exiting.
+    catch_block = script.split("catch {", 1)[-1]
+    assert "Restore" in catch_block
+
+
+def test_a_first_install_without_a_previous_file_still_works() -> None:
+    # No target means there is nothing to lose: a plain move is correct there.
+    script = _script()
+
+    assert "installed (no previous file)" in script
     assert "Move-Item -LiteralPath $source -Destination $target" in script
+
+
+def test_the_swap_script_escapes_an_apostrophe_in_the_path() -> None:
+    # A Windows path may contain an apostrophe; unescaped it breaks the string
+    # literal and the script silently never runs.
+    script = updater.build_swap_script(
+        Path(r"C:\O'Brien\StratumHunter.exe"),
+        Path(r"C:\Temp\new.exe"),
+        1,
+    )
+
+    assert r"'C:\O''Brien\StratumHunter.exe'" in script
 
 
 def test_the_swap_script_carries_the_paths_and_the_pid() -> None:

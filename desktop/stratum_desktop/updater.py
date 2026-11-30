@@ -250,19 +250,32 @@ def current_executable() -> Path | None:
 #: ``__PID__`` is the process to wait for; ``__LOG__`` receives one line per step
 #: so a failed swap leaves evidence instead of silence.
 #:
-#: ``Move-Item -Force`` does **not** overwrite an existing file on PowerShell
-#: 5.1: it fails with "file already exists", which the first PowerShell version
-#: of this script did -- measured 2026-11-29, the swap logged FAILED and the
-#: application stayed closed.  Removing the target first is what actually
-#: replaces it; the rename that follows is same-volume, so it is atomic enough
-#: for an executable that is not running.
+#: The swap is a single ``[IO.File]::Replace``, not remove-then-move.  The old
+#: version deleted the target first and moved the new file after it: when the
+#: move failed (file locked by a scanner, different volume, no space) the user
+#: was left with **no executable at all** and no backup -- measured 2026-11-29.
+#: ``File.Replace`` writes a destination backup and swaps atomically, so a
+#: failure leaves the previous binary in place and untouched.
+#:
+#: ``__BACKUP__`` receives the previous binary.  On any failure the backup is
+#: restored over the target, so a failed update cannot brick the install; the
+#: backup is removed only after the new file is confirmed present.
 _SWAP_SCRIPT = """$ErrorActionPreference = 'Stop'
 $target = '__TARGET__'
 $source = '__SOURCE__'
+$backup = '__BACKUP__'
 $pidToWait = __PID__
 $log = '__LOG__'
 function Note([string]$text) {
     Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $text)
+}
+function Restore {
+    # Put the previous binary back; only meaningful when the backup exists.
+    if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $target)) {
+        Copy-Item -LiteralPath $backup -Destination $target -Force
+        Note 'restored the previous binary from backup'
+    }
+    Remove-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
 }
 try {
     Note "waiting for pid $pidToWait"
@@ -275,28 +288,58 @@ try {
         if ($waited -ge 60000) { throw "process $pidToWait still running after 60s" }
     }
     Note 'process exited, replacing file'
-    if (Test-Path -LiteralPath $target) {
-        Remove-Item -LiteralPath $target -Force
-        Note 'old file removed'
+
+    if (-not (Test-Path -LiteralPath $source)) { throw "download is missing: $source" }
+    if (-not (Test-Path -LiteralPath $target)) {
+        # Nothing to replace (first install into this path): a plain move is
+        # the whole job, and there is no previous binary to lose.
+        Move-Item -LiteralPath $source -Destination $target
+        Note 'installed (no previous file)'
+    } else {
+        # File.Replace keeps the old binary as $backup and swaps in one step.
+        [IO.File]::Replace($source, $target, $backup, $true)
+        Note 'replaced, previous binary kept as backup'
     }
-    Move-Item -LiteralPath $source -Destination $target
-    Note 'moved'
+
+    if (-not (Test-Path -LiteralPath $target)) { throw "target missing after replace" }
+    $size = (Get-Item -LiteralPath $target).Length
+    if ($size -le 0) { throw "target is empty after replace" }
+    Note "new file is $size bytes"
+
+    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
     Start-Process -FilePath $target
     Note 'restarted'
 } catch {
     Note ("FAILED: " + $_.Exception.Message)
+    Restore
     exit 1
 }
 """
+
+
+def backup_path(target: Path) -> Path:
+    """Where the previous binary is kept while the swap runs."""
+    return target.with_name(target.name + ".old")
+
+
+def _ps_quote(value: str) -> str:
+    """One-quoted PowerShell literal, escaped.
+
+    Paths reach the script verbatim, and a Windows path may legally contain an
+    apostrophe (``C:\\O'Brien\\...``).  Without doubling it, the script is a
+    syntax error and the swap silently never runs.
+    """
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def build_swap_script(target: Path, source: Path, pid: int, log: Path | None = None) -> str:
     """The PowerShell text that replaces ``target`` once ``pid`` is gone."""
     log_path = log or Path(tempfile.gettempdir()) / "stratum-update.log"
     return (
-        _SWAP_SCRIPT.replace("__TARGET__", str(target))
-        .replace("__SOURCE__", str(source))
-        .replace("__LOG__", str(log_path))
+        _SWAP_SCRIPT.replace("__TARGET__", _ps_quote(target)[1:-1])
+        .replace("__SOURCE__", _ps_quote(source)[1:-1])
+        .replace("__BACKUP__", _ps_quote(backup_path(target))[1:-1])
+        .replace("__LOG__", _ps_quote(log_path)[1:-1])
         .replace("__PID__", str(int(pid)))
     )
 
