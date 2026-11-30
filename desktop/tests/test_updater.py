@@ -310,3 +310,92 @@ def test_the_swap_script_survives_a_non_ascii_path(tmp_path: Path) -> None:
 
     assert "Папка" in script
     assert "новый" in script
+
+
+# --------------------------------------------------------------------------- #
+# Integrity: a digest we cannot verify must refuse, never skip
+# --------------------------------------------------------------------------- #
+
+_HEX = "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    (
+        (f"sha256:{_HEX}", _HEX),
+        (f"SHA256:{_HEX}", _HEX),
+        (f"Sha256:{_HEX}", _HEX),
+        (_HEX, _HEX),
+        (f"sha256:{'A' * 64}", _HEX),
+    ),
+)
+def test_a_valid_digest_is_normalised(raw: str, expected: str) -> None:
+    assert updater.parse_digest(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    (
+        "",
+        None,
+        "sha256:",
+        "md5:" + "a" * 32,
+        "sha256:xyz",
+        "sha256:" + "a" * 63,
+        "sha256:" + "a" * 65,
+        "sha256:" + "g" * 64,
+    ),
+)
+def test_an_unreadable_digest_is_refused(raw: object) -> None:
+    # The old check only fired on the exact lowercase `sha256:` prefix, so an
+    # uppercase scheme passed with no verification at all.  Anything we cannot
+    # read as a SHA256 now yields "", and the caller refuses.
+    assert updater.parse_digest(raw) == ""
+
+
+def _release(**overrides: object) -> updater.Release:
+    values: dict[str, object] = {
+        "tag": "v9.9.9",
+        "asset_url": "https://example.test/StratumHunter.exe",
+        "asset_size": 0,
+        "asset_name": "StratumHunter.exe",
+        "digest": f"sha256:{_HEX}",
+    }
+    values.update(overrides)
+    return updater.Release(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "digest",
+    ("", "SHA256:", "md5:" + "a" * 32, "sha256:not-a-hash"),
+)
+def test_download_refuses_a_release_without_a_usable_digest(
+    tmp_path: Path, digest: str
+) -> None:
+    # Fail closed: no trustworthy hash, no download.  The request must not even
+    # be attempted, so no file appears.
+    target = tmp_path / "downloaded.exe"
+
+    result = updater.download(_release(digest=digest), target)
+
+    assert result is None
+    assert not target.exists()
+
+
+def test_download_refuses_plain_http(tmp_path: Path) -> None:
+    # The digest travels through the same channel as the file: over plain HTTP
+    # anyone could replace both, so the scheme is enforced in code.
+    target = tmp_path / "downloaded.exe"
+
+    result = updater.download(
+        _release(asset_url="http://example.test/StratumHunter.exe"), target
+    )
+
+    assert result is None
+    assert not target.exists()
+
+
+def test_discard_never_raises_when_the_file_is_gone(tmp_path: Path) -> None:
+    # Rejection paths call this; an OSError escaping here killed the worker
+    # thread and left the settings card waiting on a signal forever.
+    updater._discard(tmp_path / "does-not-exist.exe")

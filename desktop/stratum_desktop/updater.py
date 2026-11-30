@@ -177,6 +177,42 @@ def latest_release(*, timeout: float = REQUEST_TIMEOUT) -> Release:
     return parse_release(payload)
 
 
+def parse_digest(value: object) -> str:
+    """The expected SHA256 as bare lowercase hex, or ``""`` when unreadable.
+
+    GitHub writes ``sha256:<hex>``, but the scheme's case is not guaranteed by
+    anything we control.  The old check fired only on the exact lowercase
+    prefix, so a ``SHA256:`` digest was accepted with **no verification at
+    all**.  Anything that is not a well-formed SHA256 yields ``""``, and the
+    caller treats that as a refusal rather than a pass.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if ":" in text:
+        scheme, _, rest = text.partition(":")
+        if scheme.strip().casefold() != "sha256":
+            return ""
+        text = rest
+    text = text.strip().lower()
+    if len(text) != 64 or any(char not in "0123456789abcdef" for char in text):
+        return ""
+    return text
+
+
+def _discard(path: Path) -> None:
+    """Remove a rejected download without raising into the caller.
+
+    ``Path.unlink`` can fail on Windows -- a scanner holding the file, a path
+    that became invalid.  Letting that escape kills the worker thread, and the
+    settings card then waits forever for a signal that never arrives.
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def download(
     release: Release,
     target: Path,
@@ -190,8 +226,20 @@ def download(
     The verification is deliberately strict: an interrupted 52 MB download that
     is not detected produces an application that fails at startup, which costs
     the commander far more than a refused update.
+
+    A missing or malformed ``digest`` is a **refusal**, not a skip: an asset
+    that cannot be verified is an asset that will not be run.
     """
     if not release.has_asset:
+        return None
+    expected_digest = parse_digest(release.digest)
+    if not expected_digest:
+        # No trustworthy hash means no way to tell a good build from a tampered
+        # one; refuse instead of installing blind.
+        return None
+    if not str(release.asset_url).lower().startswith("https://"):
+        # The digest travels through the same channel as the file, so plain
+        # HTTP would let anyone replace both.  GitHub always serves https.
         return None
     request = Request(release.asset_url, headers={"User-Agent": USER_AGENT})
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -212,16 +260,18 @@ def download(
                 if progress is not None and expected:
                     progress(min(1.0, written / expected))
     except (HTTPError, URLError, TimeoutError, OSError):
-        target.unlink(missing_ok=True)
+        _discard(target)
         return None
 
     if release.asset_size and written != release.asset_size:
-        target.unlink(missing_ok=True)
+        _discard(target)
         return None
-    if release.digest.startswith("sha256:"):
-        if digest.hexdigest() != release.digest.split(":", 1)[1].strip().lower():
-            target.unlink(missing_ok=True)
-            return None
+    if written <= 0:
+        _discard(target)
+        return None
+    if digest.hexdigest() != expected_digest:
+        _discard(target)
+        return None
     return target
 
 
