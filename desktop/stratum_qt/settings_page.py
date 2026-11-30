@@ -556,6 +556,12 @@ class SettingsPage(QWidget):
 
         self.update_status = note("Проверка ещё не выполнялась.")
         card.body.addWidget(self.update_status)
+        #: The previous attempt's helper log.  Hidden until there is something
+        #: to say: the swap runs after the app exits, so its verdict only
+        #: reaches a human on the next start.
+        self.update_previous = note("")
+        self.update_previous.setVisible(False)
+        card.body.addWidget(self.update_previous)
         self.update_progress = ThinProgress()
         card.body.addWidget(self.update_progress)
         card.body.addWidget(
@@ -580,6 +586,21 @@ class SettingsPage(QWidget):
         self.version_label.setText(
             f"Версия: {__version__}" + (f" · сборка {build}" if build else "")
         )
+
+    def show_previous_update(self, outcome: object) -> None:
+        """Put the previous attempt's verdict on the updates card.
+
+        Called by the window once at startup.  A toast disappears; the reason a
+        commander's application refused to update should still be readable
+        later, so it also lands here.
+        """
+        if outcome is None or not getattr(outcome, "ran", False):
+            return
+        message = outcome.message()
+        if not message:
+            return
+        self.update_previous.setText(message)
+        self.update_previous.setVisible(True)
 
     def _check_updates(self) -> None:
         self.update_button.setEnabled(False)

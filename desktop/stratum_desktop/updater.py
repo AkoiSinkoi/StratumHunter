@@ -513,13 +513,114 @@ def check(current_version: str, current_build: str = "") -> UpdateState:
     return state
 
 
+def update_log_path() -> Path:
+    """Where the swap helper writes its step-by-step log."""
+    return Path(tempfile.gettempdir()) / "stratum-update.log"
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateOutcome:
+    """What the helper did the last time it ran.
+
+    The helper survives the application exiting, so its result can only be read
+    on the *next* start.  Without this the failure mode was silent: the window
+    closed, the swap failed, and the commander saw an application that had
+    simply vanished.  ``finished`` separates "the helper never ran" from "it ran
+    and failed", which need different advice.
+    """
+
+    #: The log was written by this run.
+    ran: bool = False
+    #: The swap completed and the new build was started.
+    replaced: bool = False
+    #: The reason from the helper, when it failed.
+    error: str = ""
+    #: The previous binary was put back, so the install still works.
+    restored: bool = False
+    #: Raw lines, for the details view.
+    lines: tuple[str, ...] = ()
+
+    @property
+    def failed(self) -> bool:
+        return self.ran and not self.replaced
+
+    def message(self) -> str:
+        """One sentence a commander can act on."""
+        if not self.ran:
+            return ""
+        if self.replaced:
+            return "Обновление установлено при прошлом запуске."
+        if self.restored:
+            return (
+                "Обновление не установилось, предыдущая версия восстановлена. "
+                f"Причина: {self.error or 'неизвестна'}"
+            )
+        return (
+            "Обновление не установилось, и файл не удалось восстановить. "
+            f"Скачайте сборку вручную. Причина: {self.error or 'неизвестна'}"
+        )
+
+
+def read_update_log(path: Path | None = None) -> UpdateOutcome:
+    """Read and interpret the helper's log from the previous run.
+
+    The log is one ``HH:MM:SS step`` per line.  ``replaced``/``installed`` means
+    success, ``FAILED:`` carries the reason, and ``restored`` means the rollback
+    ran.  An absent or empty log means the helper never ran -- not that it
+    failed, which is why ``ran`` is separate from ``replaced``.
+    """
+    source = path or update_log_path()
+    try:
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return UpdateOutcome()
+    lines = tuple(line.rstrip() for line in text.splitlines() if line.strip())
+    if not lines:
+        return UpdateOutcome()
+
+    replaced = False
+    restored = False
+    error = ""
+    for line in lines:
+        lowered = line.casefold()
+        if "restored the previous binary" in lowered:
+            restored = True
+        if "fail" in lowered or "could not replace" in lowered:
+            _, _, tail = line.partition("FAILED:")
+            error = (tail or line).strip()
+            continue
+        if (
+            "replaced, previous binary kept as backup" in lowered
+            or "installed (no previous file)" in lowered
+            or "restarted" in lowered
+        ):
+            replaced = True
+    return UpdateOutcome(
+        ran=True, replaced=replaced, error=error, restored=restored, lines=lines
+    )
+
+
+def clear_update_log(path: Path | None = None) -> None:
+    """Remove the log once its outcome has been shown.
+
+    Otherwise the same "update failed" banner reappears on every start, which
+    trains the commander to ignore it.
+    """
+    try:
+        (path or update_log_path()).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 __all__ = [
     "API_ROOT",
     "REPO",
     "Release",
+    "UpdateOutcome",
     "UpdateState",
     "build_swap_script",
     "check",
+    "clear_update_log",
     "current_executable",
     "download",
     "download_target",
@@ -527,5 +628,7 @@ __all__ = [
     "latest_release",
     "parse_release",
     "parse_version",
+    "read_update_log",
     "schedule_replace",
+    "update_log_path",
 ]

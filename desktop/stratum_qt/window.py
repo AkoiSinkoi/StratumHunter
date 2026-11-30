@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .chrome import IconRail, Toast, TopBar
 from stratum_desktop.overlay_model import overlay_view
+from stratum_desktop.updater import clear_update_log, read_update_log
 from .colonization_page import ColonizationPage
 from .neutron_page import NeutronPage
 from .route_page import RoutePage
@@ -120,7 +121,14 @@ class MainWindow(QMainWindow):
         self.runtime.journal_ready.connect(self._refresh_overlay)
         self._overlay = None
         self._overlay_ready = False
+        #: The previous update's helper log, kept when it failed.
+        self._last_update_lines: tuple[str, ...] = ()
+        self._update_failure = None
         self.runtime.start()
+        # Deferred by a tick: the swap helper runs after this process exits, so
+        # its verdict can only be read on the next start, and the window must be
+        # up before a toast can be placed on it.
+        QTimer.singleShot(700, self._report_last_update)
 
     # ------------------------------------------------------------------ shell
 
@@ -387,6 +395,31 @@ class MainWindow(QMainWindow):
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None
+
+    def _report_last_update(self) -> None:
+        """Tell the commander how the previous update went.
+
+        The helper runs after the application exits, so this is the only place
+        its result can reach a human.  Before this the failure mode was silent:
+        the window closed, the swap failed, and the next start looked normal.
+        The log is cleared once shown, so a single failure is not announced on
+        every start afterwards.
+        """
+        outcome = read_update_log()
+        if not outcome.ran:
+            return
+        message = outcome.message()
+        if message:
+            self._notify(message)
+        if outcome.failed and outcome.lines:
+            # The reason is the useful part of a failure and the helper already
+            # wrote it; keep it reachable instead of dropping it with the toast.
+            self._last_update_lines = outcome.lines
+            self._update_failure = outcome
+        page = getattr(self, "settings_page", None)
+        if page is not None and hasattr(page, "show_previous_update"):
+            page.show_previous_update(outcome)
+        clear_update_log()
 
     def _show_page(self, key: str) -> None:
         #: A hidden page must not be reachable even through restored state or a
