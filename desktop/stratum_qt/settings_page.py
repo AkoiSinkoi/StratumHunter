@@ -298,6 +298,14 @@ class SettingsPage(QWidget):
         )
         card.body.addWidget(self.extended_check)
         card.body.addWidget(self.footfall_check)
+        self.spansh_safety_check = checkbox(
+            "Сверять даты со Spansh", True
+        )
+        self.spansh_safety_check.setToolTip(
+            "Проверка «скан до Одиссеи» работает и без Spansh. "
+            "Галочка добавляет второе мнение по updated_at."
+        )
+        card.body.addWidget(self.spansh_safety_check)
         card.body.addWidget(
             note(
                 "Коридор 0 означает «как дистанция прыжка». Расширенные "
@@ -770,6 +778,7 @@ class SettingsPage(QWidget):
         self.max_systems_edit.setText(str(settings.max_systems))
         self.extended_check.setChecked(settings.extended_atmospheres)
         self.footfall_check.setChecked(settings.require_free_footfall)
+        self.spansh_safety_check.setChecked(settings.use_spansh_safety)
         index = self.mode_select.findData(settings.mode)
         self.mode_select.setCurrentIndex(index if index >= 0 else 0)
         self.neutron_start_edit.setText(settings.neutron_start_system)
@@ -1096,6 +1105,7 @@ class SettingsPage(QWidget):
             max_systems=max_systems,
             extended_atmospheres=self.extended_check.isChecked(),
             require_free_footfall=self.footfall_check.isChecked(),
+            use_spansh_safety=self.spansh_safety_check.isChecked(),
             theme=theme,
             mode=str(mode or "stratum"),
             neutron_start_system=self.neutron_start_edit.text().strip(),

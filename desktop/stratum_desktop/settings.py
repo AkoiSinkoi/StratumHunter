@@ -86,6 +86,10 @@ class Settings:
     #: the last surveyed systems; there nobody has landed, so every footfall is
     #: unknown by definition and the strict rule would return nothing at all.
     require_free_footfall: bool = True
+    #: Cross-check the date argument against Spansh's ``updated_at``.  On by
+    #: default, but the answer never depends on it: the host times out on some
+    #: lines, and a route must not stop for an optional second opinion.
+    use_spansh_safety: bool = True
     #: Drop bodies the FSS proved have no biology at all.
     #:
     #: On by default.  The model ranks on physics alone, and physics does not say
@@ -354,6 +358,7 @@ class Settings:
                 ),
             ),
             show_unfinished_pages=boolean("show_unfinished_pages"),
+            use_spansh_safety=boolean("use_spansh_safety"),
         )
         return settings, problems
 

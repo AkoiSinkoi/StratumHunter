@@ -122,6 +122,7 @@ from stratum_desktop.planner import (
     score_scanned_bodies,
     top_planets,
 )
+from stratum_desktop.frontier_safety import SafetyClient
 from stratum_desktop.narrator import narrator_for
 from stratum_desktop.overlay_model import overlay_view
 from stratum_desktop.publication import (
@@ -2528,6 +2529,74 @@ class StratumRuntime(QObject):
         self._launch(task)
         return True
 
+    def _date_proven_free(
+        self, plan: object, results: object
+    ) -> tuple[set[tuple[int, str]], list[str]]:
+        """Bodies whose only reported scan predates Odyssey, so no footfall.
+
+        Odyssey (2021-05-19) is the update that let commanders walk on
+        surfaces; before it a first footfall was impossible.  A body reported
+        only before that date therefore has its x5 bonus intact unless
+        something scanned it since -- which EDSM's per-body dates answer.
+
+        Returns the ``(system id, body name)`` keys the tour understands, plus
+        the notes to show.  EDSM is asked once per system, not per body, and a
+        failure produces a note rather than an empty claim: an unreachable
+        source must never look like "nobody was here".
+        """
+        systems: dict[str, tuple[int, list[str]]] = {}
+        for group in results or ():
+            system = getattr(group, "system", None)
+            name = str(getattr(system, "name", "") or "")
+            system_id = int(getattr(system, "id64", 0) or 0)
+            if not name:
+                continue
+            bodies = [
+                str(getattr(body, "name", "") or "")
+                for body in getattr(group, "bodies", ()) or ()
+                if getattr(body, "name", "")
+            ]
+            if bodies:
+                systems[name] = (system_id, bodies)
+        if not systems:
+            return set(), []
+
+        proven: set[tuple[int, str]] = set()
+        notes: list[str] = []
+        checked = 0
+        unread = 0
+        try:
+            with SafetyClient(
+                use_spansh=bool(getattr(self.settings, "use_spansh_safety", True))
+            ) as client:
+                for name, (system_id, bodies) in systems.items():
+                    if self._cancel.is_set():
+                        break
+                    self.route_progress.emit(None, f"Даты открытия: {name}")
+                    report = client.system(name, candidates=bodies)
+                    checked += 1
+                    if report.error:
+                        unread += 1
+                        continue
+                    for body in report.safe_bodies:
+                        if system_id:
+                            proven.add((system_id, body.body_name.casefold()))
+        except Exception as exc:  # noqa: BLE001 - never block a route
+            notes.append(
+                f"Проверка дат открытия пропущена: {type(exc).__name__}"
+            )
+            return set(), notes
+        if checked and unread == checked:
+            notes.append(
+                "Проверка дат открытия: сервис не ответил ни по одной системе — "
+                "шаг остаётся неизвестным"
+            )
+        elif unread:
+            notes.append(
+                f"Проверка дат открытия: нет ответа по {unread} из {checked} систем"
+            )
+        return proven, notes
+
     def _eddn_sampled(self, plan: object, results: object) -> set[str]:
         """Bodies in the plan where EDDN shows somebody already submitted biology.
 
@@ -2665,6 +2734,21 @@ class StratumRuntime(QObject):
                         "план пересчитан без них"
                     )
                     plan, results, tour_notes = plan_once(tuple(sorted(sampled)))
+
+                # The date check comes last, for the same reason EDDN does: only
+                # the offered bodies matter, and the host throttles.  A body
+                # whose only scan predates Odyssey had no footfall then, which is
+                # the one argument the catalogue can support -- see
+                # frontier_safety for why ``WasFootfalled=False`` is not enough.
+                safe, safety_notes = self._date_proven_free(plan, results)
+                if safe:
+                    notes.append(
+                        f"Даты открытия: у {len(safe)} тел(а…) скан до Одиссеи, "
+                        "шаг вероятно свободен — план пересчитан с ними"
+                    )
+                    free_bodies |= safe
+                    plan, results, tour_notes = plan_once(tuple(sorted(sampled)))
+                notes.extend(safety_notes)
 
                 notes.extend(tour_notes)
                 self.route_progress.emit(
