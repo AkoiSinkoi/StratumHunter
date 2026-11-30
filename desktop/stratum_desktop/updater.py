@@ -237,6 +237,30 @@ def current_executable() -> Path | None:
     return None
 
 
+def holder_pid() -> int:
+    """The process that actually keeps the EXE locked.
+
+    A PyInstaller onefile build runs as **two** processes: a bootloader that
+    unpacks the archive and keeps the file open, and the child that runs the
+    application.  ``os.getpid()`` inside the app is the child, so waiting for it
+    leaves the bootloader alive for another 40-160 ms -- and ``Remove-Item`` in
+    that window fails with "access denied".  Measured 2026-11-30 on the shipped
+    EXE:
+
+        pid=50272 parent=49808  -> bootloader, holds the file
+        pid= 6800 parent=50272  -> child, os.getpid()
+
+    The bootloader is therefore the parent of this process in a frozen build.
+    Under Python (developer run) there is no bootloader and the caller's own pid
+    is correct, so the two are kept apart explicitly.
+    """
+    if getattr(sys, "frozen", False):
+        parent = os.getppid()
+        if parent > 0:
+            return parent
+    return os.getpid()
+
+
 #: PowerShell helper: wait for this process, swap the file, start the new one.
 #:
 #: The first version of this was a .bat that polled ``tasklist | find`` and slept
@@ -297,7 +321,20 @@ try {
         Note 'installed (no previous file)'
     } else {
         # File.Replace keeps the old binary as $backup and swaps in one step.
-        [IO.File]::Replace($source, $target, $backup, $true)
+        # It can still lose the race with a lingering handle, so it is retried:
+        # the bootloader may outlive the child by a moment even after the wait.
+        $replaced = $false
+        for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+                [IO.File]::Replace($source, $target, $backup, $true)
+                $replaced = $true
+                break
+            } catch {
+                Note ("replace attempt $attempt failed: " + $_.Exception.Message)
+                Start-Sleep -Milliseconds 300
+            }
+        }
+        if (-not $replaced) { throw "could not replace $target after 10 attempts" }
         Note 'replaced, previous binary kept as backup'
     }
 
@@ -365,7 +402,7 @@ def schedule_replace(
     script = folder / f"stratum-update-{os.getpid()}.ps1"
     try:
         script.write_text(
-            build_swap_script(destination, new_file, pid or os.getpid(), log),
+            build_swap_script(destination, new_file, pid or holder_pid(), log),
             encoding="utf-8-sig",
             errors="replace",
         )

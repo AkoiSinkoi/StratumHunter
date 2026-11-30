@@ -228,6 +228,41 @@ def test_a_first_install_without_a_previous_file_still_works() -> None:
     assert "Move-Item -LiteralPath $source -Destination $target" in script
 
 
+def test_the_swap_script_retries_a_locked_target() -> None:
+    # The bootloader can outlive the child by a moment, and a scanner can hold
+    # the file: measured 2026-11-30, a held target needed four attempts.  One
+    # bare Replace would fail outright.
+    script = _script()
+
+    assert "for ($attempt = 1; $attempt -le 10; $attempt++)" in script
+    assert "could not replace" in script
+    assert "Start-Sleep -Milliseconds 300" in script
+
+
+def test_the_holder_is_the_parent_process_in_a_frozen_build(
+    monkeypatch,
+) -> None:
+    # PyInstaller onefile runs a bootloader plus a child; the file is held by
+    # the bootloader, which is this process's parent.  Waiting for os.getpid()
+    # waited for the child and left the bootloader holding the file.
+    import sys as _sys
+
+    monkeypatch.setattr(_sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.os, "getppid", lambda: 777)
+    monkeypatch.setattr(updater.os, "getpid", lambda: 888)
+
+    assert updater.holder_pid() == 777
+
+
+def test_the_holder_is_our_own_pid_under_python(monkeypatch) -> None:
+    # No bootloader in a developer run, so the caller's pid is the right one.
+    monkeypatch.setattr(updater.os, "getppid", lambda: 777)
+    monkeypatch.setattr(updater.os, "getpid", lambda: 888)
+    monkeypatch.delattr(updater.sys, "frozen", raising=False)
+
+    assert updater.holder_pid() == 888
+
+
 def test_the_swap_script_escapes_an_apostrophe_in_the_path() -> None:
     # A Windows path may contain an apostrophe; unescaped it breaks the string
     # literal and the script silently never runs.
