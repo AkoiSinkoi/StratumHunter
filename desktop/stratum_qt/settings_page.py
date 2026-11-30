@@ -70,6 +70,43 @@ from .runtime import StratumRuntime
 from .widgets import GlassCard, SelectField, ThinProgress
 
 
+class _UpdateCheck(QThread):
+    """Ask GitHub for the latest release without freezing the window.
+
+    ``updater.check`` makes two HTTPS requests with a 30 s timeout.  On the
+    window thread that freezes the whole application when the network is down
+    or slow -- measured as the longest remaining stall in this card, and the
+    download beside it already runs off-thread, so the asymmetry was a bug and
+    not a decision.
+
+    The thread uses a shorter timeout than the shared default and checks for an
+    interruption between the two requests.  ``requestInterruption`` alone cannot
+    stop a blocked ``urlopen``, so a close during a dead network waits at most
+    one request rather than thirty seconds.
+    """
+
+    finished = Signal(object)  # UpdateState
+
+    #: Short enough that closing the window never waits long, long enough for a
+    #: normal GitHub answer over a slow link.
+    TIMEOUT = 8.0
+
+    def __init__(self, current_version: str, build: str, parent=None) -> None:
+        super().__init__(parent)
+        self._current_version = current_version
+        self._build = build
+
+    def run(self) -> None:  # noqa: D401 - QThread entry point
+        if self.isInterruptionRequested():
+            return
+        state = updater.check(
+            self._current_version, self._build, timeout=self.TIMEOUT
+        )
+        if self.isInterruptionRequested():
+            return
+        self.finished.emit(state)
+
+
 class _UpdateWorker(QThread):
     """Download and verify a release without freezing the window.
 
@@ -574,6 +611,7 @@ class SettingsPage(QWidget):
 
         self._update_state = UpdateState()
         self._update_worker: _UpdateWorker | None = None
+        self._update_check: _UpdateCheck | None = None
         self.update_button.clicked.connect(self._check_updates)
         self.download_button.clicked.connect(self._download_update)
         self._refresh_version_label()
@@ -603,12 +641,30 @@ class SettingsPage(QWidget):
         self.update_previous.setVisible(True)
 
     def _check_updates(self) -> None:
+        """Start the GitHub request off-thread.
+
+        The answer arrives through ``_update_checked``; this method only flips
+        the button and says what is happening, so the window stays responsive
+        even when the network takes the full 30 s to fail.
+        """
+        if self._update_check is not None and self._update_check.isRunning():
+            return
         self.update_button.setEnabled(False)
         self.update_status.setText("Спрашиваю GitHub…")
-        self._update_state = updater.check(__version__, build_stamp())
-        state = self._update_state
+        worker = _UpdateCheck(__version__, build_stamp(), self)
+        worker.finished.connect(self._update_checked)
+        worker.finished.connect(worker.deleteLater)
+        self._update_check = worker
+        worker.start()
+
+    def _update_checked(self, state: object) -> None:
+        """Render the answer once the worker has it."""
+        self._update_check = None
+        self._update_state = state
         self.update_button.setEnabled(True)
-        self.download_button.setEnabled(state.available and state.latest.has_asset)
+        self.download_button.setEnabled(
+            state.available and state.latest.has_asset
+        )
         lines = [state.message]
         if state.latest.published_at:
             lines.append(f"опубликовано: {state.latest.published_at}")
@@ -671,6 +727,23 @@ class SettingsPage(QWidget):
     def graceful_quit(self) -> None:
         """Hook: the window closes the application so the swap can run."""
         self.notified.emit("Приложение закроется для установки обновления")
+
+    def stop_workers(self) -> None:
+        """Stop both update threads before the window goes away.
+
+        A ``QThread`` still running when its parent is destroyed aborts the
+        process on some Qt builds and leaves an orphan request on others.  The
+        wait is bounded, because a stuck socket must not keep the application
+        open: 5 s is longer than a local DNS lookup and shorter than a user's
+        patience.
+        """
+        for worker in (self._update_check, self._update_worker):
+            if worker is None or not worker.isRunning():
+                continue
+            worker.requestInterruption()
+            worker.wait(5000)
+        self._update_check = None
+        self._update_worker = None
 
     # ------------------------------------------------------------------ state
 

@@ -360,6 +360,9 @@ class MainWindow(QMainWindow):
         #: question and drains the pool for at most ``SHUTDOWN_WAIT_MS``, so a
         #: stuck network call cannot freeze the close.
         self._close_overlay()
+        page = getattr(self, "settings_page", None)
+        if page is not None and hasattr(page, "stop_workers"):
+            page.stop_workers()
         self.runtime.stop()
         super().closeEvent(event)
 

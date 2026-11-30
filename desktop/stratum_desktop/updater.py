@@ -493,10 +493,20 @@ def download_target(name: str = "StratumHunter.exe") -> Path:
     return folder / name
 
 
-def check(current_version: str, current_build: str = "") -> UpdateState:
-    """One full check: ask GitHub, compare, explain."""
+def check(
+    current_version: str,
+    current_build: str = "",
+    *,
+    timeout: float = REQUEST_TIMEOUT,
+) -> UpdateState:
+    """One full check: ask GitHub, compare, explain.
+
+    ``timeout`` is exposed because a window that closes while a check is in
+    flight must not wait the full default: the caller passes something it can
+    afford, and the shared default stays right for a command-line use.
+    """
     state = UpdateState(current_version=current_version, current_build=current_build)
-    release = latest_release()
+    release = latest_release(timeout=timeout)
     state.latest = release
     state.checked = True
     state.checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
