@@ -43,6 +43,7 @@ from stratum_desktop.settings import (
     SettingsStore,
 )
 from stratum_desktop.voice_bank import VOICES, available_voices
+from .overlay_window import available as overlay_available
 from stratum_desktop.terraform import (
     LANDABLE_CHOICES,
     MAX_LIMIT as TERRAFORM_MAX_LIMIT,
@@ -166,6 +167,7 @@ class SettingsPage(QWidget):
         shell.add_right(self._build_data())
         shell.add_right(self._build_interface())
         shell.add_right(self._build_narration())
+        shell.add_right(self._build_overlay())
         shell.add_right(self._build_journal())
         shell.add_right(self._build_terraform())
         shell.add_right(self._build_updates())
@@ -419,6 +421,44 @@ class SettingsPage(QWidget):
         )
         return card
 
+    def _build_overlay(self) -> GlassCard:
+        """The click-through HUD over the game.
+
+        Off by default and described plainly: it draws over the game, and a
+        panel nobody asked for is worse than no panel.
+        """
+        card = GlassCard()
+        card.add_header("Оверлей над игрой")
+        self.overlay_enabled = checkbox(
+            "Показывать панель с найденными телами", checked=False
+        )
+        card.body.addWidget(self.overlay_enabled)
+        self.overlay_follow_game = checkbox(
+            "Привязать к окну игры", checked=True
+        )
+        card.body.addWidget(self.overlay_follow_game)
+        self.overlay_max_rows = QLineEdit("8")
+        self.overlay_max_rows.setMaximumWidth(90)
+        card.body.addWidget(
+            field("Строк в панели (1–20)", self.overlay_max_rows)
+        )
+        card.body.addWidget(
+            note(
+                "Панель полупрозрачная и не перехватывает мышь: клики проходят "
+                "в игру. Показываются только тела, прошедшие проверку "
+                "сигнатур; панель скрывается, когда показывать нечего."
+            )
+        )
+        if not overlay_available():
+            disabled = note(
+                "На этой системе оверлей недоступен: нужен Windows."
+            )
+            card.body.addWidget(disabled)
+            self.overlay_enabled.setEnabled(False)
+            self.overlay_follow_game.setEnabled(False)
+            self.overlay_max_rows.setEnabled(False)
+        return card
+
     def _build_journal(self) -> GlassCard:
         card = GlassCard()
         card.add_header("Журнал игры")
@@ -644,6 +684,9 @@ class SettingsPage(QWidget):
                     break
         self.narration_signal_count.setChecked(settings.narration_signal_count)
         self.narration_interval.setText(f"{settings.narration_min_interval:g}")
+        self.overlay_enabled.setChecked(settings.overlay_enabled)
+        self.overlay_follow_game.setChecked(settings.overlay_follow_game)
+        self.overlay_max_rows.setText(str(settings.overlay_max_rows))
         self.colony_start_edit.setText(settings.colonization_start_system)
         self.colony_limit_edit.setText(str(settings.colonization_limit))
         self.colony_hide_check.setChecked(settings.colonization_hide_occupied)
@@ -914,6 +957,17 @@ class SettingsPage(QWidget):
             self.notified.emit(str(exc))
             return None
 
+        try:
+            overlay_rows = self._integer(
+                self.overlay_max_rows,
+                "Число строк оверлея должно быть целым от 1 до 20",
+                1,
+                20,
+            )
+        except _Invalid as exc:
+            self.notified.emit(str(exc))
+            return None
+
         source = (
             _SOURCE_DATABASE
             if self.source_database.isChecked()
@@ -955,6 +1009,9 @@ class SettingsPage(QWidget):
             narration_voice=_selected_voice(self.narration_voice),
             narration_min_interval=narration_interval,
             narration_signal_count=self.narration_signal_count.isChecked(),
+            overlay_enabled=self.overlay_enabled.isChecked(),
+            overlay_follow_game=self.overlay_follow_game.isChecked(),
+            overlay_max_rows=overlay_rows,
         )
 
     def _save(self) -> None:

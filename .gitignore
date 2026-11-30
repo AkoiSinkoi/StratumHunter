@@ -19,6 +19,9 @@ desktop/dist/
 # committed; the self-test writes here too and is equally not source.
 desktop/core-dataset/
 
+# Agent tooling caches: rebuilt from the tree, never source.
+.codegraph/
+
 # desktop: the bundled seed file is source data, not a downloaded dump
 !desktop/stratum_desktop/data/
 !desktop/stratum_desktop/data/**

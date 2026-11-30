@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .chrome import IconRail, Toast, TopBar
+from stratum_desktop.overlay_model import overlay_view
 from .colonization_page import ColonizationPage
 from .neutron_page import NeutronPage
 from .route_page import RoutePage
@@ -26,6 +27,7 @@ from .services_dialog import ServicesDialog
 from .settings_page import SettingsPage
 from .stats_page import StatsPage
 from .mining_page import MiningPage
+from .overlay_window import Overlay, available, game_window_handle
 from .terraform_page import TerraformPage
 from .theme import PALETTE
 from .training_page import TrainingPage
@@ -115,6 +117,9 @@ class MainWindow(QMainWindow):
         self.runtime.stream_state.connect(self._stream_state)
         self.runtime.services_ready.connect(self._services_ready)
         self.runtime.services_checking.connect(self._services_checking)
+        self.runtime.journal_ready.connect(self._refresh_overlay)
+        self._overlay = None
+        self._overlay_ready = False
         self.runtime.start()
 
     # ------------------------------------------------------------------ shell
@@ -346,8 +351,42 @@ class MainWindow(QMainWindow):
         #: ``stop`` is bounded: it cancels the running job, answers a waiting
         #: question and drains the pool for at most ``SHUTDOWN_WAIT_MS``, so a
         #: stuck network call cannot freeze the close.
+        self._close_overlay()
         self.runtime.stop()
         super().closeEvent(event)
+
+    # ---------------------------------------------------------------- overlay
+
+    def _refresh_overlay(self, update: object) -> None:
+        """Repaint the HUD from the latest journal poll.
+
+        Built lazily: a commander who never turns the overlay on never pays for
+        a second topmost window, and the settings value can change without a
+        restart because this is re-read on every poll.
+        """
+        settings = self.runtime.settings
+        if not getattr(settings, "overlay_enabled", False):
+            self._close_overlay()
+            return
+        snapshot = getattr(update, "snapshot", None)
+        view = overlay_view(
+            snapshot,
+            limit=int(getattr(settings, "overlay_max_rows", 8) or 8),
+        )
+        if self._overlay is None:
+            if not available():
+                return
+            self._overlay = Overlay()
+            handle = 0
+            if getattr(settings, "overlay_follow_game", True):
+                handle = game_window_handle()
+            self._overlay.attach_game(handle)
+        self._overlay.set_view(view)
+
+    def _close_overlay(self) -> None:
+        if self._overlay is not None:
+            self._overlay.close()
+            self._overlay = None
 
     def _show_page(self, key: str) -> None:
         #: A hidden page must not be reachable even through restored state or a

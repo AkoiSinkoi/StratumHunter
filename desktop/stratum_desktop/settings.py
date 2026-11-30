@@ -136,6 +136,15 @@ class Settings:
     narration_min_interval: float = 3.0
     #: Speak the signal count before the verdict ("два сигнала…").
     narration_signal_count: bool = True
+    #: The click-through HUD over the game.  Off by default: a panel that
+    #: covers the game uninvited is worse than no panel, and it only has
+    #: something to show once the FSS has produced a candidate.
+    overlay_enabled: bool = False
+    #: Draw the HUD against the game window's rect instead of the screen.
+    #: Meaningful only when the game runs windowed or borderless.
+    overlay_follow_game: bool = True
+    #: Rows shown; past a dozen the panel covers more sky than it explains.
+    overlay_max_rows: int = 8
 
     @property
     def corridor(self) -> float:
@@ -328,6 +337,16 @@ class Settings:
                 "narration_min_interval", minimum=0.5, maximum=30.0
             ),
             narration_signal_count=boolean("narration_signal_count"),
+            overlay_enabled=boolean("overlay_enabled"),
+            overlay_follow_game=boolean("overlay_follow_game"),
+            overlay_max_rows=max(
+                1,
+                min(
+                    20,
+                    _as_int(payload.get("overlay_max_rows"))
+                    or defaults.overlay_max_rows,
+                ),
+            ),
         )
         return settings, problems
 
