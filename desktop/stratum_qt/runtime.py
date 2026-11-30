@@ -123,6 +123,7 @@ from stratum_desktop.planner import (
     top_planets,
 )
 from stratum_desktop.narrator import narrator_for
+from stratum_desktop.overlay_model import overlay_view
 from stratum_desktop.publication import (
     DatasetReport,
     PublicationOutcome,
@@ -899,6 +900,7 @@ class StratumRuntime(QObject):
         self.arrival_summary = outcome.arrival
         update.ship = self.current_ship()
         self.arrival_ready.emit(outcome.arrival)
+        self._narrate_journal(snapshot)
         self.journal_ready.emit(update)
         self.journal_status.emit(update.status)
         self.stream_state.emit(
@@ -1194,6 +1196,29 @@ class StratumRuntime(QObject):
             if self._cancel.is_set():
                 return
             self.narrator.announce(advice, blocking=False)
+        self._report_missing_phrases()
+
+    def _narrate_journal(self, snapshot: object) -> None:
+        """Speak the DSS result and the sweep summary for a journal poll.
+
+        Two separate lines with two separate guards: the DSS line fires once per
+        body when its genera become known, and the sweep line once per system.
+        The sweep count comes from the overlay model so the spoken number and
+        the shown list can never disagree.
+        """
+        if not self.narrator.enabled or snapshot is None:
+            return
+        self.narrator.announce_dss(snapshot, blocking=False)
+        view = overlay_view(
+            snapshot,
+            limit=int(getattr(self.settings, "overlay_max_rows", 8) or 8),
+        )
+        self.narrator.announce_sweep(
+            snapshot, recommended=view.recommended, blocking=False
+        )
+        self._report_missing_phrases()
+
+    def _report_missing_phrases(self) -> None:
         missing = self.narrator.missing
         if missing and not self._narration_warned:
             # Say it once: a silent narrator is indistinguishable from a broken

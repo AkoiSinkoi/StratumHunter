@@ -223,3 +223,99 @@ def test_narrator_for_falls_back_on_an_unknown_voice() -> None:
     narrator = narrator_for(Settings(narration_voice="nobody"))
 
     assert narrator.bank.voice == "dmitry"
+
+
+# --------------------------------------------------------------------------- #
+# DSS and the system sweep
+# --------------------------------------------------------------------------- #
+
+from stratum_desktop.journal import JournalSnapshot  # noqa: E402
+
+STRATUM_CODE = "$Codex_Ent_Stratum_Genus_Name;"
+BACTERIA_CODE = "$Codex_Ent_Bacterial_Genus_Name;"
+
+
+def _dss_snapshot(genuses: tuple[str, ...], *, body: str = "Test 4 a") -> JournalSnapshot:
+    return JournalSnapshot(
+        system="Test",
+        system_id64=12345,
+        body_name=body,
+        dss_genuses={f"12345|{body.casefold()}": genuses},
+    )
+
+
+def test_a_dss_with_stratum_says_confirmed(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path)
+    snapshot = _dss_snapshot((STRATUM_CODE, BACTERIA_CODE))
+
+    announcement = narrator.dss_announcement(snapshot)
+
+    assert announcement is not None
+    assert "подтвержд" in announcement.phrase.text.casefold()
+
+
+def test_a_dss_without_stratum_says_so(tmp_path: Path) -> None:
+    narrator, _ = _narrator(tmp_path)
+    snapshot = _dss_snapshot((BACTERIA_CODE,))
+
+    announcement = narrator.dss_announcement(snapshot)
+
+    assert announcement is not None
+    assert "нет" in announcement.phrase.text.casefold()
+
+
+def test_a_dss_result_is_spoken_once_per_body(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path)
+    snapshot = _dss_snapshot((STRATUM_CODE,))
+
+    assert narrator.announce_dss(snapshot) is True
+    assert narrator.announce_dss(snapshot) is False
+    assert len(recorder.calls) == 1
+
+
+def test_a_body_without_a_dss_result_is_silent(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path)
+    snapshot = JournalSnapshot(system="Test", system_id64=1, body_name="Test 4 a")
+
+    assert narrator.announce_dss(snapshot) is False
+    assert recorder.calls == []
+
+
+def test_the_sweep_count_chooses_the_line(tmp_path: Path) -> None:
+    narrator, _ = _narrator(tmp_path)
+    snapshot = _dss_snapshot(())
+
+    one = narrator.sweep_announcement(snapshot, recommended=1)
+    many = narrator.sweep_announcement(snapshot, recommended=4)
+    none = narrator.sweep_announcement(snapshot, recommended=0)
+
+    assert one is not None and "одно" in one.phrase.text.casefold()
+    assert many is not None and "несколько" in many.phrase.text.casefold()
+    assert none is not None and "нет" in none.phrase.text.casefold()
+
+
+def test_the_sweep_is_spoken_once_per_system(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path)
+    snapshot = _dss_snapshot(())
+
+    assert narrator.announce_sweep(snapshot, recommended=2) is True
+    assert narrator.announce_sweep(snapshot, recommended=2) is False
+    assert len(recorder.calls) == 1
+
+
+def test_a_second_system_is_announced_again(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path)
+    first = _dss_snapshot(())
+    second = JournalSnapshot(system="Other", system_id64=999, body_name="Other 1 a")
+
+    assert narrator.announce_sweep(first, recommended=1) is True
+    assert narrator.announce_sweep(second, recommended=1) is True
+    assert len(recorder.calls) == 2
+
+
+def test_dss_narration_is_silent_when_disabled(tmp_path: Path) -> None:
+    narrator, recorder = _narrator(tmp_path, enabled=False)
+
+    assert narrator.announce_dss(_dss_snapshot((STRATUM_CODE,))) is False
+    assert narrator.announce_sweep(_dss_snapshot(()), recommended=2) is False
+    assert recorder.calls == []

@@ -260,6 +260,10 @@ class JournalSnapshot:
     vehicle: str = ""
     organic: tuple[OrganicScan, ...] = ()
     dss_bodies: tuple[DssScan, ...] = ()
+    #: Genera per body from ``SAASignalsFound``, keyed ``<system id>|<body>``.
+    #: Empty tuple means "the scan ran and found no biology", which is an answer,
+    #: not an absence -- the distinction the DSS confirmation depends on.
+    dss_genuses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     footfalled: tuple[FootfalledBody, ...] = ()
     #: Limpet readings from this journal, oldest first.
     prospects: tuple[ProspectedAsteroid, ...] = ()
@@ -543,6 +547,11 @@ class _JournalState:
     body_names: dict[tuple[str, str], str] = field(default_factory=dict)
     organic: dict[str, OrganicScan] = field(default_factory=dict)
     dss: dict[str, DssScan] = field(default_factory=dict)
+    #: Genera per body from ``SAASignalsFound``, keyed like ``dss``.  The
+    #: detailed surface scan is the only place the journal names genera, so
+    #: this is what turns "DSS finished" into "Stratum is here" or "it is not".
+    #: An empty tuple is a real answer: the scan happened and found no biology.
+    dss_genuses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: Planet scans by body key.  The journal is the only source of a body's
     #: figures on the frontier, where the catalogue holds nothing.
     scanned_bodies: dict[str, ScannedBody] = field(default_factory=dict)
@@ -756,6 +765,25 @@ class _JournalState:
                 timestamp=timestamp,
             )
             self.dss[dss_scan.key] = dss_scan
+        elif event == "SAASignalsFound":
+            # Written after a detailed surface scan, and the only journal event
+            # that names the genera on a body.  ``SAAScanComplete`` says a scan
+            # finished but not what it found, so before this the app could not
+            # tell "DSS done, Stratum present" from "DSS done, nothing there".
+            #
+            # Measured on live journals 2026-11-30: Genuses is a list of
+            # ``{"Name": "$Codex_Ent_Stratum_Genus_Name;"}`` records, and a body
+            # with no biology writes the event with an empty list or not at all.
+            genuses = _genus_names(record.get("Genuses"))
+            key = (
+                f"{record_system_id}|{_fold(event_body_name)}"
+                if record_system_id
+                else _fold(event_body_name)
+            )
+            if key:
+                self.dss_genuses[key] = genuses
+                if event_body_name:
+                    self.body_names[event_body_name.casefold()] = event_body_name
 
         if event in JUMP_EVENTS:
             self.body_name = ""
@@ -785,6 +813,7 @@ class _JournalState:
                 self.organic, self.body_names, self.system_names
             ),
             dss_bodies=tuple(self.dss.values()),
+            dss_genuses=dict(self.dss_genuses),
             footfalled=tuple(
                 self.footfalled[key] for key in sorted(self.footfalled)
             ),
@@ -1032,6 +1061,37 @@ def _journal_root(directory: Path | str | None) -> Path | None:
 def _file_identity(stat: os.stat_result) -> tuple[int, int]:
     """Device and inode, so a replaced journal is not mistaken for growth."""
     return (int(getattr(stat, "st_dev", 0)), int(getattr(stat, "st_ino", 0)))
+
+
+def _genus_names(value: Any) -> tuple[str, ...]:
+    """Genus names from ``SAASignalsFound``, de-duplicated, order kept.
+
+    The game writes ``[{"Name": "$Codex_Ent_Stratum_Genus_Name;"}, ...]`` and
+    sometimes ``[{"Name": "...", "Name_Localised": "Stratum"}]``.  The localised
+    text is preferred for display, but the code is what ``is_stratum_genus``
+    matches, so both are kept in the tuple and the caller picks.
+
+    An unexpected shape becomes an empty tuple: "the scan found no genera" is
+    the honest reading of a list the game did not give.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            # The code is the identity; ``Name_Localised`` is only the screen
+            # text and is absent on a Russian client that has not seen the
+            # genus yet.  ``is_stratum_genus`` matches the code, so the code is
+            # what goes in the tuple.
+            raw = item.get("Name") or item.get("Name_Localised") or ""
+        else:
+            raw = item
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if text not in names:
+            names.append(text)
+    return tuple(names)
 
 
 def is_stratum_genus(genus: str, genus_name: str = "") -> bool:

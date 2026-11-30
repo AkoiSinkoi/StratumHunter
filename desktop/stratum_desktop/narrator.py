@@ -30,8 +30,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .arrival_advice import ADVICE_NO_BIOLOGY, FssAdvice
+from .journal import JournalSnapshot, is_stratum_genus
 from .narration_phrases import (
+    DSS_CONFIRM_PHRASES,
     SIGNAL_PHRASES,
+    SYSTEM_PHRASES,
     Phrase,
     phrase_for_verdict,
     signal_word,
@@ -39,6 +42,10 @@ from .narration_phrases import (
 from .settings import Settings
 from .voice_bank import VoiceBank, load_voice_bank
 from .voice_player import Player
+
+#: The same fold the journal uses to key bodies, so a name from the journal and
+#: a name from the advice layer land on the same key.
+from .labeling import _fold
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +70,10 @@ class Narrator:
 
     #: Bodbody keys already announced, so one body is spoken once.
     _spoken: set[tuple[str, str, str]] = field(default_factory=set, repr=False)
+    #: Bodies whose DSS result has been announced.
+    _dss_spoken: set[str] = field(default_factory=set, repr=False)
+    #: Systems whose sweep summary has been announced.
+    _swept: set[object] = field(default_factory=set, repr=False)
     _last_spoken: float = field(default=0.0, repr=False)
     #: Phrases that had no audio: reported once, never retried.
     _missing: set[str] = field(default_factory=set, repr=False)
@@ -134,6 +145,109 @@ class Narrator:
     def missing(self) -> tuple[str, ...]:
         """Phrases the bank does not carry, so a gap is never silent."""
         return tuple(sorted(self._missing))
+
+    # -- DSS and the system sweep ---------------------------------------- #
+
+    def dss_announcement(
+        self, snapshot: JournalSnapshot | None
+    ) -> Announcement | None:
+        """The line for a body whose detailed surface scan named its genera.
+
+        Only the body the commander is at is announced: a sweep of the whole
+        system would speak once per body, which is the burst this module exists
+        to avoid.  A body scanned before the commander arrived is not news.
+        """
+        if not self.enabled or snapshot is None:
+            return None
+        body = str(snapshot.body_name or "")
+        if not body:
+            return None
+        system_id = int(snapshot.system_id64 or 0)
+        key = (
+            f"{system_id}|{_fold(body)}" if system_id else _fold(body)
+        )
+        if key not in snapshot.dss_genuses:
+            return None
+        if key in self._dss_spoken:
+            return None
+        genuses = snapshot.dss_genuses.get(key, ())
+        phrase = DSS_CONFIRM_PHRASES[
+            "dss_confirmed"
+            if any(is_stratum_genus(genus) for genus in genuses)
+            else "dss_confirmed_other"
+        ]
+        path = self.bank.path_for(phrase)
+        if path is None:
+            self._missing.add(phrase.key)
+            return None
+        return Announcement(phrase=phrase, path=path)
+
+    def announce_dss(
+        self, snapshot: JournalSnapshot | None, *, blocking: bool = True
+    ) -> bool:
+        """Speak the DSS result once per body."""
+        announcement = self.dss_announcement(snapshot)
+        if announcement is None:
+            return False
+        played = self.player.speak(announcement.path, blocking=blocking)
+        if played:
+            body = str(snapshot.body_name or "")  # type: ignore[union-attr]
+            system_id = int(snapshot.system_id64 or 0)  # type: ignore[union-attr]
+            self._dss_spoken.add(
+                f"{system_id}|{_fold(body)}" if system_id else _fold(body)
+            )
+            self._last_spoken = float(self.now())  # type: ignore[operator]
+        return played
+
+    def sweep_announcement(
+        self, snapshot: JournalSnapshot | None, *, recommended: int
+    ) -> Announcement | None:
+        """The one line for a finished system sweep.
+
+        ``recommended`` is how many bodies passed the advice rule.  The count is
+        spoken, not the bodies: an FSS sweep produces its candidates in one
+        burst, and reading them out is slower than flying there.
+        """
+        if not self.enabled:
+            return None
+        if recommended <= 0:
+            key = "system_found_none"
+        elif recommended == 1:
+            key = "system_found_one"
+        else:
+            key = "system_found_several"
+        phrase = SYSTEM_PHRASES.get(key)
+        if phrase is None:
+            return None
+        path = self.bank.path_for(phrase)
+        if path is None:
+            self._missing.add(phrase.key)
+            return None
+        return Announcement(phrase=phrase, path=path)
+
+    def announce_sweep(
+        self,
+        snapshot: JournalSnapshot | None,
+        *,
+        recommended: int,
+        blocking: bool = True,
+    ) -> bool:
+        """Speak the sweep summary once per system."""
+        if snapshot is None:
+            return False
+        system = int(snapshot.system_id64 or 0) or _fold(snapshot.system or "")
+        if not system or system in self._swept:
+            return False
+        announcement = self.sweep_announcement(
+            snapshot, recommended=recommended
+        )
+        if announcement is None:
+            return False
+        played = self.player.speak(announcement.path, blocking=blocking)
+        if played:
+            self._swept.add(system)
+            self._last_spoken = float(self.now())  # type: ignore[operator]
+        return played
 
     def forget_visits(self) -> None:
         """Let every body be announced again, e.g. after a new session."""
