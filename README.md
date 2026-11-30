@@ -33,8 +33,12 @@ inject input, automate hotkeys or touch the game's files.
 
 ## The pages
 
-Six of the eight are offered by the rail; two are built and tested but hidden,
-because they are not finished (see below).
+Six of the eight are offered by the rail; two are built and tested but hidden by
+default, because they are not finished (see below). The **Интерфейс** card in
+settings has a `Показывать незавершённые страницы` switch that offers them
+anyway: hiding a page with no way to reach it makes the reason invisible and the
+work unverifiable, so the build keeps them behind a setting instead of removing
+them.
 
 | Page | What it does |
 | --- | --- |

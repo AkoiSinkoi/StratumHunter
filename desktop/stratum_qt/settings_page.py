@@ -412,6 +412,17 @@ class SettingsPage(QWidget):
                 "окно перерисовывается без перезапуска."
             )
         )
+        self.show_unfinished = checkbox(
+            "Показывать незавершённые страницы", checked=False
+        )
+        card.body.addWidget(self.show_unfinished)
+        card.body.addWidget(
+            note(
+                "«Добыча» и «Колонии» построены и покрыты тестами, но скрыты: "
+                "у добычи проверены не все режимы, а у колоний в данных нет "
+                "тоннажа. Включите, чтобы посмотреть; после перезапуска."
+            )
+        )
         return card
 
     def _build_narration(self) -> GlassCard:
@@ -777,6 +788,7 @@ class SettingsPage(QWidget):
                     button.setChecked(True)
                     break
         self.narration_signal_count.setChecked(settings.narration_signal_count)
+        self.show_unfinished.setChecked(settings.show_unfinished_pages)
         self.narration_interval.setText(f"{settings.narration_min_interval:g}")
         self.overlay_enabled.setChecked(settings.overlay_enabled)
         self.overlay_follow_game.setChecked(settings.overlay_follow_game)
@@ -1106,6 +1118,7 @@ class SettingsPage(QWidget):
             overlay_enabled=self.overlay_enabled.isChecked(),
             overlay_follow_game=self.overlay_follow_game.isChecked(),
             overlay_max_rows=overlay_rows,
+            show_unfinished_pages=self.show_unfinished.isChecked(),
         )
 
     def _save(self) -> None:

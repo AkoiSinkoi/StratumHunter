@@ -145,6 +145,12 @@ class Settings:
     overlay_follow_game: bool = True
     #: Rows shown; past a dozen the panel covers more sky than it explains.
     overlay_max_rows: int = 8
+    #: Offer the pages this build keeps hidden, for a commander who wants to
+    #: look at work in progress.  Off by default: the pages are hidden because
+    #: they are unfinished, and showing them silently would be worse than not
+    #: building them -- but a setting is honest, and hiding a page with no way
+    #: to reach it makes the reason invisible.
+    show_unfinished_pages: bool = False
 
     @property
     def corridor(self) -> float:
@@ -347,6 +353,7 @@ class Settings:
                     or defaults.overlay_max_rows,
                 ),
             ),
+            show_unfinished_pages=boolean("show_unfinished_pages"),
         )
         return settings, problems
 

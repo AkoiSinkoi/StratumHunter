@@ -133,10 +133,25 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ shell
 
     @classmethod
-    def hidden_pages(cls) -> frozenset[str]:
-        """Rail entries this build does not offer, or nothing when complete."""
+    def default_hidden_pages(cls) -> frozenset[str]:
+        """The pages this build hides by default, or nothing when complete."""
         return cls.HIDDEN_PAGES if cls.HIDE_INCOMPLETE else frozenset()
 
+    def hidden_pages(self) -> frozenset[str]:
+        """Pages the rail does not offer, honouring the commander's override.
+
+        The pages are hidden because they are unfinished, not because they are
+        broken: hiding one with no way to reach it makes the reason invisible
+        and the work unverifiable.  A setting that offers them is honest about
+        both facts.
+        """
+        hidden = self.default_hidden_pages()
+        if not hidden:
+            return frozenset()
+        settings = getattr(self.runtime, "settings", None)
+        if getattr(settings, "show_unfinished_pages", False):
+            return frozenset()
+        return hidden
     def _build_shell(self, current_page: str) -> None:
         """Create the rail, top bar, pages and per-shell connections."""
         shell = QWidget(self._backdrop)
@@ -144,9 +159,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._rail = IconRail(
-            hidden=self.hidden_pages() if self.HIDE_INCOMPLETE else frozenset()
-        )
+        self._rail = IconRail(hidden=self.hidden_pages())
         layout.addWidget(self._rail)
 
         main = QWidget()
