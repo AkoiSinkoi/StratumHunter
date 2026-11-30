@@ -2234,6 +2234,9 @@ class StratumRuntime(QObject):
                     wanted_minerals=minerals,
                     require_known=require_known,
                     limit_systems=limit_systems,
+                    # Ring search walks up to forty systems; without the token
+                    # the Cancel button did nothing while it ran.
+                    cancel=self._cancel,
                 )
             return MiningOutcome(report=report, mode=mode, centre=centre.name)
         finally:

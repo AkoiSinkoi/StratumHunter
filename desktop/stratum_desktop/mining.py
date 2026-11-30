@@ -269,7 +269,11 @@ class MiningReport:
 
     rings: list[RingHit] = field(default_factory=list)
     surface: list[SurfaceHit] = field(default_factory=list)
+    #: Systems actually read.  Not the size of the radius: the budget and the
+    #: distance filter both end the walk early, and the tile shows this number.
     systems_checked: int = 0
+    #: Systems the radius held, whether they were read or not.
+    systems_found: int = 0
     systems_with_rings: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -439,9 +443,16 @@ def find_surface_near(
         report.notes.append(f"поиск систем не удался: {type(exc).__name__}: {exc}")
         return report
 
-    report.systems_checked = len(systems)
+    #: ``len(systems)`` is how many the radius held, not how many were read:
+    #: the budget and the distance filter both cut the walk short, and the tile
+    #: must show what was actually looked at.
+    report.systems_found = len(systems)
+    report.systems_checked = 0
     checked = 0
-    positional = getattr(galaxy, "bodies_with_rings", None)
+    # Surface mining points sit on landable planets, which usually carry no
+    # ring: ``bodies_with_rings`` drops exactly the bodies this mode looks for.
+    # ``bodies_in_system`` returns everything, and the count is read locally.
+    positional = getattr(galaxy, "bodies_in_system", None)
     if not callable(positional):
         report.notes.append(
             "источник не умеет читать тела по системе: нужен Spansh API"
@@ -461,6 +472,7 @@ def find_surface_near(
         if _distance(system.position, start) > radius_ly:
             continue
         checked += 1
+        report.systems_checked = checked
         bodies = positional(system.id64)
         hits = surface_hits(
             bodies,
@@ -499,6 +511,7 @@ def find_rings_near(
     wanted_minerals: tuple[str, ...] = (),
     require_known: bool = False,
     limit_systems: int = 40,
+    cancel: object | None = None,
 ) -> MiningReport:
     """Кольца в системах вокруг ``centre``, с честным отчётом о покрытии.
 
@@ -514,9 +527,13 @@ def find_rings_near(
         report.notes.append(f"поиск систем не удался: {type(exc).__name__}: {exc}")
         return report
 
-    report.systems_checked = len(systems)
+    report.systems_found = len(systems)
+    report.systems_checked = 0
     checked = 0
     for system in systems:
+        if _is_cancelled(cancel):
+            report.notes.append("поиск отменён")
+            break
         if checked >= limit_systems:
             report.notes.append(
                 f"проверено {checked} систем из {len(systems)}: "
@@ -527,6 +544,7 @@ def find_rings_near(
         if distance > radius_ly:
             continue
         checked += 1
+        report.systems_checked = checked
         rings, _surface = scan_system(
             galaxy,
             system,

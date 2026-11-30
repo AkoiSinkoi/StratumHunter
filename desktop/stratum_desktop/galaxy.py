@@ -872,6 +872,56 @@ class ApiGalaxy:
         )
         return bodies
 
+    def bodies_in_system(self, system_id64: int) -> list[Body]:
+        """Every body of a system, with no filter at all.
+
+        Two narrower readers exist and each is right for its own question:
+        ``bodies()`` keeps landable high-metal worlds for the Stratum gate, and
+        ``bodies_with_rings()`` keeps ringed bodies for ring mining.  Surface
+        mining needs a third: the points sit on landable planets that usually
+        carry no ring, so asking through ``bodies_with_rings`` returned an
+        almost-empty set -- the mode could not work, measured 2026-11-30.
+
+        The search filters only by ``system_id64``; landability and the mining
+        count are read from the returned rows, not asked of the server.
+        """
+        cache_key = f"all-{int(system_id64)}"
+        cached = self._cache_get(self._BODIES_CACHE, cache_key)
+        if cached is not None:
+            return [Body.from_dict(item) for item in cached]
+
+        rows: list[dict[str, Any]] = []
+        for page in range(MAX_PAGES):
+            try:
+                payload = self._post(
+                    "/bodies/search",
+                    {
+                        "size": SEARCH_PAGE_SIZE,
+                        "page": page,
+                        "filters": {"system_id64": {"value": int(system_id64)}},
+                    },
+                )
+            except GalaxyError:
+                break
+            chunk = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(chunk, list) or not chunk:
+                break
+            rows.extend(item for item in chunk if isinstance(item, dict))
+            if len(chunk) < SEARCH_PAGE_SIZE:
+                break
+            if page == MAX_PAGES - 1:
+                break
+
+        bodies = [
+            Body.from_spansh(row, system_id64)
+            for row in rows
+            if isinstance(row, dict)
+        ]
+        self._cache_put(
+            self._BODIES_CACHE, cache_key, [b.to_dict() for b in bodies]
+        )
+        return bodies
+
     # -- body search ------------------------------------------------------ #
 
     #: Body search pages are cached under their own category: one page is a
@@ -2376,7 +2426,14 @@ def _ring_minerals(value: Any) -> tuple[tuple[str, str, int], ...]:
 
 
 def _mining_locations(value: Any) -> int | None:
-    """``$PlanetaryMiningLocation_Name;`` count on a body, or ``None``."""
+    """``$PlanetaryMiningLocation_Name;`` count on a body, or ``None``.
+
+    The two Spansh shapes spell the same signal differently: the dump sends the
+    code ``$PlanetaryMiningLocation_Name;``, the search sends the readable
+    ``"Planetary Mining Location"``.  Matching on ``"PlanetaryMining"`` only
+    found the first, so a searched body reported ``None`` -- "no data" -- while
+    its count was right there.  Both are compared with spaces removed.
+    """
     if value is None:
         return None
     entries: Any = value
@@ -2386,7 +2443,7 @@ def _mining_locations(value: Any) -> int | None:
         total = 0
         found = False
         for key, raw in entries.items():
-            if "PlanetaryMining" not in str(key):
+            if not _is_mining_signal(key):
                 continue
             number = _as_int(raw)
             if number is not None:
@@ -2400,14 +2457,27 @@ def _mining_locations(value: Any) -> int | None:
     for item in entries:
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or item.get("Name") or "")
-        if "PlanetaryMining" not in name:
+        name = item.get("name") or item.get("Name")
+        if not _is_mining_signal(name):
             continue
-        number = _as_int(item.get("count") or item.get("Count"))
+        # ``0 or X`` would turn a real zero into a missing value: a body with
+        # zero points is a fact, not an absence.
+        raw_count = item.get("count")
+        if raw_count is None:
+            raw_count = item.get("Count")
+        number = _as_int(raw_count)
         if number is not None:
             total += number
             found = True
     return total if found else None
+
+
+def _is_mining_signal(value: object) -> bool:
+    """True for either spelling of the planetary mining signal."""
+    text = str(value or "")
+    if not text:
+        return False
+    return "planetarymining" in text.replace(" ", "").casefold()
 
 
 def _biological_signals(value: Any) -> int | None:
