@@ -2225,17 +2225,33 @@ def _genuses(value: Any) -> tuple[str, ...]:
 
 
 def _rings(value: Any) -> tuple[tuple[str, str], ...]:
-    """Ring/belt name and class from a Spansh row.
+    """Ring/belt name and class, from Spansh or from our own JSON.
 
-    Spansh is again inconsistent: search sends ``[{"name": ..., "type":
-    "Metal Rich"}]`` while the dump sends ``RingClass: "eRingClass_MetalRich"``
-    (both observed 2026-11-29).  The finished tuple is ``(name, class)`` with
-    the class canonicalised, so a caller never has to know which shape arrived.
+    Three shapes reach this function and all three must survive:
+
+    * search sends ``[{"name": ..., "type": "Metal Rich"}]``;
+    * the dump sends ``RingClass: "eRingClass_MetalRich"``;
+    * ``Body.to_dict`` writes the finished ``tuple[tuple[str, str], ...]``.
+
+    The third one was missing: a body read back from the disk cache lost every
+    ring, because a ``(name, class)`` pair is not a dict and was skipped.  The
+    cache is used for ring searches, so the same query answered differently on
+    a cold and a warm run -- the miner silently lost rings with no mineral
+    signals, and ``Body.minable`` reported the wrong thing.  Measured
+    2026-11-30: ``to_dict`` -> ``(('A Ring', 'MetalRich'),)``, round-trip -> ``()``.
     """
     if not isinstance(value, (list, tuple)):
         return ()
     rings: list[tuple[str, str]] = []
     for item in value:
+        if isinstance(item, (list, tuple)):
+            # Our own serialised form: (name, class), already canonicalised.
+            pair = list(item) + ["", ""]
+            name = str(pair[0] or "").strip()
+            cls = normalise_ring_class(pair[1])
+            if name or cls:
+                rings.append((name, cls))
+            continue
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or item.get("Name") or "").strip()
@@ -2282,6 +2298,12 @@ def _ring_minerals_from_payload(value: Any) -> tuple[tuple[str, str, int], ...]:
     Spansh sends ``signals: [{"name": "Monazite", "count": 1}]`` inside each
     ring.  That array is the only pre-flight statement of what a ring holds, so
     it is kept verbatim rather than reduced to a count.
+
+    Two shapes exist and both are read, exactly as for the biological and
+    mining-location counts: the search endpoint sends a flat list, the dump
+    sends ``{"$Monazite_Name;": N}``.  Only the list was handled, so a body
+    read from the dump reported "no minerals published" while the data was
+    right there -- absence of a mineral silently became a negative.
     """
     if not isinstance(value, (list, tuple)):
         return ()
@@ -2294,6 +2316,15 @@ def _ring_minerals_from_payload(value: Any) -> tuple[tuple[str, str, int], ...]:
             item.get("type") or item.get("RingClass") or item.get("ring_class")
         )
         signals = item.get("signals")
+        if isinstance(signals, dict):
+            # Dump shape: a mapping of mineral code to count.
+            for key, raw in signals.items():
+                mineral = _mineral_name(key)
+                if not mineral:
+                    continue
+                count = _as_int(raw) or 0
+                out.append((ring_name, cls, mineral, count))
+            continue
         if not isinstance(signals, list):
             continue
         for signal in signals:
@@ -2305,6 +2336,23 @@ def _ring_minerals_from_payload(value: Any) -> tuple[tuple[str, str, int], ...]:
             count = _as_int(signal.get("count") or signal.get("Count")) or 0
             out.append((ring_name, cls, mineral, count))
     return tuple(out)
+
+
+def _mineral_name(value: object) -> str:
+    """``$Monazite_Name;`` -> ``Monazite``; a plain name passes through."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith("$"):
+        text = text[1:]
+    if text.endswith(";"):
+        text = text[:-1]
+    for suffix in ("_Name", "_name"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+    # A leading ``Codex_Ent_`` style prefix is not how ring signals arrive, so
+    # nothing else is stripped: the mineral name is what the table shows.
+    return text.strip()
 
 
 def _ring_minerals(value: Any) -> tuple[tuple[str, str, int], ...]:
