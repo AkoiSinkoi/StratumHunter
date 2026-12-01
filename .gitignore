@@ -22,6 +22,11 @@ desktop/core-dataset/
 # Agent tooling caches: rebuilt from the tree, never source.
 .codegraph/
 
+# Coordinates fetched from EDSM for the region report.  The script rebuilds
+# them, and they are somebody else's data: keeping them out avoids shipping a
+# snapshot that will drift from the service.
+desktop/stratum_desktop/data/region_coords.json
+
 # desktop: the bundled seed file is source data, not a downloaded dump
 !desktop/stratum_desktop/data/
 !desktop/stratum_desktop/data/**
