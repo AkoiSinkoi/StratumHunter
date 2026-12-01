@@ -1966,7 +1966,15 @@ class StratumRuntime(QObject):
 
         def work() -> NeutronOutcome:
             return self._plot_neutron(
-                settings, start_name, end_name, jump_range, use_neutron
+                settings,
+                start_name,
+                end_name,
+                jump_range,
+                use_neutron,
+                # The loaded mass decides the real jump; without it the plotter
+                # routes an empty ship and the plan asks for jumps the ship
+                # cannot make with a full hold.
+                snapshot=self.journal_snapshot,
             )
 
         task = _Task(work)
@@ -1983,6 +1991,8 @@ class StratumRuntime(QObject):
         end_name: str,
         jump_range: float,
         use_neutron: bool,
+        *,
+        snapshot: object = None,
     ) -> NeutronOutcome:
         galaxy: ApiGalaxy | None = None
         try:
@@ -2001,7 +2011,12 @@ class StratumRuntime(QObject):
                 raise NeutronRouteError(
                     "Начальная система и цель совпадают: маршрута нет."
                 )
-            ship = profile_for_range(jump_range)
+            ship = profile_for_range(
+                jump_range,
+                cargo=int(getattr(snapshot, "cargo", 0) or 0),
+                unladen_mass=getattr(snapshot, "unladen_mass", None),
+                tank_size=getattr(snapshot, "fuel_capacity", None),
+            )
             options = RouteOptions(
                 use_neutron=use_neutron,
                 objective="min_jumps",

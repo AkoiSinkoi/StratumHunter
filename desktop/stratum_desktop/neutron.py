@@ -24,6 +24,20 @@ from .galaxy import SystemRef
 #: range scales the mass directly.  This is a model, not an FSD simulation.
 REFERENCE_RANGE = 49.6
 REFERENCE_OPTIMAL_MASS = 1600.0
+#: The base mass and tank the reference ship carried.  They matter because the
+#: requested range is only reachable at a particular total mass: the same FSD
+#: covers less distance when the ship is heavier, so a profile built for the
+#: wrong mass asks the plotter for jumps the ship cannot make.
+REFERENCE_BASE_MASS = 400.0
+REFERENCE_TANK = 32.0
+
+#: ``optimal_mass`` per light year per tonne of (base + tank).  Derived from the
+#: reference point rather than hard-coded, so the calibration stays in one place.
+_OPTIMAL_MASS_PER_LY_TONNE = (
+    REFERENCE_OPTIMAL_MASS
+    / (REFERENCE_BASE_MASS + REFERENCE_TANK)
+    / REFERENCE_RANGE
+)
 
 MIN_RANGE_LY = 1.0
 MAX_RANGE_LY = 200.0
@@ -50,12 +64,28 @@ class ShipProfile:
     supercharge_multiplier: float = 4.0
 
 
-def profile_for_range(range_ly: float) -> ShipProfile:
+def profile_for_range(
+    range_ly: float,
+    *,
+    cargo: int = 0,
+    unladen_mass: float | None = None,
+    tank_size: float | None = None,
+) -> ShipProfile:
     """A ship model whose first jump is about ``range_ly`` light years.
 
     The value is clamped by rejection rather than silently: a route built for a
     negative range is a mistake the commander should see, not a route that
     quietly starts at 1 ly.
+
+    ``unladen_mass`` and ``tank_size`` come from the journal's ``Loadout`` and
+    decide the base mass the plotter works from.  Leaving them out keeps the
+    reference calibration -- which is what shipped before the masses were read,
+    and what made a loaded ship get an unladen route: ``MaxJumpRange`` is the
+    empty-hold figure, so a full hold makes every jump shorter than the plan.
+
+    ``cargo`` is passed through unchanged: it is the weight the plotter must add
+    on top of the base mass, and asking it to route a loaded ship while telling
+    it the hold is empty is exactly the mistake this parameter exists to stop.
     """
     if isinstance(range_ly, bool) or not isinstance(range_ly, (int, float)):
         raise ValueError("Дистанция прыжка должна быть числом от 1 до 200 св. лет")
@@ -64,9 +94,34 @@ def profile_for_range(range_ly: float) -> ShipProfile:
         raise ValueError("Дистанция прыжка должна быть числом от 1 до 200 св. лет")
     if not MIN_RANGE_LY <= value <= MAX_RANGE_LY:
         raise ValueError("Дистанция прыжка должна быть от 1 до 200 св. лет")
+
+    base_mass = _usable_mass(unladen_mass, REFERENCE_BASE_MASS)
+    tank = _usable_mass(tank_size, REFERENCE_TANK)
+    hold = max(0, int(cargo or 0))
     return ShipProfile(
-        optimal_mass=REFERENCE_OPTIMAL_MASS * (value / REFERENCE_RANGE)
+        # The requested range is the distance at this hull and tank, so the
+        # optimal mass has to grow with both.  The reference point is the only
+        # calibration the module has, and it is reused rather than re-guessed.
+        optimal_mass=value * (base_mass + tank) * _OPTIMAL_MASS_PER_LY_TONNE,
+        base_mass=base_mass,
+        tank_size=tank,
+        cargo=hold,
     )
+
+
+def _usable_mass(value: object, fallback: float) -> float:
+    """A positive finite mass, or the reference fallback.
+
+    ``Loadout`` omits these fields on some builds and writes ``0`` on others,
+    and a zero mass would divide the distance model by nothing.  A fallback is
+    honest here because the profile is a model, not a measurement.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return fallback
+    return number
 
 
 @dataclass(frozen=True, slots=True)

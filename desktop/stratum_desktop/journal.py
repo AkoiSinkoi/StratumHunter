@@ -249,6 +249,16 @@ class JournalSnapshot:
     fuel: float | None = None
     fuel_capacity: float | None = None
     max_jump_range: float | None = None
+    #: Current ship mass in tonnes, as ``Loadout`` reports it.  This is the
+    #: figure a jump is actually computed from: the same FSD covers less
+    #: distance with a full hold, so a route plotted from the unladen maximum
+    #: can ask for jumps the ship cannot make.
+    mass: float | None = None
+    #: Mass without cargo, so the two together explain ``mass``.
+    unladen_mass: float | None = None
+    #: Tonnes currently in the hold, and how many fit.
+    cargo: int = 0
+    cargo_capacity: int = 0
     updated_at: str = ""
     system_id64: int = 0
     body_name: str = ""
@@ -536,6 +546,12 @@ class _JournalState:
     fuel: float | None = None
     capacity: float | None = None
     jump_range: float | None = None
+    #: Ship mass in tonnes and the two figures that explain it; see
+    #: :attr:`JournalSnapshot.mass` for why a route needs the loaded one.
+    mass: float | None = None
+    unladen_mass: float | None = None
+    cargo: int = 0
+    cargo_capacity: int = 0
     updated_at: str = ""
     body_name: str = ""
     body_id: int = 0
@@ -652,6 +668,20 @@ class _JournalState:
             self.jump_range = _latest_float(
                 self.jump_range, record.get("MaxJumpRange")
             )
+            # ``MaxJumpRange`` is the unladen figure.  A full hold makes the
+            # ship heavier and every jump shorter, so the masses are read too:
+            # passing the unladen number to the plotter is what produced routes
+            # with jumps the ship could not actually make.
+            self.mass = _latest_float(self.mass, record.get("Mass"))
+            self.unladen_mass = _latest_float(
+                self.unladen_mass, record.get("UnladenMass")
+            )
+            cargo = _as_int(record.get("Cargo"))
+            if cargo is not None:
+                self.cargo = max(0, cargo)
+            capacity = _as_int(record.get("CargoCapacity"))
+            if capacity is not None:
+                self.cargo_capacity = max(0, capacity)
             self.fuel = _latest_float(
                 self.fuel, record.get("FuelLevel"), record.get("Fuel")
             )
@@ -803,6 +833,10 @@ class _JournalState:
             fuel=self.fuel,
             fuel_capacity=self.capacity,
             max_jump_range=self.jump_range,
+            mass=self.mass,
+            unladen_mass=self.unladen_mass,
+            cargo=self.cargo,
+            cargo_capacity=self.cargo_capacity,
             updated_at=self.updated_at,
             system_id64=self.system_id,
             body_name=self.body_name,
