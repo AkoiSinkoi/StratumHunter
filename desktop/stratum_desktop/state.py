@@ -17,7 +17,7 @@ from .model import (
     PriorScorer,
     Scorer,
     TrainingRow,
-    fit,
+    fit_candidate,
 )
 from .schema import UnsupportedSchema, atomic_write_json, migrate, refusal, stamp
 from .settings import SettingsStore
@@ -370,8 +370,13 @@ class ModelStore:
 def refit(
     model_store: ModelStore, rows: list[TrainingRow]
 ) -> FitResult:
-    """Fit and persist, keeping the previous model when the sample is too small."""
-    result = fit(rows)
+    """Fit and persist, keeping the previous model when the sample is too small.
+
+    Uses the blend when the weight can be learned: the stored model is what the
+    tour ranks with, and a plain model there would silently drop the prior that
+    measured better in every region (``docs/model-regions.md``).
+    """
+    result = fit_candidate(rows)
     if result.scorer is not None:
         model_store.save(result.scorer)
     return result

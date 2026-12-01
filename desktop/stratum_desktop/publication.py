@@ -38,7 +38,7 @@ from .model import (
     evaluate_rows,
     extract_features,
     fingerprint,
-    fit,
+    fit_candidate,
 )
 from .reviews import ReviewState
 
@@ -714,7 +714,11 @@ def evaluate_publication(
         if weight_by_id is None
         else [weight_by_id[id(row)] for row in split.train]
     )
-    provisional = fit(list(split.train), sample_weights=train_weights)
+    # The candidate is the blend, not the bare model: the holdout must measure
+    # what would actually be published, or the gate compares the wrong thing.
+    # ``fit_candidate`` falls back to the plain model when the weight cannot be
+    # learned, and says so in ``reason``.
+    provisional = fit_candidate(list(split.train), sample_weights=train_weights)
     if provisional.scorer is None:
         return PublicationOutcome(
             scorer=None,
@@ -799,7 +803,7 @@ def evaluate_publication(
             training_rows=len(split.train),
             test_rows=len(split.test),
         )
-    final = fit(material, sample_weights=sample_weights)
+    final = fit_candidate(material, sample_weights=sample_weights)
     if final.scorer is None:
         return PublicationOutcome(
             scorer=None,

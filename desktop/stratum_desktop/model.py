@@ -661,7 +661,10 @@ _SHARED_PRIOR = PriorScorer()
 
 @dataclass
 class FitResult:
-    scorer: LogisticScorer | None
+    #: The fitted scorer.  ``EnsembleScorer`` counts: it wraps a model and adds
+    #: the prior, and a caller that ranks bodies does not care which it got --
+    #: the probability is the contract, not the class.
+    scorer: Scorer | None
     metrics: ModelMetrics
     reason: str = ""
 
@@ -1300,6 +1303,40 @@ def fit_ensemble(
     return ensemble, ""
 
 
+def fit_candidate(
+    rows: list[TrainingRow],
+    *,
+    l2: float = DEFAULT_L2,
+    sample_weights: Sequence[float] | None = None,
+    prior: Scorer | None = None,
+) -> FitResult:
+    """Fit the model with the prior blended in, falling back to the model alone.
+
+    This is what a caller that wants the best available scorer should use.  It
+    returns one type either way, so publication and refit do not have to branch:
+
+    * when out-of-fold data exists, the weight is learned and an
+      ``EnsembleScorer`` is returned -- measured at 0.25 on the genus corpus,
+      and it beat both parts in every region (``docs/model-regions.md``);
+    * when there is too little data to estimate the weight, the plain model is
+      returned and ``reason`` says why.  A blend with an unmeasurable weight is
+      worse than no blend: it would look like a measured decision.
+    """
+    ensemble, why = fit_ensemble(
+        rows, l2=l2, sample_weights=sample_weights, prior=prior
+    )
+    if ensemble is not None:
+        return FitResult(
+            scorer=ensemble, metrics=ensemble.metrics, reason=ensemble.reason
+        )
+    plain = fit(rows, l2=l2, sample_weights=sample_weights)
+    if plain.scorer is not None and why:
+        plain.reason = (
+            f"{plain.reason} (приор не подмешан: {why})" if plain.reason else why
+        )
+    return plain
+
+
 def grouped_prior_auc(rows: list[TrainingRow], group_count: int) -> float | None:
     """AUC the hand-written prior would get on the same labels.
 
@@ -1322,7 +1359,14 @@ def grouped_prior_auc(rows: list[TrainingRow], group_count: int) -> float | None
 
 
 def score_features(scorer: Scorer, features: Sequence[float]) -> float:
-    """Evaluate any supported scorer on a frozen feature vector."""
+    """Evaluate any supported scorer on a frozen feature vector.
+
+    The ensemble must be listed: falling through to ``0.5`` would make every
+    holdout measurement of a published blend a coin flip, and the numbers would
+    look plausible while being meaningless.
+    """
+    if isinstance(scorer, EnsembleScorer):
+        return scorer.probability_from_features(features)
     if isinstance(scorer, LogisticScorer):
         return scorer.probability_from_features(features)
     if isinstance(scorer, PriorScorer):
@@ -1359,6 +1403,30 @@ def evaluate_rows(scorer: Scorer, rows: Sequence[TrainingRow]) -> ModelMetrics:
 def report(scorer: Scorer, *, extra: str = "") -> str:
     """Human-readable state of the model, in the language of the app."""
     lines: list[str] = []
+    if isinstance(scorer, EnsembleScorer):
+        # The blend is a model with the prior mixed in, so the model's own lines
+        # are still the useful ones; the weight and the measured gain go on top.
+        lines.append(
+            f"Модель: обученная регрессия + приор, вес приора "
+            f"{scorer.prior_weight:.2f}"
+        )
+        if scorer.blend_report:
+            parts = []
+            for key, name in (
+                ("brier_model", "модель"),
+                ("brier_prior", "приор"),
+                ("brier_ensemble", "смесь"),
+            ):
+                value = scorer.blend_report.get(key)
+                if isinstance(value, (int, float)):
+                    parts.append(f"{name} {value:.4f}")
+            if parts:
+                lines.append("Brier на отложенных предсказаниях: " + ", ".join(parts))
+        lines.append("")
+        lines.append(report(scorer.model, extra=""))
+        if extra:
+            lines = [*lines, "", extra]
+        return "\n".join(lines).rstrip()
     if isinstance(scorer, LogisticScorer):
         metrics = scorer.metrics
         lines.append("Модель: обученная логистическая регрессия")
@@ -1459,6 +1527,19 @@ def _optional_float(value: Any) -> float | None:
 
 
 def dump_model(scorer: Scorer) -> str:
+    """Serialise a scorer as JSON.
+
+    The ensemble case is the one that matters: falling through to
+    ``{"kind": "prior"}`` for anything that is not a plain ``LogisticScorer``
+    silently replaced a fitted blend with the hand-written guess, and the file
+    still looked well-formed.  ``ModelStore`` writes through ``to_dict`` and
+    never hit this, but the function is exported and a caller would have.
+
+    The prior itself has no parameters, so ``{"kind": "prior"}`` is the correct
+    and complete answer for it.
+    """
+    if isinstance(scorer, EnsembleScorer):
+        return json.dumps(scorer.to_dict(), ensure_ascii=False, indent=2)
     if isinstance(scorer, LogisticScorer):
         return json.dumps(scorer.to_dict(), ensure_ascii=False, indent=2)
     return json.dumps({"kind": "prior"}, ensure_ascii=False, indent=2)
