@@ -1485,31 +1485,7 @@ class ApiGalaxy:
         if isinstance(cached, dict) and isinstance(cached.get("jumps"), list):
             return cached
 
-        form = {
-            "source": str(int(source)),
-            "destination": str(int(destination)),
-            "use_supercharge": "1" if options.use_neutron else "0",
-            "is_supercharged": "0",
-            "use_injections": "0",
-            "use_injections_when_required": "0",
-            "exclude_secondary": "0",
-            "refuel_every_scoopable": "1",
-            "fuel_power": _form_number(ship.fuel_power),
-            "fuel_multiplier": _form_number(ship.fuel_multiplier),
-            "optimal_mass": _form_number(ship.optimal_mass),
-            "base_mass": _form_number(ship.base_mass),
-            "tank_size": _form_number(ship.tank_size),
-            "internal_tank_size": _form_number(ship.internal_tank_size),
-            "reserve_size": _form_number(ship.reserve_size),
-            "max_fuel_per_jump": _form_number(ship.max_fuel_per_jump),
-            "range_boost": _form_number(ship.range_boost),
-            "ship_build": "",
-            "max_time": "0",
-            "cargo": str(int(ship.cargo)),
-            "algorithm": "optimistic",
-            "supercharge_multiplier": _form_number(ship.supercharge_multiplier),
-            "injection_multiplier": "2",
-        }
+        form = generic_route_form(source, destination, ship, options)
         submitted = self._post_form("/generic/route", form)
         job = submitted.get("job") if isinstance(submitted, dict) else None
         if not isinstance(job, str) or not job:
@@ -2169,6 +2145,61 @@ def _cancelled(cancel: object | None) -> bool:
 def _form_number(value: float) -> str:
     """A form value without a trailing ``.0`` where Spansh expects an int."""
     return f"{value:g}"
+
+
+def generic_route_form(
+    source: int,
+    destination: int,
+    ship: "ShipProfile",
+    options: "RouteOptions",
+) -> dict[str, str]:
+    """The body the neutron plotter is asked with.
+
+    Split out from :meth:`ApiGalaxy.generic_route` so the form can be checked
+    without a network: the objective and the injection flags are exactly the
+    fields the interface used to leave hard-coded, and a test that only drives
+    the real method would need a fake HTTP client to see them.
+
+    Two of the plotter's conventions are not obvious:
+
+    * the objective is spelled ``algorithm``, with values ``optimistic`` and
+      ``economical`` -- not the setting's ``min_jumps``;
+    * ``use_injections`` alone is ignored; ``use_injections_when_required`` must
+      be set as well, or the plotter quietly avoids every injection.
+    """
+    form = {
+        "source": str(int(source)),
+        "destination": str(int(destination)),
+        "use_supercharge": "1" if options.use_neutron else "0",
+        "is_supercharged": "0",
+        "use_injections": "0",
+        "use_injections_when_required": "0",
+        "exclude_secondary": "0",
+        "refuel_every_scoopable": "1",
+        "fuel_power": _form_number(ship.fuel_power),
+        "fuel_multiplier": _form_number(ship.fuel_multiplier),
+        "optimal_mass": _form_number(ship.optimal_mass),
+        "base_mass": _form_number(ship.base_mass),
+        "tank_size": _form_number(ship.tank_size),
+        "internal_tank_size": _form_number(ship.internal_tank_size),
+        "reserve_size": _form_number(ship.reserve_size),
+        "max_fuel_per_jump": _form_number(ship.max_fuel_per_jump),
+        "range_boost": _form_number(ship.range_boost),
+        "ship_build": "",
+        "max_time": "0",
+        "cargo": str(int(ship.cargo)),
+        "algorithm": (
+            "economical" if options.objective == "economical" else "optimistic"
+        ),
+        "supercharge_multiplier": _form_number(ship.supercharge_multiplier),
+        "injection_multiplier": "2",
+    }
+    if options.efficiency is not None:
+        form["efficiency"] = str(int(options.efficiency))
+    if options.use_injections:
+        form["use_injections"] = "1"
+        form["use_injections_when_required"] = "1"
+    return form
 
 
 # --------------------------------------------------------------------------- #

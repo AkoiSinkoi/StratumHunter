@@ -17,16 +17,25 @@ from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 ModeKey = Literal["stratum", "neutron", "terraform", "colonization"]
-Objective = Literal["min_jumps"]
+#: What the plotter optimises.
+#:
+#: ``min_jumps`` is the shortest route in jump count, which is what a neutron
+#: chain is for.  ``economical`` trades jumps for fuel: it prefers a slightly
+#: longer path that reaches more scoopable stars, which is the honest answer for
+#: a ship close to its limit or a commander who would rather not strand.
+Objective = Literal["min_jumps", "economical"]
 
 
 @dataclass(frozen=True, slots=True)
 class RouteOptions:
     """What a mode passes to the route builder.
 
-    Only ``min_jumps`` exists in stage 1.  ``efficiency`` is a percentage and
-    ``use_injections`` is present for the future, but the first stage always
-    keeps it off; the UI does not offer it yet.
+    ``efficiency`` belongs to ``economical``: 100 asks for the least fuel, 0 for
+    the closest to the jump-count optimum.  It is rejected for ``min_jumps``,
+    where it would silently do nothing.
+
+    ``use_injections`` was refused in stage 1 because the screen did not offer
+    it; the setting exists now, so refusing it here would make the setting lie.
     """
 
     use_neutron: bool = True
@@ -38,9 +47,10 @@ class RouteOptions:
     def __post_init__(self) -> None:
         if not isinstance(self.use_neutron, bool):
             raise ValueError("use_neutron: ожидалось логическое значение")
-        if self.objective != "min_jumps":
+        if self.objective not in ("min_jumps", "economical"):
             raise ValueError(
-                f"objective: поддерживается только «min_jumps», а не {self.objective!r}"
+                "objective: поддерживается «min_jumps» или «economical», "
+                f"а не {self.objective!r}"
             )
         if isinstance(self.range_ly, bool) or not isinstance(
             self.range_ly, (int, float)
@@ -55,12 +65,14 @@ class RouteOptions:
             or not 0 <= self.efficiency <= 100
         ):
             raise ValueError("efficiency: ожидалось целое число от 0 до 100")
+        if self.efficiency is not None and self.objective != "economical":
+            # Passing a percentage to a mode that does not read it would look
+            # like it took effect; refusing says plainly that it would not.
+            raise ValueError(
+                "efficiency: имеет смысл только для objective=«economical»"
+            )
         if not isinstance(self.use_injections, bool):
             raise ValueError("use_injections: ожидалось логическое значение")
-        if self.use_injections:
-            raise ValueError(
-                "use_injections: впрыскивание ещё не поддерживается на этом этапе"
-            )
         object.__setattr__(self, "range_ly", range_ly)
 
 

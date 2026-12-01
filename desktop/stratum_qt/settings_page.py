@@ -20,6 +20,7 @@ from PySide6.QtCore import QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -306,6 +307,15 @@ class SettingsPage(QWidget):
             "Галочка добавляет второе мнение по updated_at."
         )
         card.body.addWidget(self.spansh_safety_check)
+        self.require_biology_check = checkbox(
+            "Отбрасывать тела без биологии", True
+        )
+        self.require_biology_check.setToolTip(
+            "Тело, у которого FSS показал ноль биологических сигналов, "
+            "в маршрут не попадёт. Тело с непрочитанным FSS считается "
+            "неизвестным и остаётся."
+        )
+        card.body.addWidget(self.require_biology_check)
         card.body.addWidget(
             note(
                 "Коридор 0 означает «как дистанция прыжка». Расширенные "
@@ -348,8 +358,31 @@ class SettingsPage(QWidget):
             field("Дистанция прыжка", self.neutron_jump_edit, suffix="св. лет")
         )
         card.body.addWidget(self.neutron_check)
+        #: The plotter's objective.  ``min_jumps`` is fastest in jumps;
+        #: ``economical`` trades jumps for fuel and reaches more scoopable
+        #: stars, which is the honest answer for a ship near its limit.
+        self.neutron_objective = QComboBox()
+        self.neutron_objective.addItem("Минимум прыжков", "min_jumps")
+        self.neutron_objective.addItem("Экономия топлива", "economical")
+        card.body.addWidget(field("Цель маршрута", self.neutron_objective))
+        self.neutron_efficiency = QLineEdit("")
+        self.neutron_efficiency.setMaximumWidth(90)
         card.body.addWidget(
-            note("Собственные поля нейтронного режима: 1–200 св. лет.")
+            field(
+                "Экономия (0–100)",
+                self.neutron_efficiency,
+                suffix="%",
+            )
+        )
+        self.neutron_injections = checkbox(
+            "Разрешить FSD-инъекции", False
+        )
+        card.body.addWidget(self.neutron_injections)
+        card.body.addWidget(
+            note(
+                "Собственные поля нейтронного режима: 1–200 св. лет. "
+                "Экономия учитывается только при цели «Экономия топлива»."
+            )
         )
         return card
 
@@ -779,12 +812,21 @@ class SettingsPage(QWidget):
         self.extended_check.setChecked(settings.extended_atmospheres)
         self.footfall_check.setChecked(settings.require_free_footfall)
         self.spansh_safety_check.setChecked(settings.use_spansh_safety)
+        self.require_biology_check.setChecked(settings.require_biology)
         index = self.mode_select.findData(settings.mode)
         self.mode_select.setCurrentIndex(index if index >= 0 else 0)
         self.neutron_start_edit.setText(settings.neutron_start_system)
         self.neutron_end_edit.setText(settings.neutron_end_system)
         self.neutron_jump_edit.setText(f"{settings.neutron_jump_range:g}")
         self.neutron_check.setChecked(settings.neutron_use_neutron)
+        objective_index = self.neutron_objective.findData(
+            settings.neutron_objective
+        )
+        self.neutron_objective.setCurrentIndex(
+            objective_index if objective_index >= 0 else 0
+        )
+        self.neutron_efficiency.setText(str(settings.neutron_efficiency))
+        self.neutron_injections.setChecked(settings.neutron_use_injections)
         self.narration_enabled.setChecked(settings.narration_enabled)
         chosen = self.narration_voice.get(settings.narration_voice)
         if chosen is not None and chosen.isEnabled():
@@ -1024,6 +1066,15 @@ class SettingsPage(QWidget):
                 1.0,
                 200.0,
             )
+            # Only meaningful for the economical objective, but always parsed:
+            # hiding a stale value and then saving it would silently change the
+            # route the next time the objective is switched back.
+            neutron_efficiency = self._integer(
+                self.neutron_efficiency,
+                "Экономия топлива должна быть целым числом от 0 до 100",
+                0,
+                100,
+            )
             terraform_radius = self._float(
                 self.terraform_radius_edit,
                 "Радиус поиска должен быть числом от 1 до 500",
@@ -1106,12 +1157,18 @@ class SettingsPage(QWidget):
             extended_atmospheres=self.extended_check.isChecked(),
             require_free_footfall=self.footfall_check.isChecked(),
             use_spansh_safety=self.spansh_safety_check.isChecked(),
+            require_biology=self.require_biology_check.isChecked(),
             theme=theme,
             mode=str(mode or "stratum"),
             neutron_start_system=self.neutron_start_edit.text().strip(),
             neutron_end_system=self.neutron_end_edit.text().strip(),
             neutron_jump_range=neutron_jump,
             neutron_use_neutron=self.neutron_check.isChecked(),
+            neutron_objective=str(
+                self.neutron_objective.currentData() or "min_jumps"
+            ),
+            neutron_efficiency=neutron_efficiency,
+            neutron_use_injections=self.neutron_injections.isChecked(),
             terraform_start_system=self.terraform_start_edit.text().strip(),
             terraform_radius_ly=terraform_radius,
             terraform_limit=terraform_limit,

@@ -281,6 +281,30 @@ class JournalOutcome:
     status_messages: tuple[str, ...] = ()
 
 
+def _objective(settings: Settings) -> str:
+    """The plotter objective the commander chose, defaulting to the fast one.
+
+    An unrecognised value falls back rather than raising: a settings file from
+    a newer build must not stop a route from being plotted.
+    """
+    value = str(getattr(settings, "neutron_objective", "") or "").strip()
+    return value if value in ("min_jumps", "economical") else "min_jumps"
+
+
+def _efficiency(settings: Settings) -> int | None:
+    """The fuel-efficiency percentage, and only when it would be read.
+
+    ``RouteOptions`` refuses an efficiency for ``min_jumps``, so passing one
+    there would raise at the worst moment -- when the commander presses Plot.
+    """
+    if _objective(settings) != "economical":
+        return None
+    raw = getattr(settings, "neutron_efficiency", None)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return 50
+    return max(0, min(100, raw))
+
+
 def _jump_range(snapshot: JournalSnapshot | None) -> float | None:
     """The usable maximum jump range a journal snapshot carries."""
     if snapshot is None or snapshot.max_jump_range is None:
@@ -2026,8 +2050,13 @@ class StratumRuntime(QObject):
             )
             options = RouteOptions(
                 use_neutron=use_neutron,
-                objective="min_jumps",
+                # The former hard-coded "min_jumps" ignored the setting the
+                # commander had already chosen, so the economical route was
+                # unreachable from the interface.
+                objective=_objective(settings),
                 range_ly=float(jump_range),
+                efficiency=_efficiency(settings),
+                use_injections=bool(getattr(settings, "neutron_use_injections", False)),
             )
             self.neutron_progress.emit(
                 None, "Spansh строит нейтронный маршрут…"

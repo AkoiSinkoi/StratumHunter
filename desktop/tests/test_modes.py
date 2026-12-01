@@ -62,16 +62,21 @@ def test_route_options_reject_a_non_positive_or_non_finite_range(
 
 
 def test_route_options_validate_efficiency() -> None:
-    assert RouteOptions(efficiency=0).efficiency == 0
-    assert RouteOptions(efficiency=100).efficiency == 100
+    # Efficiency is a percentage for the economical objective; it is refused
+    # for min_jumps, where it would silently do nothing.
+    assert RouteOptions(objective="economical", efficiency=0).efficiency == 0
+    assert RouteOptions(objective="economical", efficiency=100).efficiency == 100
     for bad in (-1, 101, 50.0, True):
         with pytest.raises(ValueError):
-            RouteOptions(efficiency=bad)  # type: ignore[arg-type]
-
-
-def test_injections_are_never_enabled_in_stage_one() -> None:
+            RouteOptions(objective="economical", efficiency=bad)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        RouteOptions(use_injections=True)
+        RouteOptions(objective="min_jumps", efficiency=50)
+
+
+def test_injections_can_be_enabled_now() -> None:
+    # Stage 1 refused them because the screen did not offer the switch; the
+    # setting exists, so refusing here would make the setting lie.
+    assert RouteOptions(use_injections=True).use_injections is True
 
 
 def test_route_options_require_real_booleans() -> None:

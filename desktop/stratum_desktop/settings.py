@@ -113,6 +113,10 @@ class Settings:
     neutron_jump_range: float = 20.0
     neutron_use_neutron: bool = True
     neutron_objective: str = "min_jumps"
+    #: How hard ``economical`` leans towards fuel over jump count: 100 asks for
+    #: the least fuel, 0 for the closest to the jump-count optimum.  Ignored
+    #: when the objective is ``min_jumps``, which has no such trade.
+    neutron_efficiency: int = 50
     neutron_use_injections: bool = False
     # Terraform owns its inputs too: it is a radius search with no destination,
     # and the mode's defaults must not overwrite the route fields.
@@ -229,15 +233,15 @@ class Settings:
                 return bool(getattr(defaults, key))
             return raw
 
-        def one_of(key: str, allowed: str) -> str:
+        def one_of(key: str, *allowed: str) -> str:
             raw = payload.get(key, getattr(defaults, key))
-            if raw != allowed:
+            if raw not in allowed:
                 problems.append(
                     f"«{key}»: значение {raw!r} недопустимо, взято "
                     f"{getattr(defaults, key)!r}"
                 )
                 return str(getattr(defaults, key))
-            return allowed
+            return str(raw)
 
         source = payload.get("source", defaults.source)
         if source not in {"api", "database"}:
@@ -326,7 +330,17 @@ class Settings:
                 "neutron_jump_range", minimum=1.0, maximum=200.0
             ),
             neutron_use_neutron=boolean("neutron_use_neutron"),
-            neutron_objective=one_of("neutron_objective", "min_jumps"),
+            neutron_objective=one_of(
+                "neutron_objective", "min_jumps", "economical"
+            ),
+            neutron_efficiency=max(
+                0,
+                min(
+                    100,
+                    _as_int(payload.get("neutron_efficiency"))
+                    or defaults.neutron_efficiency,
+                ),
+            ),
             neutron_use_injections=boolean("neutron_use_injections"),
             terraform_start_system=text("terraform_start_system"),
             terraform_radius_ly=number(
