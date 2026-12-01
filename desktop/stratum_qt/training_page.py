@@ -200,12 +200,19 @@ class TrainingPage(QWidget):
         self._candidate_tile = StatTile("Кандидат", str(data["candidate"]))
         self._ips_tile = StatTile("P2 (IPS)", str(data["ips"]))
         self._p3_tile = StatTile("P3", str(data["p3"]))
+        #: The prior's share of the blend.  The report text carries it too, but
+        #: a number inside a paragraph is easy to miss, and this is the one
+        #: figure that says whether the hand-written guess still earns a place.
+        self._blend_tile = StatTile("Вес приора", "—")
         grid.addWidget(self._labels_tile, 0, 0)
         grid.addWidget(self._holdout_tile, 0, 1)
         grid.addWidget(self._candidate_tile, 1, 0)
         grid.addWidget(self._ips_tile, 1, 1)
         grid.addWidget(self._p3_tile, 2, 0)
+        grid.addWidget(self._blend_tile, 2, 1)
         card.body.addLayout(grid)
+        self._blend_note = note("")
+        card.body.addWidget(self._blend_note)
         card.body.addWidget(
             note(
                 "Кнопка «Применить» включится только после появления "
@@ -474,6 +481,17 @@ class TrainingPage(QWidget):
             "готов" if state.pending is not None else "нет"
         )
         self._ips_tile.set_value("вкл" if state.ips_weighting else "выкл")
+        weight = getattr(state, "prior_weight", None)
+        self._blend_tile.set_value(
+            f"{weight:.2f}" if isinstance(weight, (int, float)) else "—"
+        )
+        note_text = getattr(state, "blend_note", "") or (
+            "Смеси нет: активен одиночный скорер. Вес приора появится после "
+            "публикации ансамбля."
+            if not isinstance(weight, (int, float))
+            else ""
+        )
+        self._blend_note.setText(note_text)
         self._mode_footer.setText(state.ips_status)
         for check, value in (
             (self.training_check, state.training_mode),

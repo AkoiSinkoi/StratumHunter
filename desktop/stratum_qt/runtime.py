@@ -98,7 +98,13 @@ from stratum_desktop.learning import (
     seed_training_rows,
 )
 from stratum_desktop.mining import MiningReport, find_rings_near, find_surface_near
-from stratum_desktop.model import LogisticScorer, PriorScorer, Scorer, report
+from stratum_desktop.model import (
+    EnsembleScorer,
+    LogisticScorer,
+    PriorScorer,
+    Scorer,
+    report,
+)
 from stratum_desktop.modes import RouteOptions
 from stratum_desktop.neutron import (
     NeutronRoute,
@@ -246,6 +252,11 @@ class TrainingState:
     learning_detail: str = ""
     learning_ready: bool = False
     scorer_kind: str = "prior"
+    #: The learned share of the prior when the active scorer is a blend, and a
+    #: one-line summary of the three Brier scores.  Both are ``None``/empty for
+    #: a plain model or the bare prior.
+    prior_weight: float | None = None
+    blend_note: str = ""
     training_mode: bool = False
     ips_weighting: bool = False
     surprises: tuple[Surprise, ...] = ()
@@ -279,6 +290,48 @@ class JournalOutcome:
     error: str = ""
     notifications: tuple[str, ...] = ()
     status_messages: tuple[str, ...] = ()
+
+
+def _scorer_kind(scorer: object) -> str:
+    """Which scorer is live, for the badge on the training page.
+
+    ``ensemble`` is its own kind, not ``learned``: the card has to say that a
+    hand-written guess still has a share, or the percentage reads as a purely
+    measured number.
+    """
+    if isinstance(scorer, EnsembleScorer):
+        return "ensemble"
+    if isinstance(scorer, LogisticScorer):
+        return "learned"
+    return "prior"
+
+
+def _prior_weight(scorer: object) -> float | None:
+    """The prior's share of the blend, or ``None`` when there is no blend."""
+    if isinstance(scorer, EnsembleScorer):
+        return float(scorer.prior_weight)
+    return None
+
+
+def _blend_note(scorer: object) -> str:
+    """One line comparing the blend with each of its parts.
+
+    Empty for anything that is not a blend: a plain model has nothing to
+    compare, and inventing a line would suggest it was measured as a mixture.
+    """
+    if not isinstance(scorer, EnsembleScorer):
+        return ""
+    report_values = scorer.blend_report or {}
+    parts: list[str] = []
+    for key, label in (
+        ("brier_model", "модель"),
+        ("brier_prior", "приор"),
+        ("brier_ensemble", "смесь"),
+    ):
+        value = report_values.get(key)
+        if isinstance(value, (int, float)):
+            parts.append(f"{label} {value:.4f}")
+    return "Brier: " + ", ".join(parts) if parts else ""
 
 
 def _objective(settings: Settings) -> str:
@@ -1605,11 +1658,11 @@ class StratumRuntime(QObject):
             learning_summary=summary,
             learning_detail=detail,
             learning_ready=ready,
-            scorer_kind=(
-                "learned"
-                if isinstance(self.scorer, LogisticScorer)
-                else "prior"
-            ),
+            scorer_kind=_scorer_kind(self.scorer),
+            #: The blend's own numbers, so the card can show whether the prior
+            #: earned its share instead of leaving it inside one long report.
+            prior_weight=_prior_weight(self.scorer),
+            blend_note=_blend_note(self.scorer),
             training_mode=self.settings.training_mode,
             ips_weighting=self.settings.ips_weighting,
             surprises=labels.surprises,
