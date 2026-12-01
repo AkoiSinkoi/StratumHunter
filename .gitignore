@@ -24,8 +24,8 @@ desktop/core-dataset/
 
 # Coordinates fetched from EDSM for the region report.  The script rebuilds
 # them, and they are somebody else's data: keeping them out avoids shipping a
-# snapshot that will drift from the service.
-desktop/stratum_desktop/data/region_coords.json
+# snapshot that will drift from the service.  This rule has to come *after* the
+# `!data/**` negation below, or that negation wins and the file is tracked.
 
 # desktop: the bundled seed file is source data, not a downloaded dump
 !desktop/stratum_desktop/data/
@@ -64,3 +64,5 @@ build.txt
 # Neither may reach a public repository; only the public .cer is shareable.
 codesign/*.pfx
 codesign/*.txt
+
+desktop/stratum_desktop/data/region_coords.json
