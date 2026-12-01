@@ -123,6 +123,7 @@ from stratum_desktop.planner import (
     top_planets,
 )
 from stratum_desktop.frontier_safety import SafetyClient
+from stratum_desktop.fuel_plan import analyze as analyze_fuel
 from stratum_desktop.narrator import narrator_for
 from stratum_desktop.overlay_model import overlay_view
 from stratum_desktop.publication import (
@@ -178,9 +179,15 @@ class RouteOutcome:
 
 @dataclass
 class NeutronOutcome:
-    """The plotted neutron route for the neutron page."""
+    """The plotted neutron route for the neutron page.
+
+    ``fuel`` is the separate judgement about whether the route is flyable: the
+    plotter's answer and the fuel verdict are different questions, and the page
+    shows both.
+    """
 
     route: NeutronRoute
+    fuel: object = None
 
 
 @dataclass
@@ -2037,7 +2044,8 @@ class StratumRuntime(QObject):
                 if self._cancel.is_set():
                     raise PlanCancelled("Расчёт отменён")
                 raise GalaxyError("Spansh не вернул маршрут")
-            return NeutronOutcome(route_from_payload(payload, end.id64))
+            route = route_from_payload(payload, end.id64)
+            return NeutronOutcome(route, analyze_fuel(route))
         finally:
             if galaxy is not None:
                 galaxy.close()

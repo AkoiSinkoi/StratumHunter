@@ -56,6 +56,8 @@ class NeutronPage(JobPage):
     ) -> None:
         super().__init__(runtime, parent, initial_status="Маршрут не рассчитан")
         self._route = None
+        #: The fuel verdict for the current route; see ``_apply``.
+        self._fuel = None
 
         shell = PageScroll(self)
         root = QVBoxLayout(self)
@@ -234,6 +236,10 @@ class NeutronPage(JobPage):
             "jump": self.jump_edit.text(),
             "neutron": self.neutron_check.isChecked(),
             "route": self._route,
+            # The fuel verdict is part of the result, not a transient hint: a
+            # theme switch that dropped it would show a flyable-looking route
+            # that cannot actually be flown.
+            "fuel": self._fuel,
             "status": self.status.text(),
         }
 
@@ -244,18 +250,25 @@ class NeutronPage(JobPage):
         self.neutron_check.setChecked(bool(state["neutron"]))
         route = state["route"]
         if route is not None:
-            self._apply(route)
+            self._apply(route, state.get("fuel"))
         self.status.setText(str(state["status"]))
 
     def _on_ready(self, outcome: NeutronOutcome) -> None:
-        self._apply(outcome.route)
-        self.notified.emit(
+        fuel = getattr(outcome, "fuel", None)
+        self._apply(outcome.route, fuel)
+        message = (
             f"Маршрут: {outcome.route.total_jumps} прыжков, "
             f"{outcome.route.total_ly:.0f} св. лет"
         )
+        if fuel is not None and not fuel.safe:
+            # A route that cannot be flown is the first thing to say: the count
+            # of jumps is meaningless if the ship strands halfway.
+            message = f"{fuel.problems[0]}. {message}"
+        self.notified.emit(message)
 
-    def _apply(self, route) -> None:
+    def _apply(self, route, fuel=None) -> None:
         self._route = route
+        self._fuel = fuel
         self.jumps_tile.set_value(str(route.total_jumps))
         self.ly_tile.set_value(f"{route.total_ly:.0f}")
         self.neutron_tile.set_value(str(route.neutron_count))
@@ -280,7 +293,20 @@ class NeutronPage(JobPage):
             f"{len(route.jumps)} точек · {route.total_jumps} прыжков"
         )
         self.empty.setVisible(not rows)
-        if route.injection_warning:
+        if fuel is not None and not fuel.safe:
+            # The route says "refuel here" at a star that cannot be scooped, so
+            # the ship would strand.  This outranks the injection note: it is a
+            # route that cannot be flown at all.
+            self.warning.setText(
+                "; ".join(fuel.problems)
+                + ". Маршрут в этом виде невыполним: выберите другой режим "
+                "или уменьшите дистанцию прыжка."
+            )
+            self.warning.show()
+        elif fuel is not None and fuel.warnings:
+            self.warning.setText("; ".join(fuel.warnings))
+            self.warning.show()
+        elif route.injection_warning:
             self.warning.setText(
                 "Плоттер потребовал инъекции, хотя режим их не включает. "
                 "Проверьте дистанцию прыжка."
