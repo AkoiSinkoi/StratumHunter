@@ -330,6 +330,20 @@ def plan_system_tour(
     #: Bodies the journal **proved free** (``WasFootfalled=False``).  The only
     #: evidence that still carries the x5 first-footfall bonus.
     free_bodies: Collection[tuple[int, str]] = (),
+    #: An extra source of proof, asked **before** the strict filter runs.
+    #:
+    #: This exists because the filter used to run first and the date check after
+    #: it: the check could only ever see bodies the filter had already kept, so
+    #: on a fresh route -- where the journal knows nothing -- the strict rule
+    #: dropped every body and the tour came back empty.  A resolver is asked
+    #: about each candidate while the candidate is still in hand.
+    #:
+    #: Signature: ``(system_id, system_name, body_name) -> bool``.  The system
+    #: name is passed because the source that answers (EDSM) indexes by name,
+    #: not by id.  Returning ``False`` means "not proven", never "proven taken":
+    #: a resolver that cannot answer must leave the body unknown rather than
+    #: rule it out.
+    free_resolver: "Callable[[int, str, str], bool] | None" = None,
     #: Which question the tour answers.
     #:
     #: ``True`` -- bonus hunt: offer only bodies whose x5 is proven and whose
@@ -443,8 +457,24 @@ def plan_system_tour(
         (system_id, name.casefold()) for system_id, name in free_bodies
     }
 
-    def proven_free(system_id: int, name: str) -> bool:
-        return (system_id, name.casefold()) in proven_free_keys
+    def proven_free(system_id: int, name: str, system_name: str = "") -> bool:
+        if (system_id, name.casefold()) in proven_free_keys:
+            return True
+        # The resolver runs only when the journal has nothing to say, and only
+        # for a body that is still a candidate: this is the whole point of the
+        # callback, because the filter below drops bodies the resolver could
+        # otherwise have saved.
+        if free_resolver is None:
+            return False
+        try:
+            answer = bool(free_resolver(system_id, system_name, name))
+        except Exception:  # noqa: BLE001 - a resolver must never stop a route
+            return False
+        if answer:
+            # Remember it, so one body is asked about once per plan even when it
+            # appears in several rings.
+            proven_free_keys.add((system_id, name.casefold()))
+        return answer
 
     #: Counts for the report: why the list is shorter than the bubble suggests.
     doubtful = 0
@@ -548,7 +578,7 @@ def plan_system_tour(
                 #   body's own figures and says plainly that the bonus is
                 #   unverified.
                 if require_free_footfall:
-                    if not proven_free(system_id, body.name):
+                    if not proven_free(system_id, body.name, system.name):
                         unproven_bodies += 1
                         continue
                     if not has_exact_biology(body.biological_signals):

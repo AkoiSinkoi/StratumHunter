@@ -15,6 +15,7 @@ journal themselves.
 from __future__ import annotations
 
 import math
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -62,6 +63,7 @@ from stratum_desktop.feedback import (
 from stratum_desktop.galaxy import (
     ApiGalaxy,
     BodySearchPage,
+    DiskCache,
     Galaxy,
     GalaxyError,
     RouteWaypoint,
@@ -364,6 +366,146 @@ def _jump_range(snapshot: JournalSnapshot | None) -> float | None:
         return None
     value = snapshot.max_jump_range
     return value if value > 0 else None
+
+
+def _cancelled(event: object) -> bool:
+    """Whether a cooperative cancel token has been set.
+
+    Accepts ``threading.Event`` and anything with ``is_set``, so a caller can
+    pass a stub in a test; a ``None`` token means "never cancelled".
+    """
+    if event is None:
+        return False
+    checker = getattr(event, "is_set", None)
+    return bool(checker()) if callable(checker) else False
+
+
+class _SafetyResolver:
+    """Answers "is this body's first footfall proven free?" during planning.
+
+    The planner calls this while a body is still a candidate, which is the
+    whole point: the strict filter runs after it and would otherwise drop
+    bodies the resolver had evidence for.  Earlier the check ran after the
+    plan, on the survivors, so a fresh route -- where the journal knows nothing
+    -- came back empty.
+
+    EDSM is asked once per **system**, not per body, and the client caches by
+    system so a ring that revisits ground costs nothing.  A host that answers
+    with an outage leaves the body unproven rather than taken: silence is not
+    evidence, and this callback is only ever asked to prove freedom.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        cancel: object,
+        cache_directory: Path | None = None,
+        progress: object = None,
+    ) -> None:
+        self._settings = settings
+        self._cancel = cancel
+        self._cache_directory = cache_directory
+        self._progress = progress
+        self._names: dict[int, str] = {}
+        self._asked: set[str] = set()
+        self._proven: set[tuple[int, str]] = set()
+        self._client: SafetyClient | None = None
+        self.notes: list[str] = []
+        self._unread = 0
+        self._checked = 0
+        self._failed = ""
+
+    def _ensure(self) -> SafetyClient | None:
+        if self._client is not None:
+            return self._client
+        try:
+            cache = DiskCache(
+                self._cache_directory
+                or Path(tempfile.gettempdir()) / "stratum-cache",
+                # ``discovery.date`` is the date a body was first reported and
+                # never changes, so a long TTL is right here; a live catalogue
+                # would need days, not months.
+                ttl=90 * 24 * 3600,
+            )
+            self._client = SafetyClient(
+                use_spansh=bool(
+                    getattr(self._settings, "use_spansh_safety", True)
+                ),
+                cache=cache,
+            ).__enter__()
+        except Exception as exc:  # noqa: BLE001 - never block a route
+            self._failed = type(exc).__name__
+            return None
+        return self._client
+
+    def proven_free(
+        self, system_id: int, system_name: str, body_name: str
+    ) -> bool:
+        """The callback the planner passes down.
+
+        Returns ``True`` only for a body whose scan predates Odyssey and has
+        nothing after it.  Everything else -- an outage, an unknown body, a
+        late scan -- is ``False``, which the planner reads as "not proven".
+        """
+        if (system_id, body_name.casefold()) in self._proven:
+            return True
+        if _cancelled(self._cancel):
+            return False
+        name = str(system_name or "").strip() or self._names.get(int(system_id))
+        if not name:
+            return False
+        client = self._ensure()
+        if client is None:
+            return False
+        key = name.casefold()
+        if key not in self._asked:
+            self._asked.add(key)
+            self._checked += 1
+            if callable(self._progress):
+                self._progress(f"Даты открытия: {name}")
+        try:
+            # One request per system: its answer covers every body of it, and
+            # the client caches it, so the other candidates cost nothing.
+            report = client.system(name)
+        except Exception as exc:  # noqa: BLE001 - never block a route
+            self._failed = type(exc).__name__
+            return False
+        if report.error:
+            self._unread += 1
+            return False
+        for safe in report.safe_bodies:
+            self._proven.add((int(system_id), safe.body_name.casefold()))
+        return (int(system_id), body_name.casefold()) in self._proven
+
+    def note_system(self, system_id: int, name: str) -> None:
+        """Record a system's name so the resolver can ask EDSM about it."""
+        if system_id and name:
+            self._names[int(system_id)] = str(name)
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        if self._failed:
+            self.notes.append(
+                f"Проверка дат открытия: {self._failed}"
+            )
+        elif self._checked and self._unread >= self._checked:
+            self.notes.append(
+                "Проверка дат открытия: сервис не ответил ни по одной системе — "
+                "шаг остаётся неизвестным"
+            )
+        elif self._unread:
+            self.notes.append(
+                f"Проверка дат открытия: нет ответа по {self._unread} "
+                f"из {self._checked} систем"
+            )
+        elif self._proven:
+            self.notes.append(
+                f"Даты открытия: проверено {self._checked} систем, "
+                f"шаг вероятно свободен у {len(self._proven)} тел(а…)"
+            )
 
 
 class _TaskSignals(QObject):
@@ -2802,6 +2944,17 @@ class StratumRuntime(QObject):
                 )
 
             if callable(getattr(galaxy, "search_bodies", None)):
+                #: Dates are fetched while the plan is being built, not after it:
+                #: the strict filter drops unproven bodies, so a check that ran
+                #: afterwards could never see the bodies it exists to rescue.
+                #: The resolver caches by system, so a ring that revisits a
+                #: system costs nothing.
+                safety = _SafetyResolver(
+                    settings=settings,
+                    cancel=self._cancel,
+                    progress=lambda text: self.route_progress.emit(None, text),
+                )
+
                 def plan_once(sampled: tuple[str, ...] = ()):
                     return plan_system_tour(
                         galaxy,
@@ -2813,6 +2966,7 @@ class StratumRuntime(QObject):
                         extended_atmospheres=settings.extended_atmospheres,
                         footfalled=tuple(footfalled),
                         free_bodies=tuple(free_bodies),
+                        free_resolver=safety.proven_free,
                         analysed=tuple(analysed),
                         sampled_bodies=sampled,
                         training_mode=settings.training_mode,
@@ -2825,6 +2979,8 @@ class StratumRuntime(QObject):
                     )
 
                 plan, results, tour_notes = plan_once()
+                safety.close()
+                notes.extend(safety.notes)
 
                 # EDDN is asked after the plan, not during the search: the
                 # search reads hundreds of bodies and only the offered ones
@@ -2840,20 +2996,13 @@ class StratumRuntime(QObject):
                     )
                     plan, results, tour_notes = plan_once(tuple(sorted(sampled)))
 
-                # The date check comes last, for the same reason EDDN does: only
-                # the offered bodies matter, and the host throttles.  A body
-                # whose only scan predates Odyssey had no footfall then, which is
-                # the one argument the catalogue can support -- see
-                # frontier_safety for why ``WasFootfalled=False`` is not enough.
-                safe, safety_notes = self._date_proven_free(plan, results)
-                if safe:
-                    notes.append(
-                        f"Даты открытия: у {len(safe)} тел(а…) скан до Одиссеи, "
-                        "шаг вероятно свободен — план пересчитан с ними"
-                    )
-                    free_bodies |= safe
-                    plan, results, tour_notes = plan_once(tuple(sorted(sampled)))
-                notes.extend(safety_notes)
+                # The date check is *not* repeated here.  It used to run at this
+                # point, on the bodies the strict filter had already kept -- which
+                # is why a fresh route came back empty: the filter dropped every
+                # unproven body before the check could rescue it.  It now runs
+                # inside the plan, through ``free_resolver``.
+
+                notes.extend(safety.notes)
 
                 notes.extend(tour_notes)
                 self.route_progress.emit(

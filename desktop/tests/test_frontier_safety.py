@@ -263,9 +263,9 @@ def test_an_edsm_outage_is_unknown_not_safe() -> None:
     with _client(transport, use_spansh=False) as client:
         report = client.system("Test", candidates=["Old 1 a"])
 
-    # The body was named as a candidate but no date came back: unknown, and the
-    # system-level error explains why.
-    assert report.bodies[0].status == UNKNOWN
+    # Neither host answered, so there is no per-body claim to make: the report
+    # says why instead of inventing an "unknown" row for each candidate.
+    assert report.bodies == ()
     assert report.error
 
 
@@ -282,7 +282,8 @@ def test_an_unreadable_payload_is_treated_as_no_answer() -> None:
     with _client(transport, use_spansh=False) as client:
         report = client.system("Test", candidates=["Old 1 a"])
 
-    assert report.bodies[0].status == UNKNOWN
+    assert report.bodies == ()
+    assert report.error
 
 
 def test_a_call_is_cached_so_a_rescore_does_not_hit_the_host() -> None:
@@ -313,3 +314,82 @@ def test_safe_bodies_can_be_listed_directly() -> None:
 
     assert [body.body_name for body in report.safe_bodies] == ["Old 1 a"]
     assert report.any_safe is True
+
+
+# --------------------------------------------------------------------------- #
+# The disk cache
+# --------------------------------------------------------------------------- #
+
+
+def test_a_second_client_reads_dates_from_disk(tmp_path) -> None:
+    from stratum_desktop.galaxy import DiskCache
+
+    cache = DiskCache(tmp_path, ttl=90 * 24 * 3600)
+    first = _Transport()
+    with _client(first, use_spansh=False) as client:
+        client.cache = cache
+        client.system("Test", candidates=["Old 1 a"])
+    calls_before = len(first.calls)
+
+    # A fresh client, as if the application restarted.
+    second = _Transport()
+    with _client(second, use_spansh=False) as client:
+        client.cache = cache
+        report = client.system("Test", candidates=["Old 1 a"])
+
+    assert report.bodies[0].status == SAFE
+    assert len(second.calls) == 0, "the disk cache should have answered"
+    assert calls_before == 1
+
+
+def test_the_cache_keeps_the_source_not_the_report(tmp_path) -> None:
+    # A later call may name different candidates for the same system; keying the
+    # finished report by system would answer about the wrong bodies.
+    from stratum_desktop.galaxy import DiskCache
+
+    cache = DiskCache(tmp_path, ttl=90 * 24 * 3600)
+    with _client(_Transport(), use_spansh=False) as client:
+        client.cache = cache
+        client.system("Test", candidates=["Old 1 a"])
+
+    second = _Transport()
+    with _client(second, use_spansh=False) as client:
+        client.cache = cache
+        report = client.system("Test", candidates=["New 1 b"])
+
+    assert [body.body_name for body in report.bodies] == ["New 1 b"]
+    assert report.bodies[0].status == TAKEN
+    assert len(second.calls) == 0
+
+
+def test_an_outage_is_not_cached(tmp_path) -> None:
+    # Otherwise one failed request would poison the system for the whole TTL.
+    from stratum_desktop.galaxy import DiskCache
+
+    cache = DiskCache(tmp_path, ttl=90 * 24 * 3600)
+    with _client(_Transport(edsm=ValueError("down")), use_spansh=False) as client:
+        client.cache = cache
+        client.system("Test", candidates=["Old 1 a"])
+
+    second = _Transport()
+    with _client(second, use_spansh=False) as client:
+        client.cache = cache
+        report = client.system("Test", candidates=["Old 1 a"])
+
+    assert report.bodies[0].status == SAFE
+    assert len(second.calls) == 1, "the host must be asked again after an outage"
+
+
+def test_a_corrupt_cache_entry_is_treated_as_a_miss(tmp_path) -> None:
+    from stratum_desktop.galaxy import DiskCache
+
+    cache = DiskCache(tmp_path, ttl=90 * 24 * 3600)
+    cache.put("safety", "test", {"edsm": "not a dict"})
+
+    second = _Transport()
+    with _client(second, use_spansh=False) as client:
+        client.cache = cache
+        report = client.system("Test", candidates=["Old 1 a"])
+
+    assert report.bodies[0].status == SAFE
+    assert len(second.calls) == 1

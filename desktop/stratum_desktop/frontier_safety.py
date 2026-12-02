@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .galaxy import DiskCache
+
 EDSM_BODIES_URL = "https://www.edsm.net/api-system-v1/bodies"
 SPANSH_BODIES_URL = "https://spansh.co.uk/api/bodies/search"
 USER_AGENT = "StratumHunterDesktop/0.1"
@@ -271,6 +273,37 @@ __all__ = [
 # --------------------------------------------------------------------------- #
 
 
+def _source_from_cache(
+    payload: object,
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]], bool] | None:
+    """Rebuild the cached source data, or ``None`` when it is unusable.
+
+    A cache entry that cannot be read is a miss, not an error: ``DiskCache``
+    already treats a truncated file as absent, and this mirrors that so a
+    half-written entry cannot turn into a claim about a body.
+    """
+    if not isinstance(payload, dict):
+        return None
+    edsm = _pairs(payload.get("edsm"))
+    spansh = _pairs(payload.get("spansh"))
+    if not edsm and not spansh:
+        return None
+    return edsm, spansh, bool(payload.get("spansh_checked"))
+
+
+def _pairs(value: object) -> dict[str, tuple[str, str]]:
+    """``{"name": ["date", "date"]}`` back into tuples, skipping broken rows."""
+    result: dict[str, tuple[str, str]] = {}
+    if not isinstance(value, dict):
+        return result
+    for name, pair in value.items():
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        first, later = str(pair[0] or ""), str(pair[1] or "")
+        result[str(name).casefold()] = (first, later)
+    return result
+
+
 def _bodies_from_edsm(payload: object) -> dict[str, tuple[str, str]]:
     """``{body name folded: (discovery date, update date)}`` from EDSM.
 
@@ -330,6 +363,10 @@ class SafetyClient:
     interval: float = MIN_INTERVAL_SECONDS
     use_spansh: bool = True
     transport: httpx.BaseTransport | None = None
+    #: Where to keep answers on disk, so a second route over the same ground
+    #: costs nothing.  ``None`` keeps everything in memory for one run, which is
+    #: what a test wants.
+    cache: "DiskCache | None" = None
     _last_call: float = field(default=0.0, repr=False)
     _cache: dict[str, SystemSafety] = field(default_factory=dict, repr=False)
     _client: httpx.Client | None = field(default=None, repr=False)
@@ -387,21 +424,25 @@ class SafetyClient:
         name = str(system_name or "").strip()
         if not name:
             return SystemSafety(error="не задано имя системы")
-        cached = self._cache.get(name.casefold())
-        if cached is not None:
-            return cached
-
-        edsm = self._edsm_bodies(name)
-        spansh: dict[str, tuple[str, str]] = {}
-        spansh_checked = False
-        if self.use_spansh:
-            spansh, spansh_checked = self._spansh_bodies(name)
-
         wanted = [
             str(item).strip() for item in candidates if str(item).strip()
-        ] or list(edsm) or list(spansh)
+        ]
+        # The raw source data is what gets cached, not the finished report:
+        # ``candidates`` differs between calls (one route offers three bodies, a
+        # rescore offers another two), so a report keyed by system alone would
+        # answer about the wrong bodies.  Dates are per body and immutable, so
+        # caching the source is both safe and the expensive half.
+        source = self._source(name)
+        if source is None:
+            # A miss on the source means the host did not answer; do not cache
+            # that, or one outage would poison the system for the whole TTL.
+            return SystemSafety(
+                system_name=name, error="нет данных ни в EDSM, ни в Spansh"
+            )
+        edsm, spansh, spansh_checked = source
+
         bodies: list[BodySafety] = []
-        for body_name in wanted:
+        for body_name in wanted or list(edsm) or list(spansh):
             key = body_name.casefold()
             edsm_first, edsm_later = edsm.get(key, ("", ""))
             spansh_first, spansh_later = spansh.get(key, ("", ""))
@@ -430,8 +471,54 @@ class SafetyClient:
             spansh_checked=spansh_checked,
             error="" if (edsm or spansh) else "нет данных ни в EDSM, ни в Spansh",
         )
-        self._cache[name.casefold()] = report
         return report
+
+    def _source(
+        self, system_name: str
+    ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]], bool] | None:
+        """The per-body dates for a system, from cache or the hosts.
+
+        Returns ``None`` when neither source answered, so the caller can tell
+        an outage from a system with no biology.  Caching the source rather than
+        the finished report matters because the report is shaped by the
+        candidate list, which changes between calls.
+        """
+        key = system_name.casefold()
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        disk = self.cache.get("safety", key) if self.cache is not None else None
+        if isinstance(disk, dict):
+            restored = _source_from_cache(disk)
+            if restored is not None:
+                self._cache[key] = restored  # type: ignore[assignment]
+                return restored
+
+        edsm = self._edsm_bodies(system_name)
+        spansh: dict[str, tuple[str, str]] = {}
+        spansh_checked = False
+        if self.use_spansh:
+            spansh, spansh_checked = self._spansh_bodies(system_name)
+        if not edsm and not spansh:
+            return None
+
+        source = (edsm, spansh, spansh_checked)
+        self._cache[key] = source  # type: ignore[assignment]
+        if self.cache is not None:
+            # The disk copy carries the dates themselves; ``discovery.date`` is
+            # the date a body was first reported and never changes, which is why
+            # a long TTL is right here and would be wrong for a live catalogue.
+            self.cache.put(
+                "safety",
+                key,
+                {
+                    "edsm": {name: list(pair) for name, pair in edsm.items()},
+                    "spansh": {name: list(pair) for name, pair in spansh.items()},
+                    "spansh_checked": spansh_checked,
+                },
+            )
+        return source
 
     def _edsm_bodies(self, system_name: str) -> dict[str, tuple[str, str]]:
         try:
