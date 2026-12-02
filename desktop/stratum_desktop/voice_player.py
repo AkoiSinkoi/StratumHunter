@@ -118,7 +118,14 @@ class Player:
             self._busy.set()
             try:
                 self.played.append(path)
-                ok = self.play(path)
+                try:
+                    ok = self.play(path)
+                except Exception:  # noqa: BLE001 - a device must never escape
+                    # A real player is a Win32 call, and a driver can raise
+                    # anything.  Letting it out of a background thread prints a
+                    # traceback and, in blocking mode, would abort the caller's
+                    # loop over the advice.  A failed line is a quiet "no".
+                    ok = False
                 if not ok:
                     self.failures.append(path)
                 return ok
